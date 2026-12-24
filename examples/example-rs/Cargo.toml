@@ -25,6 +25,10 @@ name = "gateway-chat-completions-standalone"
 path = "src/gateway/chat_completions_standalone.rs"
 
 [[bin]]
+name = "gateway-chat-completions-standalone-stream"
+path = "src/gateway/chat_completions_standalone_stream.rs"
+
+[[bin]]
 name = "gateway-chat-completions"
 path = "src/gateway/chat_completions.rs"
 

@@ -25,7 +25,8 @@ for receipt and streaming behavior.
 | Example | Command |
 | --- | --- |
 | [Chat](gateway/chat-completions/main.go) | `go run ./gateway/chat-completions` |
-| [Standalone Chat](gateway/chat-completions-standalone/main.go) | `go run ./gateway/chat-completions-standalone` |
+| [Standalone Chat (JSON)](gateway/chat-completions-standalone/main.go) | `go run ./gateway/chat-completions-standalone` |
+| [Standalone Chat (streaming)](gateway/chat-completions-standalone-stream/main.go) | `go run ./gateway/chat-completions-standalone-stream` |
 | [Chat with OpenAI](gateway/chat-completions-with-openai-sdk/main.go) | `go run ./gateway/chat-completions-with-openai-sdk` |
 | [Embeddings](gateway/embeddings/main.go) | `go run ./gateway/embeddings` |
 | [Embeddings with OpenAI](gateway/embeddings-with-openai-sdk/main.go) | `go run ./gateway/embeddings-with-openai-sdk` |

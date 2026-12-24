@@ -47,7 +47,9 @@ Reuse the client to cache verified deployments. For streaming, read the entire
 directly, without deployment checks. For explicit verification, call
 `verify_deployment`, supply the verified key and transport to inference,
 then call `verify_response(&receipt, options)` with the verified reports.
-[JSON and streaming example](../examples/example-rs/src/gateway/chat_completions_standalone.rs)
+
+[Standalone Chat (JSON)](../examples/example-rs/src/gateway/chat_completions_standalone.rs) ·
+[Standalone Chat (streaming)](../examples/example-rs/src/gateway/chat_completions_standalone_stream.rs)
 
 ## Client configuration
 

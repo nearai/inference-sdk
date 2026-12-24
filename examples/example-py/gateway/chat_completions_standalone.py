@@ -1,15 +1,13 @@
-"""Verify once, then use the selected key for two direct Chat requests."""
+"""Send and verify a standalone Chat completion."""
 
 import asyncio
 import os
 from contextlib import AsyncExitStack
-from dataclasses import replace
 
 from nearai_inference_sdk import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
     InferenceOptions,
     PreflightOptions,
-    ResponseReceipt,
     create_chat_completion,
     create_ohttp_client,
     create_pinned_tls_client,
@@ -61,54 +59,36 @@ async def main() -> None:
                     deployment.ohttp_key_config, base_url=BASE_URL, http_client=pinned
                 )
             )
+
+        receipt = create_response_receipt()
         options = InferenceOptions(
             api_key=api_key,
             base_url=BASE_URL,
             http_client=transport,
             e2ee=True,
             model_key=deployment.model_key,
+            receipt=receipt,
         )
 
-        # Signature lookups use the pinned connection directly, even with OHTTP.
-        async def verify(receipt: ResponseReceipt):
-            return await verify_response(
-                receipt,
-                gateway=deployment.gateway,
-                models=deployment.models,
-                api_key=api_key,
-                base_url=BASE_URL,
-                http_client=pinned,
-            )
-
-        receipt = create_response_receipt()
         completion = await create_chat_completion(
             model=MODEL,
             messages=[{'role': 'user', 'content': 'Reply with the word ok.'}],
             max_completion_tokens=1024,
-            options=replace(options, receipt=receipt),
+            options=options,
         )
-        verified = await verify(receipt)
+
+        verified = await verify_response(
+            receipt,
+            gateway=deployment.gateway,
+            models=deployment.models,
+            api_key=api_key,
+            base_url=BASE_URL,
+            http_client=pinned,
+        )
         print(f'Verified {verified.signature_kind} response.')
         print(
             (completion.choices[0].message.content or '') if completion.choices else ''
         )
-
-        stream_receipt = create_response_receipt()
-        stream = await create_chat_completion(
-            model=MODEL,
-            messages=[{'role': 'user', 'content': 'Reply with the word ok.'}],
-            max_completion_tokens=1024,
-            stream=True,
-            options=replace(options, receipt=stream_receipt),
-        )
-        # Streamed text is provisional until the stream ends and the receipt verifies.
-        async with stream:
-            async for chunk in stream:
-                if chunk.choices:
-                    print(chunk.choices[0].delta.content or '', end='', flush=True)
-        print()
-        verified = await verify(stream_receipt)
-        print(f'Verified {verified.signature_kind} streaming response.')
 
 
 if __name__ == '__main__':

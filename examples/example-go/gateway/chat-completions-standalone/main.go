@@ -53,22 +53,18 @@ func run(ctx context.Context, c demo.Config) error {
 	}
 	defer pinned.CloseIdleConnections()
 	connection.HTTPClient = &http.Client{Transport: pinned}
-	verify := nearai.VerifyResponseOptions{
-		ClientOptions: connection,
-		Gateway:       deployment.Gateway,
-		Models:        deployment.Models,
-	}
 	opts := nearai.StandaloneInferenceOptions{
 		ClientOptions: connection,
 		E2EE:          true,
 		ModelKey:      deployment.ModelKey,
+		Receipt:       nearai.NewResponseReceipt(),
 	}
 	if c.OHTTP {
 		transport, err := nearai.NewOHTTPTransport(deployment.OHTTPKeyConfig, c.BaseURL, pinned, nil)
 		if err != nil {
 			return err
 		}
-		// Only the inference requests use the relay.
+		// Only the inference request uses the relay.
 		opts.HTTPClient = &http.Client{Transport: transport}
 	}
 
@@ -78,13 +74,15 @@ func run(ctx context.Context, c demo.Config) error {
 		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
 	}
 
-	// Reuse the verified key and reports, with a separate receipt per request.
-	opts.Receipt = nearai.NewResponseReceipt()
 	completion, err := nearai.NewChatCompletion(ctx, params, opts)
 	if err != nil {
 		return err
 	}
-	verified, err := nearai.VerifyResponse(ctx, opts.Receipt, verify)
+	verified, err := nearai.VerifyResponse(ctx, opts.Receipt, nearai.VerifyResponseOptions{
+		ClientOptions: connection,
+		Gateway:       deployment.Gateway,
+		Models:        deployment.Models,
+	})
 	if err != nil {
 		return err
 	}
@@ -92,24 +90,5 @@ func run(ctx context.Context, c demo.Config) error {
 	if len(completion.Choices) > 0 {
 		fmt.Println(completion.Choices[0].Message.Content)
 	}
-
-	opts.Receipt = nearai.NewResponseReceipt()
-	stream := nearai.NewChatCompletionStreaming(ctx, params, opts)
-	defer stream.Close()
-	// Streamed text is provisional until the stream ends and the receipt verifies.
-	for stream.Next() {
-		if choices := stream.Current().Choices; len(choices) > 0 {
-			fmt.Print(choices[0].Delta.Content)
-		}
-	}
-	if err := stream.Err(); err != nil {
-		return err
-	}
-	fmt.Println()
-	verified, err = nearai.VerifyResponse(ctx, opts.Receipt, verify)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
 	return nil
 }

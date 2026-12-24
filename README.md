@@ -46,10 +46,10 @@ who signed the response.
    A `gateway` signature comes from the attested Gateway.
 
 `InferenceClient` caches verified deployments and lets you verify responses
-by ID. Standalone functions send inference requests directly. To verify a
-deployment yourself, check it once and pass the selected key and transport
-to your requests. The [Standalone Chat examples](./examples/README.md)
-show how to verify each receipt against the same evidence.
+by ID. Standalone functions send inference requests directly. Each
+[Standalone Chat example](./examples/README.md) verifies the deployment,
+sends one request with the selected key and pinned connection, then verifies
+the receipt after reading the full response or stream.
 
 ## Documentation
 

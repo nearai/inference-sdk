@@ -39,47 +39,31 @@ async function main(): Promise<void> {
     throw new Error('Expected TLS-bound Gateway evidence');
   const pinned = createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint);
   const connection = { apiKey: API_KEY, baseUrl: BASE_URL, fetch: pinned };
-  const options = {
-    ...connection,
-    fetch: ohttpKeyConfig
-      ? createOhttpFetch({
-          keyConfig: ohttpKeyConfig,
-          baseUrl: BASE_URL,
-          fetch: pinned,
-        })
-      : pinned,
-    modelKey,
-    e2ee: true,
-  };
-  const verification = { ...connection, gateway, models };
-
-  const request = {
-    model: MODEL,
-    messages: [{ role: 'user' as const, content: 'Reply with the word ok.' }],
-    max_completion_tokens: 1024,
-  };
+  const fetch = ohttpKeyConfig
+    ? createOhttpFetch({
+        keyConfig: ohttpKeyConfig,
+        baseUrl: BASE_URL,
+        fetch: pinned,
+      })
+    : pinned;
 
   const receipt = createResponseReceipt();
-  const completion = await createChatCompletion(request, {
-    ...options,
-    receipt,
+  const completion = await createChatCompletion(
+    {
+      model: MODEL,
+      messages: [{ role: 'user', content: 'Reply with the word ok.' }],
+      max_completion_tokens: 1024,
+    },
+    { ...connection, fetch, modelKey, e2ee: true, receipt },
+  );
+
+  const verified = await verifyResponse(receipt, {
+    ...connection,
+    gateway,
+    models,
   });
-  const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} response.`);
   console.log(completion.choices[0]?.message.content ?? '');
-
-  const streamReceipt = createResponseReceipt();
-  const stream = await createChatCompletion(
-    { ...request, stream: true },
-    { ...options, receipt: streamReceipt },
-  );
-  // Streamed text is provisional until the stream ends and the receipt verifies.
-  for await (const chunk of stream) {
-    process.stdout.write(chunk.choices[0]?.delta.content ?? '');
-  }
-  process.stdout.write('\n');
-  const verifiedStream = await verifyResponse(streamReceipt, verification);
-  console.log(`Verified ${verifiedStream.signatureKind} streaming response.`);
 }
 
 await main();

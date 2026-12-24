@@ -14,6 +14,7 @@
     "start:verify-model-attestation": "node gateway/verify-model-attestation.ts",
     "start:verify-golden-measurements": "node gateway/verify-golden-measurements.ts",
     "start:chat-completions-standalone": "node gateway/chat-completions-standalone.ts",
+    "start:chat-completions-standalone-stream": "node gateway/chat-completions-standalone-stream.ts",
     "start:chat-completions": "node gateway/chat-completions.ts",
     "start:chat-completions-with-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts",
     "start:embeddings": "node gateway/embeddings.ts",

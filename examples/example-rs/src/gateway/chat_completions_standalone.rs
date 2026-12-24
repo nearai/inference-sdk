@@ -10,7 +10,6 @@ async fn main() -> Result<()> {
         ..CloudApiOptions::new(api_key()?)
     };
 
-    // Verify once and explicitly reuse this deployment for both requests.
     let preflight = PreflightOptions {
         config: InferenceConfig {
             base_url: connection.base_url.clone(),
@@ -50,34 +49,25 @@ async fn main() -> Result<()> {
         ohttp_client,
         ..Default::default()
     };
-    let verify = VerifyResponseOptions {
-        connection: &connection,
-        gateway: &deployment.gateway,
-        models: &deployment.models,
-    };
 
     let request = chat_params_for(&model);
     let receipt = ResponseReceipt::new();
-    let completion =
-        create_chat_completion(request.clone(), options.clone().with_receipt(&receipt)).await?;
-    let verified = verify_response(&receipt, verify).await?;
+    let completion = create_chat_completion(request, options.with_receipt(&receipt)).await?;
+    let verified = verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            connection: &connection,
+            gateway: &deployment.gateway,
+            models: &deployment.models,
+        },
+    )
+    .await?;
     println!("Verified {:?} response.", verified.signature_kind());
     println!(
         "{}",
         completion["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
-    );
-
-    let stream_receipt = ResponseReceipt::new();
-    let stream =
-        create_chat_completion_stream(request, options.with_receipt(&stream_receipt)).await?;
-    // Streamed text is provisional until the stream ends and the receipt verifies.
-    display_chat_stream(stream).await?;
-    let verified = verify_response(&stream_receipt, verify).await?;
-    println!(
-        "Verified {:?} streaming response.",
-        verified.signature_kind()
     );
     Ok(())
 }

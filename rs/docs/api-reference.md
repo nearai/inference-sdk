@@ -64,7 +64,8 @@ Each call fetches the signature using the supplied connection and Gateway
 signing algorithm. Pass `models: &[]` to accept only Gateway signatures
 where the endpoint permits them.
 
-[Standalone JSON and streaming example](../../examples/example-rs/src/gateway/chat_completions_standalone.rs)
+[Standalone Chat (JSON)](../../examples/example-rs/src/gateway/chat_completions_standalone.rs) ·
+[Standalone Chat (streaming)](../../examples/example-rs/src/gateway/chat_completions_standalone_stream.rs)
 
 ## Models
 
