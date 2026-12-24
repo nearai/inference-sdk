@@ -21,6 +21,7 @@ import {
 import {
   appCompose,
   createGatewayTlsQuote,
+  createRuntimeEvent,
   sha256,
   tlsFingerprint,
 } from './fixtures';
@@ -51,15 +52,7 @@ export const aggregatorHeader = {
   value: 'aggregator-token',
 };
 
-export const eventLog = [
-  {
-    digest: '00'.repeat(48),
-    imr: 3,
-    event_type: 0,
-    event: 'compose-hash',
-    event_payload: 'beef',
-  },
-];
+export const eventLog = [createRuntimeEvent('system-ready')];
 
 type CompletionRequest = {
   readonly body: Record<string, unknown>;

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -79,20 +78,10 @@ func goldenDeployment(t *testing.T, digest, appID, osHash string) *fakeCloud {
 	compose := sha256.Sum256([]byte(f.a.AppCompose))
 	copy(f.q.MRConfigID[1:], compose[:])
 	f.q.BootMeasurements = goldenBootMeasurements()
-	var events []map[string]any
-	replay := make([]byte, 48)
-	for _, e := range []struct{ name, value string }{
-		{"app-id", strings.Repeat(appID, 20)}, {"mr-kms", strings.Repeat("33", 32)}, {"os-image-hash", strings.Repeat(osHash, 32)},
-	} {
-		payload, _ := hex.DecodeString(e.value)
-		data := append([]byte{1, 0, 0, 8}, []byte(":"+e.name+":")...)
-		digest := sha512.Sum384(append(data, payload...))
-		next := sha512.Sum384(append(replay, digest[:]...))
-		replay = next[:]
-		events = append(events, map[string]any{"imr": 3, "event_type": 0x08000001, "event": e.name, "event_payload": e.value, "digest": hex.EncodeToString(digest[:])})
-	}
-	f.q.RTMR3 = replay
-	f.a.EventLog, _ = json.Marshal(events)
+	f.a.EventLog, f.q.RTMR3 = runtimeLog(t,
+		runtimeEvent{"app-id", strings.Repeat(appID, 20)}, runtimeEvent{"mr-kms", strings.Repeat("33", 32)},
+		runtimeEvent{"os-image-hash", strings.Repeat(osHash, 32)}, runtimeEvent{"system-ready", ""},
+	)
 	return f
 }
 

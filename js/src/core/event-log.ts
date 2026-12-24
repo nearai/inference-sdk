@@ -23,13 +23,15 @@ type DecodeEventHexParams = {
   allowEmpty: boolean;
 };
 
-/**
- * Replay RTMR3 from the dstack event log. Runtime event payloads are hashed
- * again before extending the register, preventing payload substitution with a
- * copied digest. Other event types remain replayable for compatibility, but
- * cannot supply runtime metadata because their name and payload are not bound
- * by this verifier.
- */
+const bootFields = new Map<string, keyof RuntimeMeasurements>([
+  ['app-id', 'appId'],
+  ['mr-kms', 'mrKms'],
+  ['instance-id', 'instanceId'],
+  ['os-image-hash', 'osImageHash'],
+  ['compose-hash', 'composeHash'],
+]);
+
+/** Replay all RTMR3 entries and collect boot measurements through system-ready. */
 export async function verifyAndReplayRtmr3(
   eventLog: AttestationEventLog,
   quotedRtmr3: Uint8Array,
@@ -48,59 +50,38 @@ export async function verifyAndReplayRtmr3(
   }
 
   let replayed: Uint8Array = Buffer.alloc(48);
-  let count = 0;
-  let osImageHash: string | undefined;
-  let composeHash: string | undefined;
-  let appId: string | undefined;
-  let mrKms: string | undefined;
-  let instanceId: string | undefined;
+  const measurements: Partial<Record<keyof RuntimeMeasurements, string>> = {};
   let boot = true;
+  let hasRtmr3Events = false;
 
   for (const entry of events) {
-    if (entry.imr !== 3) {
-      continue;
-    }
-    count += 1;
+    if (entry.imr !== 3) continue;
+    hasRtmr3Events = true;
     const digest = await eventDigest(entry);
     replayed = await sha384(Buffer.concat([replayed, digest]));
 
-    // Only dstack runtime events authenticate the event name and payload: the
-    // digest is recomputed from both values in eventDigest(). A legacy or
-    // other event type contributes to RTMR3 replay, but its JSON metadata is
-    // not authenticated and must not be exposed as a measured value.
-    if (entry.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
-      if (entry.event === 'system-ready') boot = false;
-      if (!boot) continue;
-      if (
-        (entry.event === 'app-id' && appId !== undefined) ||
-        (entry.event === 'mr-kms' && mrKms !== undefined)
-      ) {
-        throw new VerificationError({
-          code: 'measurement.event_log_invalid',
-          details: {
-            path: `${entry.path}.event`,
-            reason: 'duplicate_boot_measurement',
-          },
-        });
-      }
-      if (entry.event === 'instance-id') {
-        instanceId = instanceId === undefined ? entry.event_payload : '';
-      } else if (entry.event === 'os-image-hash') {
-        osImageHash = entry.event_payload;
-      } else if (entry.event === 'app-id') {
-        appId = entry.event_payload;
-      } else if (entry.event === 'mr-kms') {
-        mrKms = entry.event_payload;
-      } else if (entry.event === 'compose-hash') {
-        composeHash = entry.event_payload;
-      }
+    if (entry.event === 'system-ready') boot = false;
+    if (!boot) continue;
+    const field = bootFields.get(entry.event);
+    if (!field) continue;
+    if (measurements[field] !== undefined) {
+      throw new VerificationError({
+        code: 'measurement.event_log_invalid',
+        details: {
+          path: `${entry.path}.event`,
+          reason: 'duplicate_boot_measurement',
+        },
+      });
     }
+    measurements[field] = entry.event_payload;
   }
 
-  if (count === 0) {
+  if (boot) {
     throw new VerificationError({
       code: 'measurement.rtmr3_mismatch',
-      details: { reason: 'no_events' },
+      details: {
+        reason: hasRtmr3Events ? 'missing_system_ready' : 'no_events',
+      },
     });
   }
   if (!Buffer.from(replayed).equals(expected)) {
@@ -110,7 +91,7 @@ export async function verifyAndReplayRtmr3(
     });
   }
 
-  return { osImageHash, composeHash, appId, mrKms, instanceId };
+  return measurements;
 }
 
 function parseEventLog(eventLog: AttestationEventLog): EventLogEntry[] {
@@ -154,65 +135,58 @@ function invalidEventLogSchema(issue: v.BaseIssue<unknown>): VerificationError {
 }
 
 async function eventDigest(entry: EventLogEntry): Promise<Buffer> {
-  if (entry.event_type === DSTACK_RUNTIME_EVENT_TYPE) {
-    const payload = decodeEventHex({
-      value: entry.event_payload,
-      path: `${entry.path}.event_payload`,
-      allowEmpty: true,
-    });
-    const eventType = Buffer.alloc(4);
-    eventType.writeUInt32LE(DSTACK_RUNTIME_EVENT_TYPE);
-    const computed = await sha384(
-      Buffer.concat([
-        eventType,
-        utf8(':'),
-        utf8(entry.event),
-        utf8(':'),
-        payload,
-      ]),
-    );
-
-    if (entry.digest.length > 0) {
-      const stored = decodeEventHex({
-        value: entry.digest,
-        path: `${entry.path}.digest`,
-        allowEmpty: false,
-      });
-      if (stored.length !== 48 || !stored.equals(computed)) {
-        throw new VerificationError({
-          code: 'measurement.event_log_invalid',
-          details: {
-            path: `${entry.path}.digest`,
-            reason: stored.length === 48 ? 'digest_mismatch' : 'wrong_length',
-            ...(stored.length === 48
-              ? {}
-              : { expectedBytes: 48, actualBytes: stored.length }),
-          },
-        });
-      }
-    }
-    return computed;
-  }
-
-  // dstack event-log digests are SHA-384 values, so a malformed length is
-  // rejected even though replaying a shorter byte string would be possible.
-  const digest = decodeEventHex({
-    value: entry.digest,
-    path: `${entry.path}.digest`,
-    allowEmpty: false,
-  });
-  if (digest.length !== 48) {
+  if (entry.event_type !== DSTACK_RUNTIME_EVENT_TYPE) {
     throw new VerificationError({
       code: 'measurement.event_log_invalid',
       details: {
-        path: `${entry.path}.digest`,
-        reason: 'wrong_length',
-        expectedBytes: 48,
-        actualBytes: digest.length,
+        path: `${entry.path}.event_type`,
+        reason: 'invalid_event_type',
       },
     });
   }
-  return digest;
+  if (entry.event.includes(':')) {
+    throw new VerificationError({
+      code: 'measurement.event_log_invalid',
+      details: { path: `${entry.path}.event`, reason: 'invalid_event_name' },
+    });
+  }
+  const payload = decodeEventHex({
+    value: entry.event_payload,
+    path: `${entry.path}.event_payload`,
+    allowEmpty: true,
+  });
+  const eventType = Buffer.alloc(4);
+  eventType.writeUInt32LE(DSTACK_RUNTIME_EVENT_TYPE);
+  const computed = await sha384(
+    Buffer.concat([
+      eventType,
+      utf8(':'),
+      utf8(entry.event),
+      utf8(':'),
+      payload,
+    ]),
+  );
+
+  if (entry.digest.length > 0) {
+    const stored = decodeEventHex({
+      value: entry.digest,
+      path: `${entry.path}.digest`,
+      allowEmpty: false,
+    });
+    if (stored.length !== 48 || !stored.equals(computed)) {
+      throw new VerificationError({
+        code: 'measurement.event_log_invalid',
+        details: {
+          path: `${entry.path}.digest`,
+          reason: stored.length === 48 ? 'digest_mismatch' : 'wrong_length',
+          ...(stored.length === 48
+            ? {}
+            : { expectedBytes: 48, actualBytes: stored.length }),
+        },
+      });
+    }
+  }
+  return computed;
 }
 
 /** dstack runtime events may legitimately carry an empty payload. */

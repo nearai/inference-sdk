@@ -6,21 +6,32 @@ import type {
 import type {
   AttestationPolicy,
   IntelCpuVerifier,
+  TdxBootMeasurements,
+  RuntimeMeasurements,
 } from '../types/verification';
-import { requireByteLength, sha256, utf8 } from '../utils/common';
+import {
+  requireByteLength,
+  sha256,
+  trimHexPrefix,
+  utf8,
+} from '../utils/common';
 import { VerificationError } from '../utils/errors';
 import {
   verifyReportDataClaim,
-  verifyAppComposeMrConfigBinding,
   verifyQuoteReportDataNonce,
   verifyReportedNonce,
 } from './attestation-common';
-import { verifyTdxQuote } from './dstack-attestation';
-import { verifyAndReplayRtmr3 } from './event-log';
+import { verifyTdxQuote, verifyDstackDeployment } from './dstack-attestation';
 
 type VerifyComposeManagerAttestationParams = {
   attestation: ComposeManagerAttestation;
   appCompose: string;
+  modelTdx:
+    | {
+        bootMeasurements?: TdxBootMeasurements;
+        measurements: RuntimeMeasurements;
+      }
+    | undefined;
   nonce: string;
   policy?: AttestationPolicy;
   tdxQuoteVerifier?: IntelCpuVerifier;
@@ -34,6 +45,7 @@ type VerifyComposeManagerAttestationParams = {
 export async function verifyComposeManagerAttestation({
   attestation,
   appCompose,
+  modelTdx,
   nonce,
   policy,
   tdxQuoteVerifier,
@@ -83,15 +95,47 @@ export async function verifyComposeManagerAttestation({
     });
   }
 
-  await verifyAppComposeMrConfigBinding(appCompose, quote.mrConfigId);
-  const runtimeMeasurements = await verifyAndReplayRtmr3(
-    attestation.eventLog,
-    quote.rtMr3,
-  );
+  const { runtimeMeasurements } = await verifyDstackDeployment({
+    attestation: { appCompose, eventLog: attestation.eventLog },
+    quote,
+  });
+  if (
+    modelTdx &&
+    (!sameBootMeasurements(modelTdx.bootMeasurements, quote.bootMeasurements) ||
+      !sameRuntimeMeasurements(modelTdx.measurements, runtimeMeasurements))
+  ) {
+    throw new VerificationError({
+      code: 'binding.compose_manager_boot_mismatch',
+    });
+  }
   return {
     actions: attestation.actions,
     tcbStatus: quote.tcbStatus,
     advisoryIds: quote.advisoryIds,
     runtimeMeasurements,
   };
+}
+
+function sameBootMeasurements(
+  model: TdxBootMeasurements | undefined,
+  manager: TdxBootMeasurements | undefined,
+): boolean {
+  if (!model || !manager) return model === manager;
+  return (['mrTd', 'rtMr0', 'rtMr1', 'rtMr2'] as const).every(
+    (key) =>
+      model[key].length === 48 &&
+      Buffer.from(model[key]).equals(Buffer.from(manager[key])),
+  );
+}
+
+function sameRuntimeMeasurements(
+  model: RuntimeMeasurements,
+  manager: RuntimeMeasurements,
+): boolean {
+  return (['appId', 'mrKms', 'osImageHash'] as const).every((key) => {
+    const a = model[key],
+      b = manager[key];
+    if (a === undefined || b === undefined) return a === b;
+    return trimHexPrefix(a).toLowerCase() === trimHexPrefix(b).toLowerCase();
+  });
 }
