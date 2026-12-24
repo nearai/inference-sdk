@@ -31,13 +31,14 @@ flowchart LR
     Golden --> GoldenVerify["Local verification"]
 
     Response --> Signature["fetchCompletionSignature"]
-    Response --> RVerify["verifyGatewayResponse<br/>verifyModelResponse"]
+    Response --> RVerify["Local verification"]
 
     classDef default fill:#E7F4FF,stroke:#70A9DE,color:#155A9F
     style Client fill:#3657AA,stroke:#294898,color:#FFFFFF
     style GVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
     style MVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
     style GoldenVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
+    style RVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
 ```
 
 ## One Chat request
