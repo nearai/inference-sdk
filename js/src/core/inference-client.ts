@@ -45,6 +45,7 @@ import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
 } from '../types/verification';
+import { awaitWithAbort } from '../utils/abort';
 import {
   ApiError,
   isApiError,
@@ -188,11 +189,6 @@ export type VerifyCapturedResponseParams<VerificationResult> = {
 type ClearPendingVerificationParams<VerificationResult> = {
   readonly cacheKey: string;
   readonly verification: Promise<InferenceSession<VerificationResult>>;
-};
-
-type AwaitWithAbortParams<T> = {
-  readonly operation: Promise<T>;
-  readonly signal: AbortSignal;
 };
 
 type CreateOpenAiClientParams = {
@@ -1177,7 +1173,10 @@ export abstract class InferenceClientBase extends VerifiedInferenceClientBase<
     removeTransformedBodyHeaders(headers);
     const model = payload.model;
     const result = await retryInference(count, request.signal, async () => {
-      const { options } = await this.modelTransport(model, algorithm);
+      const { options } = await awaitWithAbort({
+        operation: this.modelTransport(model, algorithm),
+        signal: request.signal,
+      });
       const response = await exchange(
         {
           ...options,
@@ -1655,6 +1654,13 @@ export class InferenceClient extends InferenceClientBase {
   private readonly attestationClient: AttestationClient;
 
   constructor(options: InferenceClientOptions = {}) {
+    if (options.gatewayVerification?.includeSpkiFingerprint) {
+      throw invalidInput({
+        field: 'gatewayVerification.includeSpkiFingerprint',
+        reason: 'unsupported_value',
+        expected: 'Use the Node entry point for TLS pinning',
+      });
+    }
     super(options);
     this.attestationClient = new AttestationClient(options);
   }
@@ -1791,29 +1797,6 @@ function createOpenAiDefaultHeaders(
     headers.authorization = null;
   }
   return headers;
-}
-
-function awaitWithAbort<T>({
-  operation,
-  signal,
-}: AwaitWithAbortParams<T>): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason);
-  }
-  return new Promise((resolve, reject) => {
-    const abort = (): void => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
-    void operation.then(
-      (value) => {
-        signal.removeEventListener('abort', abort);
-        resolve(value);
-      },
-      (cause: unknown) => {
-        signal.removeEventListener('abort', abort);
-        reject(cause);
-      },
-    );
-  });
 }
 
 function createRequest(

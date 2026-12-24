@@ -24,7 +24,12 @@ import type {
 } from '../types/verification';
 import { serializeAttestation } from '../utils/direct-attestation';
 import { ApiError, VerificationError } from '../utils/errors';
-import { getSseRecordData, takeCompleteSseRecords } from '../utils/sse';
+import { awaitWithAbort } from '../utils/abort';
+import {
+  getSseEvent,
+  getSseRecordData,
+  takeCompleteSseRecords,
+} from '../utils/sse';
 import { verifyModelEvidence } from './attestation-model';
 import {
   decodeE2eeV4ResponseFrame,
@@ -88,21 +93,36 @@ const evidenceCache = new WeakMap<object, Map<string, Entry>>();
 const pendingEvidence = new WeakMap<object, Map<string, Promise<void>>>();
 
 // Wait for an earlier cache fill, then recheck policy and retired keys locally.
-async function acquireEvidence(owner: object, scope: string) {
+async function acquireEvidence(
+  owner: object,
+  scope: string,
+  signal?: AbortSignal,
+) {
   const pending =
     pendingEvidence.get(owner) ?? new Map<string, Promise<void>>();
   pendingEvidence.set(owner, pending);
+  signal?.throwIfAborted();
   const prior = pending.get(scope);
   let release!: () => void;
   const done = new Promise<void>((resolve) => {
     release = resolve;
   });
   pending.set(scope, done);
-  if (prior) await prior;
-  return () => {
+  const unlock = () => {
     if (pending.get(scope) === done) pending.delete(scope);
     release();
   };
+  if (prior) {
+    try {
+      if (signal) await awaitWithAbort({ operation: prior, signal });
+      else await prior;
+    } catch (error) {
+      // Abort this caller now, but keep later waiters behind the active fill.
+      void prior.then(unlock);
+      throw error;
+    }
+  }
+  return unlock;
 }
 
 export type PQRecord = {
@@ -307,6 +327,11 @@ export function verifyPQReceipt(
   });
 }
 
+export function pqStreamData(record: string): string {
+  if (getSseEvent(record) === 'error') return invalid();
+  return getSseRecordData(record);
+}
+
 /** Only an authenticated event can establish the stream ID. */
 export function checkPQStreamId(
   current: string | undefined,
@@ -444,7 +469,8 @@ export async function exchange(
     cache
       .get(scope)
       ?.retired?.has(digest(concatBytes(keys.encryption, keys.signing)));
-  const unlock = ttl > 0 ? await acquireEvidence(owner, scope) : undefined;
+  const unlock =
+    ttl > 0 ? await acquireEvidence(owner, scope, signal) : undefined;
   try {
     signal?.throwIfAborted();
     const started = performance.now();
@@ -637,7 +663,7 @@ export async function exchange(
         const split = takeCompleteSseRecords(pending);
         pending = split.pending;
         for (const record of split.records) {
-          const data = getSseRecordData(record.value);
+          const data = pqStreamData(record.value);
           if (!data) continue;
           if (done) return invalid();
           if (ended) {
@@ -769,11 +795,12 @@ export async function lookupPQReceipt(
     } catch (error) {
       signal?.throwIfAborted();
       if (
-        error instanceof ApiError &&
-        error.failure.code === 'api.http_status' &&
-        ![404, 408, 429, 500, 502, 503, 504].includes(
-          error.failure.details.status,
-        )
+        error instanceof VerificationError ||
+        (error instanceof ApiError &&
+          (error.failure.code !== 'api.http_status' ||
+            ![404, 408, 429, 500, 502, 503, 504].includes(
+              error.failure.details.status,
+            )))
       )
         throw error;
       continue;

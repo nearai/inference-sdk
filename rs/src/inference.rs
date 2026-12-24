@@ -645,7 +645,7 @@ impl InferenceClient {
             .as_str()
             .ok_or_else(|| input("model", "missing model"))?;
         let mut retries = 0;
-        let (mut response, pending, client, http, evidence) = loop {
+        let (mut response, pending, client, gateway, evidence) = loop {
             let (gateway, client, selection, _) =
                 self.model_transport(model, profile, false).await?;
             let evidence = selection.model.clone().ok_or_else(invalid_response)?;
@@ -663,7 +663,7 @@ impl InferenceClient {
 
             if !attempt.wait_for_retry(retries, self.max_retries).await {
                 let (response, pending) = result?;
-                break (response, pending, client, gateway.client.clone(), evidence);
+                break (response, pending, client, gateway, evidence);
             }
             retries += 1;
         };
@@ -713,7 +713,8 @@ impl InferenceClient {
             if !id.is_empty() {
                 let receipt = pq::e2ee_v4::Receipt {
                     client,
-                    http,
+                    http: gateway.client.clone(),
+                    pin_failed: gateway.pin_failed.clone(),
                     record: check.record(id.clone()),
                     model: evidence,
                 };

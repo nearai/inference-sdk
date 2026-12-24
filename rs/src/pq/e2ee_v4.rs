@@ -334,6 +334,9 @@ impl Stream {
         let mut values = Vec::new();
         for record in self.decoder.push(chunk, false) {
             let event = SseRecord::parse(&record, &mut self.first)?;
+            if event.event == Some("error") {
+                return Err(invalid().into());
+            }
             if event.data_lines == 0 {
                 continue;
             }
@@ -668,6 +671,7 @@ mod tests {
                 );
                 *request.body_mut() = Some(body.clone().into());
 
+                let original = request.try_clone();
                 let (request, pending) = keys.prepare(request).unwrap();
                 let raw = request.body().unwrap().as_bytes().unwrap();
                 let outer: Value = serde_json::from_slice(raw).unwrap();
@@ -690,8 +694,23 @@ mod tests {
                 assert_eq!(request.headers()["x-model-pub-key"], keys.pin());
                 assert!(!request.headers().contains_key("x-client-pub-key"));
                 if stream {
+                    let records: Value =
+                        serde_json::from_str(include_str!("../../../test-fixtures/pq-sse.json"))
+                            .unwrap();
+                    let record = |name: &str| records[name].as_str().unwrap().as_bytes();
+                    let original = original.unwrap();
+
+                    for name in ["errorDone", "errorOnly"] {
+                        let (_, check) = keys.prepare(original.try_clone().unwrap()).unwrap();
+                        let mut alternate = check.into_stream().unwrap();
+
+                        assert!(alternate.push(record("keepalive")).unwrap().is_empty());
+                        assert!(alternate.push(record(name)).is_err());
+                        assert!(alternate.finish().is_err());
+                    }
+
                     let mut stream = pending.into_stream().unwrap();
-                    assert!(stream.push(b"data: [DONE]\n\n").is_err());
+                    assert!(stream.push(record("done")).is_err());
                     assert!(stream.finish().is_err());
                 } else {
                     assert!(pending.open_json(b"{}").is_err());

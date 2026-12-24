@@ -3020,6 +3020,42 @@ describe('inference client', () => {
     },
   );
 
+  test('aborting a PQ caller does not wait for Gateway attestation', async () => {
+    const gateway = createTestGateway();
+    let ready!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      ready();
+      await pending;
+      return new Response(null, { status: 503 });
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: true,
+      e2eeVersion: 4,
+      ohttp: false,
+      signingAlgo: 'ml-dsa-65',
+    });
+    const controller = new AbortController();
+    const response = client.fetch(`${baseUrl}chat/completions`, {
+      ...chatRequest({ messages: [] }),
+      signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+    try {
+      await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+      release();
+    }
+  });
+
   describe('Node inference client', () => {
     test('shares the pinned PQ Gateway and refreshes it on expiry, request or pin failure', async () => {
       const gateway = createTestGateway();

@@ -632,6 +632,14 @@ func (x *pqExchange) checkStreamID(value []byte, outer map[string]any, kind byte
 	return nil
 }
 
+func pqStreamData(record []byte) (string, error) {
+	data, event := sseData(record)
+	if event == "error" {
+		return "", invalidCiphertext()
+	}
+	return data, nil
+}
+
 func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error) ([]json.RawMessage, error) {
 	if !x.stream {
 		data, err := pqRead(wire, 64<<20)
@@ -656,7 +664,10 @@ func (x *pqExchange) decode(wire io.Reader, onEvent func(json.RawMessage) error)
 		if err != nil || !completeSSERecord(record) {
 			return nil, invalidCiphertext()
 		}
-		data, _ := sseData(record)
+		data, err := pqStreamData(record)
+		if err != nil {
+			return nil, err
+		}
 		if !sseHasDataLine(record) {
 			continue
 		}
@@ -929,7 +940,7 @@ func (c *pqClient) lookupReceipt(ctx context.Context, record *pqRecord, evidence
 		data, e := c.get(ctx, "/v1/signature/"+id+"?signing_algo="+c.Algorithm)
 		if e != nil {
 			var pq *Error
-			if errors.As(e, &pq) && pq.Code == "api.http_status" && !pq.Retryable {
+			if errors.As(e, &pq) && !pq.Retryable {
 				return VerifiedCompletionResult{}, e
 			}
 			continue

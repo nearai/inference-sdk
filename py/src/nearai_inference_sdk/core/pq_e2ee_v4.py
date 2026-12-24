@@ -28,7 +28,7 @@ from ..utils.errors import (
     api_failure,
     verification_failure,
 )
-from ..utils.sse import get_sse_record_data, take_complete_sse_records
+from ..utils.sse import get_sse_event, get_sse_record_data, take_complete_sse_records
 from .attestation_model import _verify_model_evidence
 from .cloud_api import _map_model_attestation
 from .e2ee_v4 import (
@@ -326,6 +326,30 @@ def _check_stream_id(
     return stream_id
 
 
+def _stream_data(record: str) -> str:
+    if get_sse_event(record) == 'error':
+        raise verification_failure(
+            'e2ee.decryption_failed', {'field': 'sse_unauthenticated_error'}
+        )
+    return get_sse_record_data(record)
+
+
+def _validate_stream(path: str, payload: dict[str, Any]) -> bool:
+    stream = payload.get('stream', False)
+    if not isinstance(stream, bool) or (
+        'stream' in payload and path not in _STREAM_ENDPOINTS
+    ):
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'stream',
+                'reason': 'unsupported_value',
+                'expected': 'a boolean' if path in _STREAM_ENDPOINTS else 'omitted',
+            },
+        )
+    return stream
+
+
 async def _exchange(
     client: httpx.AsyncClient,
     path: str,
@@ -355,11 +379,7 @@ async def _exchange(
     model = payload.get('model')
     if not isinstance(model, str) or not model:
         raise verification_failure('binding.model_public_key_mismatch')
-    stream = payload.get('stream', False)
-    if not isinstance(stream, bool) or (
-        'stream' in payload and path not in _STREAM_ENDPOINTS
-    ):
-        raise ValueError('Invalid stream selection')
+    stream = _validate_stream(path, payload)
     verifier = verify_quote_with_challenge
     if verify_quote is not None:
         if verifier is not None:
@@ -607,8 +627,8 @@ async def _exchange(
                 records = take_complete_sse_records(pending)
                 pending = records.pending
                 for record in records.records:
-                    data = get_sse_record_data(record.value)
-                    if data is None:
+                    data = _stream_data(record.value)
+                    if not data:
                         continue
                     if done:
                         raise verification_failure(

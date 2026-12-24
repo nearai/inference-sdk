@@ -5,7 +5,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha512};
 use std::{
     future::Future,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -42,6 +45,7 @@ pub(crate) struct Selection {
 pub(crate) struct Receipt {
     pub(crate) client: std::sync::Arc<Client>,
     pub(crate) http: reqwest::Client,
+    pub(crate) pin_failed: std::sync::Arc<AtomicBool>,
     pub(crate) record: super::Record,
     pub(crate) model: crate::VerifiedModelAttestation,
 }
@@ -482,8 +486,12 @@ impl Client {
         http: &reqwest::Client,
         id: &str,
         algorithm: &str,
+        pin_failed: &AtomicBool,
     ) -> Result<Value, InferenceError> {
         for attempt in 0..3 {
+            if pin_failed.load(Ordering::Acquire) {
+                return Err(VerificationError::SpkiFingerprintMismatch.into());
+            }
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_millis(50 * attempt)).await;
             }
@@ -496,6 +504,9 @@ impl Client {
                 )
                 .await
             {
+                Err(_) if pin_failed.load(Ordering::Acquire) => {
+                    return Err(VerificationError::SpkiFingerprintMismatch.into());
+                }
                 Err(e) if e.retryable() => continue,
                 Err(e) => return Err(e),
                 Ok((v, allow_retry))
@@ -533,7 +544,7 @@ impl Receipt {
         let algorithm = self.record.algorithm.as_str();
         let receipt = self
             .client
-            .lookup_receipt(&self.http, id, algorithm)
+            .lookup_receipt(&self.http, id, algorithm, &self.pin_failed)
             .await?;
 
         if receipt["signature_kind"] != "provider_tee"
@@ -670,6 +681,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn receipt_polling_stops_on_pin_failure() {
+        let server = MockServer::start().await;
+        let client = Client::new(server.uri().parse().unwrap(), Profile::MlDsa65).unwrap();
+        let pin_failed = AtomicBool::new(true);
+
+        let error = client
+            .lookup_receipt(&client.http, "receipt", client.profile.name(), &pin_failed)
+            .await
+            .unwrap_err();
+
+        assert_eq!(error.code(), "binding.spki_fingerprint_mismatch");
+        assert!(server.received_requests().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn receipt_polling_stops_on_denial_or_explicit_hint() {
         for (status, code) in [
             (403, "api.http_status"),
@@ -688,7 +714,12 @@ mod tests {
                 .await;
 
             let error = client
-                .lookup_receipt(&client.http, "receipt", client.profile.name())
+                .lookup_receipt(
+                    &client.http,
+                    "receipt",
+                    client.profile.name(),
+                    &AtomicBool::new(false),
+                )
                 .await
                 .unwrap_err();
 

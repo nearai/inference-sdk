@@ -71,6 +71,105 @@ def test_delayed_pq_stream_id(first):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('terminal', ['done', 'errorDone', 'errorOnly', None])
+async def test_pq_stream_control_records(monkeypatch, terminal):
+    from types import SimpleNamespace
+
+    from nearai_inference_sdk.core import pq_e2ee_v4 as pq
+
+    records = json.loads(CASES.with_name('pq-sse.json').read_text())
+    case = json.loads(CASES.with_name('pq-interop.json').read_text())[0]
+    algorithm = case['algorithm']
+    model = case['model']
+    registered = []
+
+    # Replay the encrypted stream with its original encapsulation and request ID.
+    def raw(key):
+        return bytes.fromhex(case[key])
+
+    monkeypatch.setattr(pq._XWing, 'encap', lambda *args: (raw('secret'), raw('enc')))
+    request_id = raw('request_frame')[9:25]
+    monkeypatch.setattr(
+        pq, 'os', SimpleNamespace(urandom=lambda n: request_id if n == 16 else bytes(n))
+    )
+
+    keepalive = records['keepalive']
+    stream = case['response'].removesuffix(records['done'])
+    wire = keepalive + stream.replace('\n\n', '\n\n' + keepalive, 1)
+    if terminal:
+        wire += records[terminal]
+
+    async def respond(request):
+        if request.method == 'POST':
+            return httpx.Response(200, content=wire.encode())
+        return httpx.Response(
+            200,
+            json={
+                'model_name': model,
+                'key_mode': 'ephemeral',
+                'signing_algo': algorithm,
+                'signing_address': case['receipt']['signing_address'],
+                'signing_public_key': case['signing_key'],
+                'encryption_public_key': case['public_key'],
+                'request_nonce': request.url.params['nonce'],
+            },
+        )
+
+    async def verify(report, challenge):
+        return sha512(
+            f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+            + raw('public_key')
+            + raw('signing_key')
+            + len(model.encode()).to_bytes(4, 'big')
+            + model.encode()
+            + b'\0'
+            + challenge
+        ).digest()
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test'
+    ) as client:
+        response = await _exchange(
+            client,
+            case['path'],
+            {'model': model, 'stream': True},
+            algorithm=algorithm,
+            verify_quote_with_challenge=verify,
+            register=lambda record, _: registered.append(record),
+        )
+        if terminal != 'done':
+            with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
+                await response.aread()
+            assert not registered
+            return
+
+        assert (await response.aread()).endswith(records['done'].encode())
+        (record,) = registered
+        assert json.loads(record['text'])[-1] == sha512(wire.encode()).hexdigest()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('path', 'stream'), [('embeddings', False), ('chat/completions', 'yes')]
+)
+async def test_invalid_stream_rejected_before_gateway(monkeypatch, path, stream):
+    async def unexpected(*args, **kwargs):
+        pytest.fail('Invalid input reached Gateway verification')
+
+    monkeypatch.setattr(InferenceClient, '_pq_transport', unexpected)
+    async with InferenceClient(e2ee=True, signing_algo='ml-dsa-65') as client:
+        request = httpx.Request(
+            'POST',
+            httpx.URL(client.base_url).join(path),
+            json={'model': 'm', 'stream': stream},
+        )
+        with pytest.raises(ApiError) as caught:
+            await client.send(request)
+        assert caught.value.failure.code == 'api.invalid_input'
+        assert caught.value.failure.details['field'] == 'stream'
+
+
+@pytest.mark.asyncio
 async def test_pinned_gateway_reuse(monkeypatch):
     from nearai_inference_sdk.core import inference_client
 

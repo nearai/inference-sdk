@@ -110,7 +110,7 @@ fn event_name<'a>(lines: &[(&'a str, &str)]) -> Option<&'a str> {
 pub(crate) struct SseRecord<'a> {
     payload: &'a [u8],
     lines: Vec<(&'a str, &'a str)>,
-    event: Option<&'a str>,
+    pub(crate) event: Option<&'a str>,
     pub(crate) data: String,
     pub(crate) data_lines: usize,
 }

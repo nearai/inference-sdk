@@ -9,6 +9,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
   ApiError,
+  VerificationError,
   verifyModelResponse,
   verifyModelAttestation,
   verifyGatewayAttestation,
@@ -23,6 +24,7 @@ import {
   checkPQStreamId,
   exchange,
   lookupPQReceipt,
+  pqStreamData,
 } from '../src/core/pq-e2ee-v4';
 import { retryInference } from '../src/core/retry';
 import {
@@ -545,6 +547,15 @@ for (const v of JSON.parse(
     });
     expect(denied).toHaveBeenCalledTimes(1);
 
+    const mismatch = new VerificationError({
+      code: 'binding.spki_fingerprint_mismatch',
+    });
+    const unpinned = jest.fn(async () => {
+      throw mismatch;
+    });
+    await expect(lookupPQReceipt(unpinned, record)).rejects.toBe(mismatch);
+    expect(unpinned).toHaveBeenCalledTimes(1);
+
     const unavailable = jest.fn(interrupted);
     await expect(lookupPQReceipt(unavailable, record)).rejects.toMatchObject({
       failure: { code: 'api.completion_signature_unavailable' },
@@ -683,3 +694,71 @@ test.each(['{', '{}', '{"model":""}'])(
     ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
   },
 );
+
+test('PQ SSE skips comments and rejects an error event even on the final marker', () => {
+  const records = JSON.parse(
+    readFileSync(resolve(__dirname, '../../test-fixtures/pq-sse.json'), 'utf8'),
+  );
+  expect(pqStreamData(records.keepalive)).toBe('');
+  expect(pqStreamData(records.done)).toBe('[DONE]');
+  for (const record of [records.errorDone, records.errorOnly]) {
+    expect(() => pqStreamData(record)).toThrow(VerificationError);
+  }
+});
+
+test('the browser client rejects a runtime request for TLS pinning', () => {
+  const options = {
+    e2ee: true,
+    signingAlgo: 'ml-dsa-65',
+    gatewayVerification: { includeSpkiFingerprint: true },
+  };
+  // JavaScript callers can supply Node settings to the browser entry.
+  expect(
+    () =>
+      new InferenceClient(
+        options as unknown as ConstructorParameters<typeof InferenceClient>[0],
+      ),
+  ).toThrow(ApiError);
+});
+
+test('cancelling a queued model check leaves the active check and next caller independent', async () => {
+  let release!: () => void;
+  let ready!: () => void;
+  const started = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fetch = jest.fn(async () => {
+    ready();
+    await pending;
+    return new Response(null, { status: 503 });
+  });
+  const owner = {};
+  const call = (signal?: AbortSignal) =>
+    exchange(
+      {
+        baseUrl: 'https://example.test/v1/',
+        apiKey: '',
+        algorithm: 'ml-dsa-65',
+        fetch,
+        signal,
+      },
+      '/v1/chat/completions',
+      { model: 'm' },
+      owner,
+    );
+  const active = call();
+  await started;
+  const controller = new AbortController();
+  const waiting = call(controller.signal);
+  const next = call();
+  controller.abort();
+  await expect(waiting).rejects.toMatchObject({ name: 'AbortError' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  release();
+  await expect(active).rejects.toThrow(ApiError);
+  await expect(next).rejects.toThrow(ApiError);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

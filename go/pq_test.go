@@ -224,6 +224,28 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	}
 }
 
+func TestPQStreamControlRecords(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/pq-sse.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records map[string]string
+	if err := json.Unmarshal(raw, &records); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"errorDone", "errorOnly"} {
+		if _, err := pqStreamData([]byte(records[name])); err == nil {
+			t.Fatalf("accepted %s as normal completion", name)
+		}
+	}
+	if data, err := pqStreamData([]byte(records["keepalive"])); err != nil || data != "" {
+		t.Fatal("expected a comment without data")
+	}
+	if data, err := pqStreamData([]byte(records["done"])); err != nil || data != "[DONE]" {
+		t.Fatal("missing terminal marker")
+	}
+}
+
 func TestPQDelayedStreamID(t *testing.T) {
 	for _, first := range []string{`{}`, `{"id":""}`, `{"id":"  "}`} {
 		var x pqExchange
@@ -337,6 +359,26 @@ func TestPQGatewayReceipt(t *testing.T) {
 		if VerifyGatewayResponse(req, res, sig, verified, "id") == nil {
 			t.Fatal("accepted model signature")
 		}
+	}
+}
+
+func TestPQReceiptStopsOnPinMismatch(t *testing.T) {
+	var calls int
+	transport := gpuTestTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, failure("binding.spki_fingerprint_mismatch", nil)
+	})
+	client := pqClient{
+		HTTP:      &http.Client{Transport: transport},
+		BaseURL:   "https://example.test",
+		Algorithm: "ml-dsa-65",
+	}
+
+	_, err := client.lookupReceipt(t.Context(), &pqRecord{ID: "r"}, VerifiedAttestation{})
+
+	var sdk *Error
+	if !errors.As(err, &sdk) || sdk.Code != "binding.spki_fingerprint_mismatch" || calls != 1 {
+		t.Fatalf("receipt pin failure after %d calls: %v", calls, err)
 	}
 }
 

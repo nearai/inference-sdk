@@ -1076,7 +1076,10 @@ class InferenceClient(
                         'expected': 'an E2EE v4 model request',
                     },
                 )
+            from .pq_e2ee_v4 import _validate_stream
+
             payload = await decode_chat_request(request)
+            _validate_stream(path, payload)
             headers = transformed_body_headers(request.headers)
             remove_e2ee_headers(headers)
             for name in (
