@@ -10,7 +10,7 @@ async def test_gateway_only_chat_preflight(monkeypatch):
     gateway.metadata.update(providerType='chutes', attestationSupported=False)
     gateway.install(monkeypatch)
     async with gateway.client(
-        e2ee=False, model_verification=chat_model_verification('chutes')
+        e2ee=False, model_verification=chat_model_verification({'provider': 'chutes'})
     ) as client:
         result = await client.verify(MODEL)
         assert not result.models
