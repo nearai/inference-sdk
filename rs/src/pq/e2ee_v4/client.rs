@@ -770,6 +770,16 @@ mod tests {
         }
     }
 
+    fn exchange_client(server: &MockServer, profile: Profile) -> Client {
+        let mut client = Client::new(server.uri().parse().unwrap(), profile).unwrap();
+
+        // Keep mock connection recycling from consuming a scripted retry.
+        client
+            .headers
+            .insert("connection", "close".parse().unwrap());
+        client
+    }
+
     #[tokio::test]
     async fn replica_recovery() {
         let cases: Vec<Value> =
@@ -834,7 +844,7 @@ mod tests {
                     .await;
             }
 
-            let client = Client::new(server.uri().parse().unwrap(), profile).unwrap();
+            let client = exchange_client(&server, profile);
             for (_, code) in failures {
                 let error = client
                     .test_exchange("m", None, 1, |report, nonce| async move {
@@ -929,7 +939,7 @@ mod tests {
                 .mount(&server)
                 .await;
 
-            let client = Client::new(server.uri().parse().unwrap(), profile).unwrap();
+            let client = exchange_client(&server, profile);
             let verified = std::cell::RefCell::new(Vec::new());
             let verify = |report: Value, nonce: [u8; 32]| {
                 assert_eq!(report["request_nonce"], hex::encode(nonce));
