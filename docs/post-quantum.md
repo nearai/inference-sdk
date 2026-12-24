@@ -1,6 +1,6 @@
 # Post-quantum inference
 
-**Unreleased.** Set the Gateway `InferenceClient` signing algorithm to
+Set the Gateway `InferenceClient` signing algorithm to
 `ml-dsa-65` or `ml-dsa-87`. Both profiles use the usual request and
 response verification methods. The client rejects ML-DSA with System One
 or OHTTP before inference.

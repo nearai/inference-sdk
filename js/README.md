@@ -68,7 +68,7 @@ attestation policies and deployment checks.
 
 ## Documentation
 
-- [Post-quantum inference (unreleased)](../docs/post-quantum.md) covers encrypted requests, streaming, and receipt recovery.
+- [Post-quantum inference](../docs/post-quantum.md) covers encrypted requests, streaming, and receipt recovery.
 
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
   encryption, deployment policies, and standalone verification.
