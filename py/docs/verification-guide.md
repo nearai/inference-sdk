@@ -500,6 +500,9 @@ Your application must retain:
 
 ### Encrypt a standalone request
 
+For ML-DSA, keep the endpoint and request nonce alongside the encrypted bytes.
+See [standalone ML-DSA receipts](./api-reference.md#standalone-ml-dsa-receipts).
+
 After verifying all model attestations, select a public key from a verified result before
 Chat. `find_model_attestations_for_signature` is used later, when the response
 signature is available; it is not the encryption-key selector.

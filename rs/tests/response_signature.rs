@@ -148,6 +148,7 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
 
         for case in &vectors.signer_cases {
             let replacement = match algo {
+                SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
                 SigningAlgo::Ed25519 => &case.ed25519,
                 SigningAlgo::Ecdsa => &case.ecdsa,
             };
@@ -199,6 +200,46 @@ fn binds_both_signature_kinds_to_exact_bytes_and_the_attested_signer() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn encrypted_receipts_require_the_original_request_context() {
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../test-fixtures/pq-interop.json")).unwrap();
+
+    for case in cases {
+        let signer = SigningIdentity {
+            signing_algo: serde_json::from_value(case["algorithm"].clone()).unwrap(),
+            signing_address: case["receipt"]["signing_address"].as_str().unwrap().into(),
+        };
+        let mut attestation = verified_model_attestation(signer.clone());
+        attestation.model_key_id = Some(case["pin"].as_str().unwrap().into());
+        attestation.signing_public_key = Some(case["signing_key"].as_str().unwrap().into());
+        std::sync::Arc::make_mut(&mut attestation.report).model_name =
+            Some(case["model"].as_str().unwrap().into());
+
+        let signature = CompletionSignature {
+            kind: CompletionSignatureKind::ProviderTee,
+            signer,
+            signed_text: case["receipt"]["text"].as_str().unwrap().into(),
+            signature: case["receipt"]["signature"].as_str().unwrap().into(),
+        };
+        let request = case["request"].as_str().unwrap().as_bytes();
+        let response = case["response"].as_str().unwrap().as_bytes();
+        let path = case["path"].as_str().unwrap();
+        let frame = hex::decode(case["request_frame"].as_str().unwrap()).unwrap();
+        let nonce: &[u8; 16] = frame[9..25].try_into().unwrap();
+
+        verify_model_response(request, response, (&signature, path, nonce), &attestation).unwrap();
+
+        assert!(verify_model_response(request, response, &signature, &attestation).is_err());
+        for context in [
+            (&signature, path, &[0; 16]),
+            (&signature, "/v1/embeddings", nonce),
+        ] {
+            assert!(verify_model_response(request, response, context, &attestation).is_err());
         }
     }
 }

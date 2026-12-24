@@ -2,7 +2,12 @@ import * as v from 'valibot';
 import type { ComposeManagerAction } from './types/compose-manager';
 
 /** Values accepted at external HTTP, adapter, and signed-byte boundaries. */
-const SigningAlgoValues = ['ecdsa', 'ed25519'] as const;
+const SigningAlgoValues = [
+  'ecdsa',
+  'ed25519',
+  'ml-dsa-65',
+  'ml-dsa-87',
+] as const;
 const CompletionSignatureKindValues = ['provider_tee', 'gateway'] as const;
 const TcbStatusValues = [
   'UpToDate',
@@ -18,7 +23,6 @@ const TcbStatusValues = [
 ] as const;
 
 export const SigningAlgoSchema = v.picklist(SigningAlgoValues);
-
 export const TcbStatusSchema = v.picklist(TcbStatusValues);
 
 function isUint8Array(value: unknown): boolean {
@@ -307,11 +311,13 @@ export const CloudApiModelAttestationSchema = objectSchema({
   key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
   signing_public_key: OptionalCloudApiStringSchema,
+  encryption_public_key: OptionalCloudApiStringSchema,
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
 });
 
 export const CloudApiGatewayAttestationSchema = objectSchema({
   ...CloudApiAttestationEntries,
+  signing_public_key: OptionalCloudApiStringSchema,
   report_data: v.string(),
 });
 

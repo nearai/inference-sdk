@@ -160,7 +160,7 @@ func (c *AttestationClient) get(ctx context.Context, path string, q url.Values) 
 func optionsQuery(o FetchOptions) (url.Values, error) {
 	q := url.Values{}
 	if o.SigningAlgo != "" {
-		if o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA {
+		if o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA && !o.SigningAlgo.isMLDSA() {
 			return nil, failure("api.invalid_input", nil)
 		}
 		q.Set("signing_algo", string(o.SigningAlgo))
@@ -170,6 +170,10 @@ func optionsQuery(o FetchOptions) (url.Values, error) {
 			address, e := unhex(o.SigningAddress)
 			if e != nil || (len(address) != 20 && len(address) != 32) {
 				return nil, failure("api.invalid_input", e)
+			}
+		} else if o.SigningAlgo.isMLDSA() {
+			if _, err := hexSize(o.SigningAddress, 64); err != nil {
+				return nil, failure("api.invalid_input", err)
 			}
 		} else if _, e := signingBytes(SigningIdentity{o.SigningAlgo, o.SigningAddress}); e != nil {
 			return nil, e
@@ -242,6 +246,12 @@ func (c *AttestationClient) FetchGatewayAttestation(ctx context.Context, o Fetch
 	if !o.DisableTLSBinding && fp == "" {
 		return out, failure("binding.spki_fingerprint_required", nil)
 	}
+	if o.SigningAlgo.isMLDSA() && a.Signer.SigningAlgo != o.SigningAlgo {
+		return out, failure("signature.signer_mismatch", nil)
+	}
+	if o.DisableTLSBinding {
+		fp = ""
+	}
 	return FetchedGatewayAttestation{a, ClientBinding{Nonce: n, SPKIFingerprint: fp}, raw.OHTTP}, nil
 }
 
@@ -249,6 +259,9 @@ func (c *AttestationClient) FetchModelAttestations(ctx context.Context, model st
 	var out FetchedModelAttestations
 	if o.KeyMode != "" && o.KeyMode != "ephemeral" {
 		return out, failure("api.invalid_input", nil)
+	}
+	if o.SigningAlgo.isMLDSA() {
+		o.KeyMode = "ephemeral"
 	}
 	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
@@ -357,6 +370,12 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 		return sig, failure("api.invalid_response", nil)
 	}
 	sig = CompletionSignature{raw.Kind, *raw.Text, *raw.Signature, SigningIdentity{raw.Algo, raw.Address}}
+	if algo.isMLDSA() && sig.Signer.SigningAlgo == algo {
+		if _, e = hexSize(sig.Signer.SigningAddress, 64); e != nil {
+			return sig, failure("api.invalid_response", e)
+		}
+		return sig, nil
+	}
 	if _, e = signingBytes(sig.Signer); e != nil {
 		return sig, failure("api.invalid_response", e)
 	}
@@ -364,6 +383,23 @@ func (c *AttestationClient) FetchCompletionSignature(ctx context.Context, id str
 }
 
 func decodeAttestation(data []byte, model bool) (Attestation, error) {
+	a, e := decodeEvidence(data, model)
+	if e != nil {
+		return a, e
+	}
+	if a.Signer.SigningAlgo.isMLDSA() {
+		if _, e = hexSize(a.Signer.SigningAddress, 64); e != nil {
+			return a, failure("api.invalid_response", e)
+		}
+		return a, nil
+	}
+	if _, e = signingBytes(a.Signer); e != nil {
+		return a, failure("api.invalid_response", e)
+	}
+	return a, nil
+}
+
+func decodeEvidence(data []byte, model bool) (Attestation, error) {
 	var a Attestation
 	var raw struct {
 		Nonce    string          `json:"request_nonce"`
@@ -377,13 +413,14 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 			TCB        json.RawMessage `json:"tcb_info"`
 			InstanceID string          `json:"instance_id"`
 		} `json:"info"`
-		Manager   *ComposeManagerAttestation `json:"compose_manager_attestation"`
-		Report    string                     `json:"report_data"`
-		PublicKey string                     `json:"signing_public_key"`
-		GPU       *string                    `json:"nvidia_payload"`
-		FP        string                     `json:"tls_cert_fingerprint"`
-		Model     string                     `json:"model_name"`
-		KeyMode   string                     `json:"key_mode"`
+		Manager       *ComposeManagerAttestation `json:"compose_manager_attestation"`
+		Report        string                     `json:"report_data"`
+		PublicKey     string                     `json:"signing_public_key"`
+		EncryptionKey string                     `json:"encryption_public_key"`
+		GPU           *string                    `json:"nvidia_payload"`
+		FP            string                     `json:"tls_cert_fingerprint"`
+		Model         string                     `json:"model_name"`
+		KeyMode       string                     `json:"key_mode"`
 	}
 	if e := json.Unmarshal(data, &raw); e != nil {
 		return a, failure("api.invalid_response", e)
@@ -424,6 +461,7 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 		AppCompose:                *tcb.Compose,
 		ReportedQuoteData:         raw.Report,
 		SigningPublicKey:          raw.PublicKey,
+		EncryptionPublicKey:       raw.EncryptionKey,
 		NvidiaPayload:             raw.GPU,
 		SPKIFingerprint:           raw.FP,
 		ModelName:                 raw.Model,
@@ -433,15 +471,16 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 	if _, e := hexSize(a.Nonce, 32); e != nil {
 		return a, failure("api.invalid_response", e)
 	}
-	if _, e := signingBytes(a.Signer); e != nil {
-		return a, failure("api.invalid_response", e)
-	}
 	return a, nil
 }
 
 // NewPinnedTransport clones a standard HTTP transport and enforces the quote-
 // authenticated SPKI pin during TLS handshake, before request bytes are sent.
 func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transport, error) {
+	return newPinnedTransport(base, fingerprint, nil)
+}
+
+func newPinnedTransport(base *http.Transport, fingerprint string, onMismatch func()) (*http.Transport, error) {
 	expected, e := hexSize(fingerprint, 32)
 	if e != nil {
 		return nil, e
@@ -487,6 +526,9 @@ func NewPinnedTransport(base *http.Transport, fingerprint string) (*http.Transpo
 		}
 		sum := sha256.Sum256(s.PeerCertificates[0].RawSubjectPublicKeyInfo)
 		if hex.EncodeToString(sum[:]) != hex.EncodeToString(expected) {
+			if onMismatch != nil {
+				onMismatch()
+			}
 			return failure("binding.spki_fingerprint_mismatch", nil)
 		}
 		return nil

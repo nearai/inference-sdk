@@ -26,7 +26,7 @@ from nearai_inference_sdk import (
 )
 from nearai_inference_sdk.core import inference_client
 
-from .support.attestation import APP_COMPOSE
+from .support.attestation import APP_COMPOSE, TLS_FINGERPRINT
 from .support.gateway import BASE_URL, MESSAGES, MODEL, ChunkStream, Gateway
 from .support.gateway_ohttp import ObliviousGateway
 from .support.stream_receipts import stream_receipt_cases
@@ -992,11 +992,68 @@ async def test_gateway_verification_precedes_authenticated_requests(
             with pytest.raises(VerificationError) as raised:
                 await client.verify(MODEL)
             assert raised.value.failure.code == 'policy.debug_enabled'
+
+            if not isinstance(gateway, ObliviousGateway):
+                async with gateway.build_client(
+                    signing_algo='ml-dsa-87',
+                    gateway_verification=GatewayVerificationOptions(
+                        include_spki_fingerprint=False,
+                        verifiers=AttestationVerifiers(tdx_quote=verify_quote),
+                    ),
+                ) as pq:
+                    with pytest.raises(VerificationError) as rejected_pq:
+                        await pq.send(
+                            httpx.Request(
+                                'POST', BASE_URL + 'embeddings', json={'model': MODEL}
+                            )
+                        )
+                assert rejected_pq.value.failure.code == 'policy.debug_enabled'
             assert gateway.headers == []
+            assert gateway.model_requests == []
         else:
             await client.verify(MODEL)
             assert gateway.model_requests == [MODEL]
             assert all(h['authorization'] == 'Bearer test-key' for h in gateway.headers)
+
+
+async def test_pq_gateway_pin_is_not_a_model_tls_binding(monkeypatch):
+    gateway = Gateway()
+    handle = gateway.handle
+    requests = []
+
+    async def capture(request):
+        if 'model' not in request.url.params:
+            return await handle(request)
+        requests.append(request)
+        return httpx.Response(503)
+
+    monkeypatch.setattr(gateway, 'handle', capture)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(
+        signing_algo='ml-dsa-87',
+        gateway_verification=GatewayVerificationOptions(
+            include_spki_fingerprint=True,
+            verifiers=AttestationVerifiers(
+                cpu=CpuVerifiers(intel=gateway.quotes.__getitem__)
+            ),
+        ),
+    ) as client:
+        with pytest.raises(ApiError, match='api.http_status') as rejected:
+            await client.send(
+                httpx.Request('POST', BASE_URL + 'embeddings', json={'model': MODEL})
+            )
+
+    assert rejected.value.failure.details == {
+        'resource': 'model_attestation',
+        'status': 503,
+    }
+    assert rejected.value.retryable
+    assert gateway.pins == [TLS_FINGERPRINT]
+    [request] = requests
+    assert request.url.path == '/v1/attestation/report'
+    assert request.url.params['signing_algo'] == 'ml-dsa-87'
+    assert request.url.params['key_mode'] == 'ephemeral'
+    assert 'include_tls_fingerprint' not in request.url.params
 
 
 async def test_configured_authentication_is_omitted_only_from_gateway_attestation(

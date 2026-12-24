@@ -71,6 +71,8 @@ attestation policies and deployment checks.
 
 ## Documentation
 
+- [Post-quantum inference](https://github.com/nearai/inference-sdk/blob/main/docs/post-quantum.md)
+  covers encrypted requests, streaming, and receipt recovery.
 - [Verification guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md):
   streaming, official SDK integration, encryption, deployment policies, and standalone verification.
 - [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md):

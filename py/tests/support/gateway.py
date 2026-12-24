@@ -8,6 +8,7 @@ import json
 import secrets
 from dataclasses import replace
 from functools import partial
+from pathlib import Path
 
 import httpx
 import pytest
@@ -138,6 +139,25 @@ class Gateway:
                 public_key=self.public_key, private_key=private_key
             )
 
+    def bind_gateway_key(self, report, algorithm: str, public: bytes):
+        tls = report.get('tls_cert_fingerprint')
+        digest = hashlib.sha512(
+            b'nearai-gateway-key-v1\0'
+            + algorithm.encode()
+            + b'\0'
+            + public
+            + (b'\x01' + bytes.fromhex(tls) if tls else b'\0')
+            + bytes.fromhex(report['request_nonce'])
+        ).digest()
+        quote = report['intel_quote']
+        self.quotes[quote] = replace(self.quotes[quote], report_data=digest)
+        report.update(
+            signing_algo=algorithm,
+            signing_public_key=public.hex(),
+            signing_address=hashlib.sha512(public).hexdigest(),
+            report_data=digest.hex(),
+        )
+
     def attestation(self, nonce: str):
         quote_id = f'{len(self.quotes) + 1:02x}'
         quote = create_model_quote(signing_address=self.address)
@@ -223,6 +243,13 @@ class Gateway:
                 self.quotes[report['intel_quote']] = quote
                 report['report_data'] = quote.report_data.hex()
                 report['tls_cert_fingerprint'] = TLS_FINGERPRINT
+            algorithm = request.url.params.get('signing_algo')
+            if algorithm in ('ml-dsa-65', 'ml-dsa-87'):
+                fixtures = Path(__file__).resolve().parents[3] / 'test-fixtures'
+                keys = json.loads((fixtures / 'pq-gateway.json').read_text())
+                key = next(k for k in keys if k['algorithm'] == algorithm)
+                public = bytes.fromhex(key['report']['signing_public_key'])
+                self.bind_gateway_key(report, algorithm, public)
             return httpx.Response(200, json={'gateway_attestation': report})
 
         if request.url.path.startswith('/v1/signature/'):
@@ -347,7 +374,11 @@ class Gateway:
             return FetchResponse(
                 status=response.status_code,
                 body=response.content,
-                peer_spki_fingerprint=self.peer_spki_fingerprint,
+                peer_spki_fingerprint=(
+                    self.peer_spki_fingerprint
+                    if kwargs.get('_capture_peer_spki')
+                    else None
+                ),
             )
 
         monkeypatch.setattr(cloud_api, 'default_fetch', fetch)

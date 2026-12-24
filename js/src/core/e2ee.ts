@@ -6,8 +6,8 @@ import { Buffer } from 'buffer';
 import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
-import type { SigningAlgo } from '../types/attestation-common';
-import type { E2eeModelKey } from '../types/e2ee';
+import type { ClassicalSigningAlgo } from '../types/attestation-common';
+import type { ClassicalE2eeModelKey } from '../types/e2ee';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 
@@ -39,12 +39,12 @@ export type E2eeClientKeyPair =
   Ed25519E2eeClientKeyPair | EcdsaE2eeClientKeyPair;
 
 /** Internal request encryption context; legacy callers omit associatedData. */
-export type E2eeEncryptionKey = E2eeModelKey & {
+export type E2eeEncryptionKey = ClassicalE2eeModelKey & {
   readonly associatedData?: Uint8Array;
 };
 
 /** Canonical reply public key bytes used in v3/v4 AAD. */
-export function canonicalE2eePublicKey(key: E2eeModelKey): Uint8Array {
+export function canonicalE2eePublicKey(key: ClassicalE2eeModelKey): Uint8Array {
   if (key.signingAlgo === 'ecdsa') {
     return ethers.getBytes(toEcdsaPublicKey(key.publicKey));
   }
@@ -54,7 +54,9 @@ export function canonicalE2eePublicKey(key: E2eeModelKey): Uint8Array {
 }
 
 /** Build the canonical reply-key prefix for v3 field AAD. */
-export function buildE2eeRequestAad(replyKey: E2eeModelKey): Uint8Array {
+export function buildE2eeRequestAad(
+  replyKey: ClassicalE2eeModelKey,
+): Uint8Array {
   const publicKey = canonicalE2eePublicKey(replyKey);
   return Buffer.concat([
     Buffer.from('nearai-e2ee-request-v3', 'utf8'),
@@ -83,7 +85,7 @@ type DecryptE2eeTextParams = {
 
 /** Create a fresh client key pair for the selected E2EE protocol. */
 export function createE2eeClientKeyPair(
-  signingAlgo: SigningAlgo = 'ed25519',
+  signingAlgo: ClassicalSigningAlgo = 'ed25519',
 ): E2eeClientKeyPair {
   if (signingAlgo === 'ecdsa') {
     const privateKey = `0x${Buffer.from(nacl.randomBytes(E2EE_KEY_BYTES)).toString('hex')}`;
@@ -205,7 +207,7 @@ export function deriveHkdfSha256({
 }
 
 /** Return the symmetric AEAD nonce length in bytes for a signing suite. */
-export function symmetricNonceBytes(signingAlgo: SigningAlgo): number {
+export function symmetricNonceBytes(signingAlgo: ClassicalSigningAlgo): number {
   return signingAlgo === 'ecdsa' ? ECDSA_NONCE_BYTES : ED25519_NONCE_BYTES;
 }
 
@@ -217,7 +219,7 @@ export function encryptE2eeSymmetric({
   plaintext,
   associatedData,
 }: {
-  readonly signingAlgo: SigningAlgo;
+  readonly signingAlgo: ClassicalSigningAlgo;
   readonly key: Uint8Array;
   readonly nonce?: Uint8Array;
   readonly plaintext: Uint8Array;
@@ -250,7 +252,7 @@ export function decryptE2eeSymmetric({
   associatedData,
   field,
 }: {
-  readonly signingAlgo: SigningAlgo;
+  readonly signingAlgo: ClassicalSigningAlgo;
   readonly key: Uint8Array;
   readonly nonce: Uint8Array;
   readonly ciphertextWithTag: Uint8Array;

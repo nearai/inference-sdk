@@ -122,7 +122,7 @@ class CloudInfoSchema(ApiSchema):
 
 class CloudAttestationSchema(ApiSchema):
     request_nonce: StrictStr
-    signing_algo: Literal['ecdsa', 'ed25519']
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signing_address: StrictStr
     intel_quote: StrictStr
     event_log: StrictStr | list[Any]
@@ -154,6 +154,7 @@ class ComposeManagerAttestationSchema(ApiSchema):
 
 
 class CloudModelAttestationSchema(CloudAttestationSchema):
+    encryption_public_key: StrictStr | None = None
     intel_quote: StrictStr = ''
     event_log: StrictStr | list[Any] = Field(default_factory=list)
     dstack_attestation: StrictStr | None = Field(default=None, min_length=1)
@@ -179,6 +180,7 @@ class CloudModelAttestationSchema(CloudAttestationSchema):
 
 
 class CloudGatewayAttestationSchema(CloudAttestationSchema):
+    signing_public_key: StrictStr | None = None
     info: CloudInfoSchema
     report_data: StrictStr
 
@@ -213,7 +215,7 @@ class CloudCompletionSignatureSchema(ApiSchema):
     text: StrictStr
     signature: StrictStr
     signing_address: StrictStr
-    signing_algo: Literal['ecdsa', 'ed25519']
+    signing_algo: Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
     signature_kind: Literal['provider_tee', 'gateway']
 
 
