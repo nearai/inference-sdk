@@ -7,8 +7,6 @@ from utils.config import required, signing_algorithm
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
-# One algorithm selects attestation, E2EE, model routing, and response signatures.
-SIGNING_ALGO = signing_algorithm()
 OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 
@@ -54,7 +52,8 @@ async def main() -> None:
     async with InferenceClient(
         api_key,
         base_url=BASE_URL,
-        signing_algo=SIGNING_ALGO,
+        # One algorithm selects attestation, E2EE, model routing, and response signatures.
+        signing_algo=signing_algorithm(),
         e2ee=True,
         ohttp=OHTTP,
     ) as inference_client:

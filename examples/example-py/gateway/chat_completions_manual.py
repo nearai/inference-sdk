@@ -6,6 +6,7 @@ import httpx
 from nearai_inference_sdk import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
     E2eeModelKey,
+    SigningAlgo,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
     create_pinned_tls_client,
@@ -28,7 +29,6 @@ BASE_URL = (
     os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL).rstrip('/') + '/'
 )
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
-SIGNING_ALGO = signing_algorithm()
 
 
 @dataclass
@@ -40,11 +40,11 @@ class Completion:
 
 
 async def fetch_and_verify_models(
-    client: httpx.AsyncClient, api_key: str
+    client: httpx.AsyncClient, api_key: str, signing_algo: SigningAlgo
 ) -> list[VerifiedModelAttestation]:
     fetched = await fetch_model_attestations(
         MODEL,
-        signing_algo=SIGNING_ALGO,
+        signing_algo=signing_algo,
         api_key=api_key,
         base_url=BASE_URL,
         http_client=client,
@@ -65,10 +65,11 @@ async def fetch_and_verify_models(
 
 def select_encryption_key(
     attestations: list[VerifiedModelAttestation],
+    signing_algo: SigningAlgo,
 ) -> tuple[VerifiedModelAttestation, E2eeModelKey]:
     # Retain the selected report to check the signer's identity after inference.
     for report in attestations:
-        if report.signer.signing_algo == SIGNING_ALGO and report.signing_public_key:
+        if report.signer.signing_algo == signing_algo and report.signing_public_key:
             return report, E2eeModelKey(
                 signing_algo=report.signer.signing_algo,
                 public_key=report.signing_public_key,
@@ -128,13 +129,14 @@ async def verify_response(
     client: httpx.AsyncClient,
     api_key: str,
     completion: Completion,
+    signing_algo: SigningAlgo,
     gateway: VerifiedGatewayAttestation,
     model_attestations: list[VerifiedModelAttestation],
     selected_model_attestation: VerifiedModelAttestation,
 ) -> None:
     signature = await fetch_completion_signature(
         completion.id,
-        signing_algo=SIGNING_ALGO,
+        signing_algo=signing_algo,
         api_key=api_key,
         base_url=BASE_URL,
         http_client=client,
@@ -166,9 +168,10 @@ async def verify_response(
 
 async def main() -> None:
     api_key = required('NEARAI_API_KEY')
+    signing_algo = signing_algorithm()
     # Authenticate the Gateway's TLS peer before sending credentials.
     report = await fetch_gateway_attestation(
-        base_url=BASE_URL, signing_algo=SIGNING_ALGO
+        base_url=BASE_URL, signing_algo=signing_algo
     )
     gateway = await verify_gateway_attestation(
         report.attestation, report.client_binding
@@ -180,10 +183,10 @@ async def main() -> None:
 
     # Pin all model, Chat, and signature requests to the verified Gateway key.
     async with create_pinned_tls_client(binding.spki_fingerprint) as client:
-        models = await fetch_and_verify_models(client, api_key)
+        models = await fetch_and_verify_models(client, api_key, signing_algo)
         await verify_golden_measurements(gateway, models)
         print('Golden measurements verified.')
-        selected, model_key = select_encryption_key(models)
+        selected, model_key = select_encryption_key(models, signing_algo)
 
         # Display JSON after verification. Streaming displays text as it arrives,
         # so the signature can only be checked after the entire stream is read.
@@ -192,7 +195,7 @@ async def main() -> None:
                 client, api_key, model_key, stream=stream
             )
             await verify_response(
-                client, api_key, completion, gateway, models, selected
+                client, api_key, completion, signing_algo, gateway, models, selected
             )
 
 

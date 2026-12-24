@@ -5,10 +5,10 @@ import { transportOptions } from '../utils/transport-options.ts';
 const API_KEY = process.env.NEARAI_API_KEY;
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
 const MODEL = process.env.NEARAI_MODEL ?? 'z-ai/glm-5.3-flash';
-const signal = AbortSignal.timeout(120_000);
 
 async function main(): Promise<void> {
   if (!API_KEY) throw new Error('NEARAI_API_KEY is required');
+  const signal = AbortSignal.timeout(120_000);
   const inferenceClient = new InferenceClient({
     apiKey: API_KEY,
     baseUrl: BASE_URL,
@@ -20,13 +20,14 @@ async function main(): Promise<void> {
     fetch: inferenceClient.fetch,
     maxRetries: 0,
   });
-  await runNonStreamingExample(api, inferenceClient);
-  await runStreamingExample(api, inferenceClient);
+  await runNonStreamingExample(api, inferenceClient, signal);
+  await runStreamingExample(api, inferenceClient, signal);
 }
 
 async function runNonStreamingExample(
   api: OpenAI,
   inferenceClient: InferenceClient,
+  signal: AbortSignal,
 ): Promise<void> {
   const response = await api.responses.create(
     {
@@ -45,6 +46,7 @@ async function runNonStreamingExample(
 async function runStreamingExample(
   api: OpenAI,
   inferenceClient: InferenceClient,
+  signal: AbortSignal,
 ): Promise<void> {
   const stream = await api.responses.create(
     {

@@ -11,6 +11,7 @@ import (
 )
 
 func TestArchiveRoundTrip(t *testing.T) {
+	registerArchiveTypes()
 	intel := &nearai.IntelTDXCollateral{PCKCRL: nearai.IntelPCSResponse{
 		Body: []byte{0, 1, 255}, Headers: http.Header{"Sgx-Pck-Crl-Issuer-Chain": {"test-chain"}},
 	}}

@@ -30,21 +30,22 @@ type archive struct {
 	Golden            nearai.GoldenMeasurementsMaterials
 }
 
-func init() {
+func main() {
+	if len(os.Args) != 3 || (os.Args[1] != "prepare" && os.Args[1] != "verify") {
+		log.Fatal("usage: verify-offline <prepare|verify> <archive.gob>")
+	}
+	registerArchiveTypes()
+	if err := run(context.Background(), os.Args[1], os.Args[2]); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func registerArchiveTypes() {
 	// These are the concrete types stored behind Go interfaces in an archive.
 	gob.Register(&nearai.IntelTDXCollateral{})
 	gob.Register(&nearai.AMDSNPCollateral{})
 	gob.Register(&nearai.NvidiaCollateral{})
 	gob.Register([]string{})
-}
-
-func main() {
-	if len(os.Args) != 3 || (os.Args[1] != "prepare" && os.Args[1] != "verify") {
-		log.Fatal("usage: verify-offline <prepare|verify> <archive.gob>")
-	}
-	if err := run(context.Background(), os.Args[1], os.Args[2]); err != nil {
-		log.Fatal(err)
-	}
 }
 
 func run(ctx context.Context, action, path string) error {

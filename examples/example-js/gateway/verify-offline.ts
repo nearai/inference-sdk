@@ -13,6 +13,24 @@ import {
   verifyModelAttestation,
 } from '@nearai/inference-sdk';
 
+async function main(): Promise<void> {
+  const [action, path, ...extra] = process.argv.slice(2);
+  if (!extra.length && path && action === 'prepare') {
+    // V8 serialization preserves binary collateral and the signed catalog bytes.
+    await writeFile(path, serialize(await prepare()), {
+      flag: 'wx',
+      mode: 0o600,
+    });
+  } else if (!extra.length && path && action === 'verify') {
+    // Only load trusted files. They supply the nonces and NVIDIA public keys.
+    console.log(await verify(deserialize(await readFile(path))));
+  } else {
+    throw new Error(
+      'Usage: node gateway/verify-offline.ts <prepare|verify> <file>',
+    );
+  }
+}
+
 async function prepare() {
   const baseUrl = process.env.NEARAI_BASE_URL;
   const model =
@@ -64,18 +82,4 @@ async function verify({
   return verifyGoldenMeasurements({ gateway, models, catalog });
 }
 
-const [action, path, ...extra] = process.argv.slice(2);
-if (!extra.length && path && action === 'prepare') {
-  // V8 serialization preserves binary collateral and the signed catalog bytes.
-  await writeFile(path, serialize(await prepare()), {
-    flag: 'wx',
-    mode: 0o600,
-  });
-} else if (!extra.length && path && action === 'verify') {
-  // Only load trusted files. They supply the nonces and NVIDIA public keys.
-  console.log(await verify(deserialize(await readFile(path))));
-} else {
-  throw new Error(
-    'Usage: node gateway/verify-offline.ts <prepare|verify> <file>',
-  );
-}
+await main();

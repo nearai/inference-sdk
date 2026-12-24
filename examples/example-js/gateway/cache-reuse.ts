@@ -8,26 +8,36 @@ import {
   verifyDeployment,
 } from '@nearai/inference-sdk';
 
-const model =
+const BASE_URL = process.env.NEARAI_BASE_URL;
+const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
 
-// Reuse the verifier instances to share their caches.
-const cpu = {
-  intel: createDefaultIntelCpuVerifier(),
-  amd: createDefaultAmdCpuVerifier(),
-};
-const gpu = { nvidia: createDefaultNvidiaGpuVerifier() };
-const goldenMeasurements = createDefaultGoldenMeasurementsVerifier();
+async function main(): Promise<void> {
+  // Reuse the verifier instances to share their caches.
+  const cpu = {
+    intel: createDefaultIntelCpuVerifier(),
+    amd: createDefaultAmdCpuVerifier(),
+  };
+  const gpu = { nvidia: createDefaultNvidiaGpuVerifier() };
+  const goldenMeasurements = createDefaultGoldenMeasurementsVerifier();
 
-const options = {
-  baseUrl: process.env.NEARAI_BASE_URL,
-  gatewayVerification: { verifiers: { cpu } },
-  modelVerification: { verifiers: { cpu, gpu } },
-  goldenMeasurements,
-};
+  const options = {
+    baseUrl: BASE_URL,
+    gatewayVerification: { verifiers: { cpu } },
+    modelVerification: { verifiers: { cpu, gpu } },
+    goldenMeasurements,
+  };
 
-const clientA = new InferenceClient(options);
-const clientB = new InferenceClient(options);
+  const clientA = new InferenceClient(options);
+  const clientB = new InferenceClient(options);
+
+  // Only the second call on A reuses a session. All five calls check Golden.
+  show('Client A', await clientA.verifyDeployment(MODEL));
+  show('Client A again', await clientA.verifyDeployment(MODEL));
+  show('Client B', await clientB.verifyDeployment(MODEL));
+  show('Standalone 1', await verifyDeployment(MODEL, options));
+  show('Standalone 2', await verifyDeployment(MODEL, options));
+}
 
 function show(label: string, result: AttestationVerificationResult) {
   if (!result.goldenMeasurements)
@@ -39,9 +49,4 @@ function show(label: string, result: AttestationVerificationResult) {
   );
 }
 
-// Only the second call on A reuses a session. All five calls check Golden.
-show('Client A', await clientA.verifyDeployment(model));
-show('Client A again', await clientA.verifyDeployment(model));
-show('Client B', await clientB.verifyDeployment(model));
-show('Standalone 1', await verifyDeployment(model, options));
-show('Standalone 2', await verifyDeployment(model, options));
+await main();

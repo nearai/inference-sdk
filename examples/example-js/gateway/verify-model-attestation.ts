@@ -4,13 +4,27 @@ import {
   verifyModelAttestation,
 } from '@nearai/inference-sdk';
 
-const models = process.env.NEARAI_MODEL
-  ? [process.env.NEARAI_MODEL]
-  : ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'];
+const BASE_URL = process.env.NEARAI_BASE_URL;
+const MODEL = process.env.NEARAI_MODEL;
+
+async function main(): Promise<void> {
+  const models = MODEL
+    ? [MODEL]
+    : ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214'];
+
+  for (const model of models) {
+    try {
+      await verifyModel(model);
+    } catch (error) {
+      console.error('Attestation rejected for', model, error);
+      process.exitCode = 1;
+    }
+  }
+}
 
 async function verifyModel(model: string) {
   const { attestations, clientBinding } = await fetchModelAttestations({
-    baseUrl: process.env.NEARAI_BASE_URL,
+    baseUrl: BASE_URL,
     model,
   });
   if (!attestations.length) throw new Error('No model attestation returned');
@@ -29,11 +43,4 @@ async function verifyModel(model: string) {
   }
 }
 
-for (const model of models) {
-  try {
-    await verifyModel(model);
-  } catch (error) {
-    console.error('Attestation rejected for', model, error);
-    process.exitCode = 1;
-  }
-}
+await main();

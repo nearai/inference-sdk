@@ -6,6 +6,7 @@ import {
   fetchModelAttestations,
   findModelAttestationsForSignature,
   prepareE2eeChatRequest,
+  type SigningAlgo,
   type VerifiedGatewayAttestation,
   type VerifiedModelAttestation,
   verifyGatewayAttestation,
@@ -25,20 +26,18 @@ const BASE_URL = `${(
 ).replace(/\/+$/, '')}/`;
 const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
-const SIGNING_ALGO = signingAlgorithm();
-
-await main();
 
 async function main(): Promise<void> {
   if (!API_KEY) {
     throw new Error('NEARAI_API_KEY is required');
   }
 
+  const signingAlgo = signingAlgorithm();
   // Node captures the Gateway TLS peer's SPKI and generates a fresh nonce.
   // Verify both bindings before using the Gateway for authenticated requests.
   const report = await fetchGatewayAttestation({
     baseUrl: BASE_URL,
-    signingAlgo: SIGNING_ALGO,
+    signingAlgo,
   });
   const gateway = await verifyGatewayAttestation(report);
   if (gateway.tlsBinding.kind !== 'attested') {
@@ -52,15 +51,20 @@ async function main(): Promise<void> {
     baseUrl: BASE_URL,
     fetch: createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint),
   };
-  const modelAttestations = await fetchAndVerifyModelAttestations(connection);
+  const modelAttestations = await fetchAndVerifyModelAttestations(
+    connection,
+    signingAlgo,
+  );
 
   await verifyGoldenMeasurements({ gateway, models: modelAttestations });
   console.log('Golden measurements verified.');
 
   // Encryption needs only the verified public key and its algorithm. Keep the
   // full model verification result separately for the response signature check.
-  const selectedModelAttestation =
-    findModelAttestationForEncryption(modelAttestations);
+  const selectedModelAttestation = findModelAttestationForEncryption(
+    modelAttestations,
+    signingAlgo,
+  );
   const modelKey: E2eeModelKey = {
     signingAlgo: selectedModelAttestation.signer.signingAlgo,
     publicKey: selectedModelAttestation.signingPublicKey,
@@ -72,6 +76,7 @@ async function main(): Promise<void> {
     await verifyCompletionResponse({
       connection,
       completion,
+      signingAlgo,
       gateway,
       modelAttestations,
       selectedModelAttestation,
@@ -81,12 +86,13 @@ async function main(): Promise<void> {
 
 async function fetchAndVerifyModelAttestations(
   connection: GatewayConnection,
+  signingAlgo: SigningAlgo,
 ): Promise<readonly VerifiedModelAttestation[]> {
   // The Gateway returns model reports bound to the signer and nonce.
   const fetched = await fetchModelAttestations({
     ...connection,
     model: MODEL,
-    signingAlgo: SIGNING_ALGO,
+    signingAlgo,
   });
   if (fetched.attestations.length === 0) {
     throw new Error('Gateway returned no model attestations');
@@ -108,12 +114,13 @@ async function fetchAndVerifyModelAttestations(
 
 function findModelAttestationForEncryption(
   attestations: readonly VerifiedModelAttestation[],
+  signingAlgo: SigningAlgo,
 ): ModelAttestationWithPublicKey {
   // Choose an encryption recipient before Chat; there is no response signature
   // to select by yet. The E2EE helper also uses this key in the model-routing header.
   const attestation = attestations.find(
     (candidate): candidate is ModelAttestationWithPublicKey =>
-      candidate.signer.signingAlgo === SIGNING_ALGO &&
+      candidate.signer.signingAlgo === signingAlgo &&
       !!candidate.signingPublicKey,
   );
   if (attestation === undefined) {
@@ -176,6 +183,7 @@ async function sendCompletion({
 async function verifyCompletionResponse({
   connection,
   completion,
+  signingAlgo,
   gateway,
   modelAttestations,
   selectedModelAttestation,
@@ -185,7 +193,7 @@ async function verifyCompletionResponse({
   const signature = await fetchCompletionSignature({
     ...connection,
     completionId: completion.id,
-    signingAlgo: SIGNING_ALGO,
+    signingAlgo,
   });
 
   if (signature.kind === 'provider_tee') {
@@ -240,6 +248,7 @@ type SendCompletionParams = {
 type VerifyCompletionResponseParams = {
   readonly connection: GatewayConnection;
   readonly completion: Completion;
+  readonly signingAlgo: SigningAlgo;
   readonly gateway: VerifiedGatewayAttestation;
   readonly modelAttestations: readonly VerifiedModelAttestation[];
   readonly selectedModelAttestation: VerifiedModelAttestation;
@@ -248,3 +257,5 @@ type VerifyCompletionResponseParams = {
 type ModelAttestationWithPublicKey = VerifiedModelAttestation & {
   readonly signingPublicKey: string;
 };
+
+await main();

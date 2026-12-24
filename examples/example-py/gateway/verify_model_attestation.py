@@ -13,7 +13,6 @@ from nearai_inference_sdk import (
 )
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
-DEFAULT_MODELS = ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214']
 
 
 async def verify_model(model: str) -> None:
@@ -41,7 +40,11 @@ async def verify_model(model: str) -> None:
 
 async def main() -> None:
     selected = os.environ.get('NEARAI_MODEL')
-    models = [selected] if selected else DEFAULT_MODELS
+    models = (
+        [selected]
+        if selected
+        else ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214']
+    )
     failed = False
     for model in models:
         try:

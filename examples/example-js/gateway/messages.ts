@@ -4,21 +4,22 @@ import { transportOptions } from '../utils/transport-options.ts';
 const API_KEY = process.env.NEARAI_API_KEY;
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
 const MODEL = process.env.NEARAI_MODEL ?? 'anthropic/claude-haiku-4-5';
-const signal = AbortSignal.timeout(120_000);
 
 async function main(): Promise<void> {
   if (!API_KEY) throw new Error('NEARAI_API_KEY is required');
+  const signal = AbortSignal.timeout(120_000);
   const inferenceClient = new InferenceClient({
     apiKey: API_KEY,
     baseUrl: BASE_URL,
     ...transportOptions(),
   });
-  await runNonStreamingExample(inferenceClient);
-  await runStreamingExample(inferenceClient);
+  await runNonStreamingExample(inferenceClient, signal);
+  await runStreamingExample(inferenceClient, signal);
 }
 
 async function runNonStreamingExample(
   inferenceClient: InferenceClient,
+  signal: AbortSignal,
 ): Promise<void> {
   const response = await inferenceClient.messages.create(
     {
@@ -40,6 +41,7 @@ async function runNonStreamingExample(
 
 async function runStreamingExample(
   inferenceClient: InferenceClient,
+  signal: AbortSignal,
 ): Promise<void> {
   const stream = await inferenceClient.messages.create(
     {
