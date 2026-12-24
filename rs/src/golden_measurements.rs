@@ -503,7 +503,7 @@ pub struct GoldenMeasurementsResult {
     pub models: Vec<GoldenMeasurementsReport>,
 }
 
-/// Check authenticated Gateway and model attestations against a deployment policy.
+/// Check the verified Gateway and a nonempty set of verified model attestations.
 #[async_trait]
 pub trait GoldenMeasurementsVerifier: std::any::Any + Send + Sync {
     async fn verify(
@@ -529,7 +529,17 @@ impl dyn GoldenMeasurementsVerifier {
     }
 }
 
-/// Check a verified Gateway and every verified model. Pass an empty slice for Gateway only.
+fn require_models(models: &[VerifiedModelAttestation]) -> Result<(), VerificationError> {
+    if models.is_empty() {
+        return Err(crate::errors::protocol(
+            "policy.model_attestation_required",
+            "Golden Measurements requires at least one verified model report",
+        ));
+    }
+    Ok(())
+}
+
+/// Check the verified Gateway and every verified model. At least one model report is required.
 /// `None` fetches the latest production catalog. Pass a [`GoldenMeasurementsCatalog`] for offline checks
 /// or a custom [`GoldenMeasurementsVerifier`] to replace the built-in check.
 pub async fn verify_golden_measurements(
@@ -537,6 +547,7 @@ pub async fn verify_golden_measurements(
     models: &[VerifiedModelAttestation],
     verifier: Option<&dyn GoldenMeasurementsVerifier>,
 ) -> Result<GoldenMeasurementsResult, VerificationError> {
+    require_models(models)?;
     match verifier {
         Some(verifier) => verifier.verify(gateway, models).await,
         None => {
@@ -666,6 +677,7 @@ impl GoldenMeasurementsVerifier for DefaultGoldenMeasurementsVerifier {
         gateway: &VerifiedGatewayAttestation,
         models: &[VerifiedModelAttestation],
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
+        require_models(models)?;
         let (catalog, cached) = self.get(false).await?;
         match self.verify_attestations(gateway, models, &catalog).await {
             Err(e) if cached && should_refresh(&e) => {
@@ -911,6 +923,7 @@ impl DefaultGoldenMeasurementsVerifier {
         models: &[VerifiedModelAttestation],
         g: &GoldenMeasurementsCatalog,
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
+        require_models(models)?;
         let mut decision = Decision::new();
         let gateway = self
             .report(
@@ -1653,18 +1666,27 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_checks_gateway_without_models() {
+    async fn empty_models_fail_before_catalog_download_or_custom_verification() {
+        let gateway = gateway("ab");
         let catalog = GoldenMeasurementsCatalog::fixture();
-        let result = verify_models(&[], &catalog).await.unwrap();
-        assert_eq!(result.digest, catalog.digest());
-        assert_eq!(result.gateway.boot, "verified");
-        assert!(result.models.is_empty());
+        let verifier = DefaultGoldenMeasurementsVerifier::default();
+        let download = verifier.queue_catalog(catalog.clone()).await;
+        for result in [
+            verify_golden_measurements(&gateway, &[], Some(&Reject)).await,
+            catalog.verify(&gateway, &[]).await,
+            verifier.verify(&gateway, &[]).await,
+        ] {
+            let error = result.unwrap_err();
+            assert_eq!(error.code(), "policy.model_attestation_required");
+            assert!(!should_refresh(&error));
+        }
+        assert!(download.peek().is_none());
     }
 
     #[tokio::test]
-    async fn standalone_rejects_revoked_gateway_without_models() {
+    async fn standalone_rejects_revoked_gateway() {
         let catalog = GoldenMeasurementsCatalog::fixture();
-        let err = verify_golden_measurements(&gateway("cd"), &[], Some(&catalog))
+        let err = verify_golden_measurements(&gateway("cd"), &[model()], Some(&catalog))
             .await
             .unwrap_err();
         assert_eq!(reason(err), "image");
@@ -1716,14 +1738,16 @@ pub(crate) mod tests {
         let catalog = GoldenMeasurementsCatalog::fixture();
         let first = verifier.queue_catalog(catalog.clone()).await;
         let gateway = gateway("ab");
-        let result = verify_golden_measurements(&gateway, &[], Some(&verifier))
+        let result = verify_golden_measurements(&gateway, &[model()], Some(&verifier))
             .await
             .unwrap();
         assert_eq!(result.digest, catalog.digest());
+        assert_eq!(result.gateway.boot, "verified");
+        assert_eq!(result.models.len(), 1);
         assert!(first.peek().is_some());
 
         let refresh = verifier.queue_catalog(catalog).await;
-        verify_golden_measurements(&gateway, &[], Some(&verifier))
+        verify_golden_measurements(&gateway, &[model()], Some(&verifier))
             .await
             .unwrap();
         assert!(refresh.peek().is_none());
@@ -1736,7 +1760,7 @@ pub(crate) mod tests {
         let _first = verifier.queue_catalog(catalog.clone()).await;
         verifier.get(false).await.unwrap();
         let refresh = verifier.queue_catalog(catalog).await;
-        let err = verify_golden_measurements(&gateway("cd"), &[], Some(&verifier))
+        let err = verify_golden_measurements(&gateway("cd"), &[model()], Some(&verifier))
             .await
             .unwrap_err();
         assert_eq!(reason(err), "image");

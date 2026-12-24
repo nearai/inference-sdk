@@ -15,9 +15,6 @@ async fn main() -> Result<()> {
     })?;
     let model = golden_model();
     let result = client.verify(&model).await?;
-    if result.models.is_empty() {
-        println!("Gateway only");
-    }
     println!("{:#?}", result.golden_measurements);
     if chat {
         let completion = client
