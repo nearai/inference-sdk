@@ -201,7 +201,7 @@ func TestPQClientStopsAtUnboundQuote(t *testing.T) {
 	verified := false
 	client := pqClient{
 		HTTP:      server.Client(),
-		BaseURL:   server.URL,
+		BaseURL:   server.URL + "/v1/",
 		Algorithm: "ml-dsa-87",
 		VerifyQuote: func(context.Context, json.RawMessage) ([]byte, error) {
 			verified = true
@@ -329,7 +329,7 @@ func TestPQReceiptStopsOnPinMismatch(t *testing.T) {
 	})
 	client := pqClient{
 		HTTP:      &http.Client{Transport: transport},
-		BaseURL:   "https://example.test",
+		BaseURL:   "https://example.test/v1/",
 		Algorithm: "ml-dsa-65",
 	}
 
@@ -338,6 +338,38 @@ func TestPQReceiptStopsOnPinMismatch(t *testing.T) {
 	var sdk *Error
 	if !errors.As(err, &sdk) || sdk.Code != "binding.spki_fingerprint_mismatch" || calls != 1 {
 		t.Fatalf("receipt pin failure after %d calls: %v", calls, err)
+	}
+}
+
+func TestPQReceiptStopsOnExplicitHint(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusTooManyRequests} {
+		var calls atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("X-Should-Retry", "false")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "unavailable"})
+		}))
+		client := pqClient{
+			HTTP:      server.Client(),
+			BaseURL:   server.URL + "/v1/",
+			Algorithm: "ml-dsa-65",
+		}
+
+		_, err := client.lookupReceipt(t.Context(), &pqRecord{ID: "r"}, VerifiedAttestation{})
+		server.Close()
+
+		if calls.Load() != 1 {
+			t.Fatalf("status %d: got %d requests, want one", status, calls.Load())
+		}
+		if status == http.StatusOK {
+			requireCode(t, err, "api.completion_signature_unavailable")
+			continue
+		}
+		var apiErr *Error
+		if !errors.As(err, &apiErr) || apiErr.Code != "api.http_status" || apiErr.Details["status"] != status || apiErr.Retryable {
+			t.Fatalf("unexpected receipt result: %v", err)
+		}
 	}
 }
 
@@ -543,6 +575,90 @@ func TestPQRefreshesCachedEvidenceOnce(t *testing.T) {
 	}
 }
 
+func TestEncryptedModelAPIRoot(t *testing.T) {
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			key, _ := hex.DecodeString(tc.SigningKey)
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				switch r.URL.Path {
+				case "/tenant/v1/attestation/report":
+					report := map[string]string{
+						"model_name":            "m",
+						"key_mode":              "ephemeral",
+						"request_nonce":         r.URL.Query().Get("nonce"),
+						"signing_algo":          tc.Algorithm,
+						"signing_address":       pqDigest(key),
+						"signing_public_key":    tc.SigningKey,
+						"encryption_public_key": tc.PublicKey,
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"model_attestations": []map[string]string{report},
+					})
+				case "/tenant/v1/chat/completions":
+					if r.Method != http.MethodPost || r.Header.Get("X-Signing-Algo") != tc.Algorithm {
+						t.Error("expected encrypted POST with selected algorithm")
+					}
+					w.WriteHeader(http.StatusForbidden)
+				case "/tenant/v1/signature/r":
+					w.WriteHeader(http.StatusForbidden)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+
+			root := server.URL + "/tenant/v1"
+			client, err := NewInferenceClient(InferenceOptions{
+				ClientOptions: ClientOptions{BaseURL: root, HTTPClient: server.Client()},
+				E2EE:          true,
+				SigningAlgo:   SigningAlgo(tc.Algorithm),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+
+			send := func(url string) error {
+				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, url, strings.NewReader(`{"model":"m"}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = client.RoundTrip(req)
+				return err
+			}
+			for _, url := range []string{server.URL + "/v1/chat/completions", root + "/chat/completions?q=1", root + "/other/chat/completions"} {
+				requireCode(t, send(url), "api.invalid_input")
+			}
+			if calls.Load() != 0 {
+				t.Fatal("invalid request reached the transport")
+			}
+
+			_, err = client.loadSession(t.Context(), gatewaySessionKey, false, func(context.Context) (*session, error) {
+				return &session{api: client.api}, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, transport, cacheKey, err := client.modelTransport(t.Context(), "m", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.releasePQClient(cacheKey, transport)
+			transport.VerifyQuoteWithChallenge = pqTestVerifier(tc)
+
+			requireCode(t, send(root+"/chat/completions"), "api.http_status")
+			_, err = transport.lookupReceipt(t.Context(), &pqRecord{ID: "r"}, VerifiedAttestation{})
+			requireCode(t, err, "api.http_status")
+			if calls.Load() != 3 {
+				t.Fatalf("got %d requests, want attestation, inference and receipt", calls.Load())
+			}
+		})
+	}
+}
+
 func TestPQCloseCancelsInference(t *testing.T) {
 	for _, phase := range []string{"attestation", "stream"} {
 		t.Run(phase, func(t *testing.T) {
@@ -677,6 +793,10 @@ func TestPQReplicaRecovery(t *testing.T) {
 			signing, _ := hex.DecodeString(tc.SigningKey)
 			alternate := bytes.Clone(signing)
 			alternate[0] ^= 1
+			rejected := bytes.Clone(signing)
+			rejected[0] ^= 2
+			verify := pqTestVerifier(tc)
+			var checks int
 
 			var gets, posts atomic.Int32
 			pins := make(chan string, len(failures))
@@ -696,7 +816,7 @@ func TestPQReplicaRecovery(t *testing.T) {
 				}
 				gets.Add(1)
 				var reports []map[string]string
-				for _, key := range [][]byte{signing, alternate} {
+				for _, key := range [][]byte{signing, rejected, alternate} {
 					reports = append(reports, map[string]string{
 						"model_name": "m", "key_mode": "ephemeral", "request_nonce": r.URL.Query().Get("nonce"),
 						"signing_algo": tc.Algorithm, "signing_address": pqDigest(key),
@@ -708,8 +828,14 @@ func TestPQReplicaRecovery(t *testing.T) {
 			defer server.Close()
 
 			client := pqClient{
-				BaseURL: server.URL, HTTP: server.Client(), Algorithm: tc.Algorithm,
-				VerifyQuoteWithChallenge: pqTestVerifier(tc),
+				BaseURL: server.URL + "/v1/", HTTP: server.Client(), Algorithm: tc.Algorithm,
+				VerifyQuoteWithChallenge: func(ctx context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {
+					checks++
+					if bytes.Contains(report, []byte(hex.EncodeToString(rejected))) {
+						return nil, errors.New("rejected quote")
+					}
+					return verify(ctx, report, nonce)
+				},
 			}
 			var got []string
 			for i, failure := range failures {
@@ -718,11 +844,14 @@ func TestPQReplicaRecovery(t *testing.T) {
 				if !errors.As(err, &pq) || pq.Details["status"] != failure.status || int(posts.Load()) != i+1 {
 					t.Fatalf("call %d: %v, %d POSTs", i, err, posts.Load())
 				}
+				if i == 0 && (checks != 3 || len(client.evidence.Load().candidates) != 2) {
+					t.Fatal("expected both valid replicas to be verified before inference")
+				}
 				got = append(got, <-pins)
 			}
 
 			first, second := got[0], got[3]
-			if first == second || !slices.Equal(got, []string{first, first, first, second, first, second}) || gets.Load() != 2 {
+			if first == second || !slices.Equal(got[:4], []string{first, first, first, second}) || got[4] == got[5] || gets.Load() != 2 {
 				t.Fatalf("unexpected pin sequence after %d reports", gets.Load())
 			}
 
@@ -798,7 +927,7 @@ func TestPQFreshAndCachedChallenge(t *testing.T) {
 				return h.Sum(nil), nil
 			}
 			client := pqClient{
-				BaseURL:                  server.URL,
+				BaseURL:                  server.URL + "/v1/",
 				HTTP:                     server.Client(),
 				Algorithm:                tc.Algorithm,
 				VerifyQuoteWithChallenge: verify,
@@ -832,7 +961,7 @@ func TestPQBoundedRead(t *testing.T) {
 
 func TestRetireConcurrentModelKeys(t *testing.T) {
 	client := &pqClient{}
-	current := &pqEvidence{pin: []byte{1}, signing: []byte{1}, encryption: []byte{2}}
+	current := &pqEvidence{candidates: []pqCandidate{{pin: []byte{1}, signing: []byte{1}, encryption: []byte{2}}}}
 	client.evidence.Store(current)
 
 	var wg sync.WaitGroup
@@ -842,11 +971,11 @@ func TestRetireConcurrentModelKeys(t *testing.T) {
 	wg.Wait()
 
 	next := client.evidence.Load()
-	if len(next.retired) != 37 || next.pin == nil {
+	if len(next.retired) != 37 || len(next.candidates) != 1 {
 		t.Fatal("lost a rejection or removed an unrelated selection")
 	}
 	client.retire([]byte{2}, []byte{1})
-	if client.evidence.Load().pin != nil || !client.retired([]byte{2}, []byte{1}) {
+	if len(client.evidence.Load().candidates) != 0 || !client.retired([]byte{2}, []byte{1}) {
 		t.Fatal("retired key still selected")
 	}
 }
@@ -891,7 +1020,7 @@ func TestModelHeadersAndReceiptStatus(t *testing.T) {
 		w.WriteHeader(403)
 	}))
 	defer server.Close()
-	c := &pqClient{BaseURL: server.URL, HTTP: server.Client(), Algorithm: "ml-dsa-65"}
+	c := &pqClient{BaseURL: server.URL + "/v1/", HTTP: server.Client(), Algorithm: "ml-dsa-65"}
 	headers := http.Header{
 		"Idempotency-Key":  {"once"},
 		"Authorization":    {"ignored"},

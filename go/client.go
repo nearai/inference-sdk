@@ -528,16 +528,16 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, failure("api.invalid_input", nil)
 		}
 	}
+	var modelPath string
 	if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
-		if req.Method != http.MethodPost || req.Body == nil || req.URL.RawQuery != "" {
+		route, ok := strings.CutPrefix(req.URL.EscapedPath(), c.api.base.EscapedPath())
+		if !ok || (route != "chat/completions" && !headerReceiptRoute(route)) ||
+			req.URL.String() != c.api.endpoint(route, nil) {
 			return nil, failure("api.invalid_input", nil)
 		}
-		switch u.Path {
-		case "/v1/chat/completions", "/v1/embeddings", "/v1/rerank", "/v1/score", "/v1/images/generations":
-			expected.Path = c.api.base.Path + strings.TrimPrefix(u.Path, "/v1/")
-		default:
-			return nil, failure("api.invalid_input", nil)
-		}
+		// Only the wire protocol uses the canonical path.
+		modelPath = "/v1/" + route
+		expected = u
 	}
 	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly) || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
@@ -559,8 +559,8 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
-		if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
-			return c.sendPQ(req, u.Path, model, body, generation)
+		if modelPath != "" {
+			return c.sendPQ(req, modelPath, model, body, generation)
 		}
 		return c.sendCompletion(req, model, body, messages, responses, generation)
 	})

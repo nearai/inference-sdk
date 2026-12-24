@@ -1,6 +1,7 @@
 //! Ephemeral model key selection and receipt verification on a verified Gateway session.
 use super::*;
 use crate::pq::e2ee_v4::{invalid, ModelKeys, Pending};
+use rand::seq::SliceRandom;
 use sha2::{Digest, Sha512};
 use std::{collections::HashSet, future::Future};
 
@@ -27,25 +28,25 @@ pub(super) struct Selection {
 struct Evidence {
     started: Instant,
     fetched: Arc<FetchedModelAttestations>,
-    verified: Option<Selection>,
+    verified: Vec<Arc<Selection>>,
     retired: HashSet<KeyId>,
 }
 
 impl Evidence {
     fn retire(&mut self, id: KeyId) {
         self.retired.insert(id);
-        if self.verified.as_ref().is_some_and(|active| active.id == id) {
-            self.verified = None;
-        }
+        self.verified.retain(|candidate| candidate.id != id);
     }
 
-    async fn select<F, Fut>(&self, verify: &F) -> Result<Selection, VerificationError>
+    async fn verify_all<F, Fut>(&self, verify: &F) -> Result<Vec<Arc<Selection>>, VerificationError>
     where
         F: Fn(ModelAttestation, ModelClientBinding) -> Fut,
         Fut: Future<Output = Result<(ModelKeys, VerifiedModelAttestation), VerificationError>>,
     {
         let binding = &self.fetched.client_binding;
         let mut last_error = invalid();
+        let mut verified = Vec::new();
+
         for report in &self.fetched.attestations {
             if Some(report.evidence.signer.signing_algo) != binding.signing_algo
                 || report.model_name != binding.model_name
@@ -63,11 +64,18 @@ impl Evidence {
             }
 
             match verify(report.clone(), binding.clone()).await {
-                Ok((keys, model)) => return Ok(Selection { keys, model, id }),
+                Ok((keys, model)) => verified.push(Arc::new(Selection { keys, model, id })),
                 Err(error) => last_error = error,
             }
         }
-        Err(last_error)
+
+        if verified.is_empty() {
+            return Err(last_error);
+        }
+
+        // Keep a random order for this session, including failover after retirement.
+        verified.shuffle(&mut rand::thread_rng());
+        Ok(verified)
     }
 }
 
@@ -102,25 +110,10 @@ impl EvidenceCache {
             .as_ref()
             .filter(|e| !refresh && e.started.elapsed() < ttl)
         {
-            if let Some(active) = &entry.verified {
-                return Ok((active.clone(), true));
+            if let Some(active) = entry.verified.first() {
+                return Ok((active.as_ref().clone(), true));
             }
-
-            match entry.select(&verify).await {
-                Ok(keys) => {
-                    let mut cache = self.evidence.lock().map_err(|_| invalid())?;
-                    if let Some(current) = cache.as_mut() {
-                        if current.retired.contains(&keys.id) {
-                            return Err(ApiError::StaleModelKey.into());
-                        }
-                        current.verified = Some(keys.clone());
-                    }
-                    return Ok((keys, true));
-                }
-                Err(error) if entry.retired.is_empty() => return Err(error.into()),
-                // All eligible replicas were exhausted. Request a fresh challenge.
-                Err(_) => {}
-            }
+            // All verified replicas were retired. Request a fresh challenge.
         }
 
         let started = Instant::now();
@@ -131,11 +124,12 @@ impl EvidenceCache {
         let mut entry = Evidence {
             started,
             fetched: Arc::new(fetched),
-            verified: None,
+            verified: Vec::new(),
             retired: HashSet::new(),
         };
 
-        let keys = entry.select(&verify).await?;
+        entry.verified = entry.verify_all(&verify).await?;
+        let keys = entry.verified[0].as_ref().clone();
 
         if !ttl.is_zero() {
             let mut cache = self.evidence.lock().map_err(|_| invalid())?;
@@ -147,7 +141,6 @@ impl EvidenceCache {
                     return Ok((keys, false));
                 }
             }
-            entry.verified = Some(keys.clone());
             *cache = Some(entry);
         }
         Ok((keys, false))
@@ -178,9 +171,11 @@ impl ModelSession {
     pub(super) async fn start(
         &self,
         request: reqwest::Request,
+        path: &'static str,
+        payload: &Value,
         attempt: &mut crate::retry::Attempt,
     ) -> Result<(reqwest::Response, Pending), InferenceError> {
-        let (request, pending) = self.selection.keys.prepare(request)?;
+        let (request, pending) = self.selection.keys.prepare_at(request, path, payload)?;
         let selected = self.selection.id;
         if self
             .cache
@@ -305,7 +300,7 @@ mod tests {
     }
 
     fn api(server: &MockServer) -> AttestationClient {
-        AttestationClient::with_base_url(None, &format!("{}/v1", server.uri())).unwrap()
+        AttestationClient::with_base_url(None, &format!("{}/tenant/v1", server.uri())).unwrap()
     }
 
     #[test]
@@ -321,19 +316,19 @@ mod tests {
                 attestations: vec![],
                 client_binding: test_binding("m", SigningAlgo::MlDsa65, [1; 32]),
             }),
-            verified: Some(Selection {
+            verified: vec![Arc::new(Selection {
                 keys,
                 id: active,
                 model: fixtures::model(),
-            }),
+            })],
             retired: Default::default(),
         };
 
         entry.retire(stale);
-        assert!(entry.verified.is_some());
+        assert_eq!(entry.verified.len(), 1);
 
         entry.retire(active);
-        assert!(entry.verified.is_none());
+        assert!(entry.verified.is_empty());
         assert_eq!(entry.retired, [active, stale].into());
     }
 
@@ -392,7 +387,7 @@ mod tests {
             let algorithm: SigningAlgo = serde_json::from_value(case["algorithm"].clone()).unwrap();
             let lookup = || {
                 Mock::given(matchers::method("GET"))
-                    .and(matchers::path("/v1/signature/receipt"))
+                    .and(matchers::path("/tenant/v1/signature/receipt"))
                     .and(matchers::query_param("signing_algo", algorithm.to_string()))
             };
             lookup()
@@ -486,7 +481,7 @@ mod tests {
 
     fn exchange_client(server: &MockServer, profile: Profile) -> Exchange {
         let mut options = InferenceClientOptions {
-            base_url: format!("{}/v1", server.uri()),
+            base_url: format!("{}/tenant/v1", server.uri()),
             signing_algo: match profile {
                 Profile::MlDsa65 => SigningAlgo::MlDsa65,
                 Profile::MlDsa87 => SigningAlgo::MlDsa87,
@@ -565,19 +560,44 @@ mod tests {
                 headers.insert("idempotency-key", "once".parse().unwrap());
                 headers.insert("authorization", "ignored".parse().unwrap());
                 headers.insert("x-client-pub-key", "ignored".parse().unwrap());
-                let request = self.client.model_request(
-                    "/v1/chat/completions",
-                    &json!({"model": model}),
-                    &headers,
-                )?;
+                let payload = json!({"model": model});
+                let request = self
+                    .client
+                    .model_request("chat/completions", &payload, &headers)?;
+                assert_eq!(self.client.model_route(&request)?, "chat/completions");
                 let mut attempt = retry::Attempt::default();
-                let result = session.start(request, &mut attempt).await;
+                let result = session
+                    .start(request, "/v1/chat/completions", &payload, &mut attempt)
+                    .await;
                 if !attempt.wait_for_retry(retries, max_retries).await {
                     return result.map(|_| ());
                 }
                 retries += 1;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn model_requests_are_confined_to_the_configured_root() {
+        let server = MockServer::start().await;
+        let exchange = exchange_client(&server, Profile::MlDsa65);
+        let client = &exchange.client;
+        let request = client.chat_request(json!({"model": "m"})).unwrap();
+        assert_eq!(request.url().path(), "/tenant/v1/chat/completions");
+        assert_eq!(client.model_route(&request).unwrap(), "chat/completions");
+
+        for path in [
+            "/v1/chat/completions",
+            "/tenant/v1/other/chat/completions",
+            "/tenant/v1/chat/completions?q=1",
+        ] {
+            let mut invalid = request.try_clone().unwrap();
+            *invalid.url_mut() = request.url().join(path).unwrap();
+
+            let error = client.send(invalid).await.err().unwrap();
+            assert_eq!(error.code(), "api.invalid_input");
+        }
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -591,26 +611,34 @@ mod tests {
                 _ => panic!("unknown test profile"),
             };
             let mut alternate = decode(&case, "signing_key").unwrap();
+            let mut rejected = alternate.clone();
             alternate[0] ^= 1;
+            rejected[0] ^= 2;
+            let rejected_key = hex::encode(&rejected);
+
             let server = MockServer::start().await;
             Mock::given(matchers::method("GET"))
                 .respond_with(move |req: &wiremock::Request| {
                     let (_, challenge) = req.url.query_pairs().find(|(k, _)| k == "nonce").unwrap();
-                    let reports =
-                        [decode(&case, "signing_key").unwrap(), alternate.clone()].map(|key| {
-                            json!({
-                                "model_name": "m",
-                                "key_mode": "ephemeral",
-                                "signing_algo": profile.name(),
-                                "signing_address": hex::encode(Sha512::digest(&key)),
-                                "signing_public_key": hex::encode(key),
-                                "encryption_public_key": case["public_key"],
-                                "request_nonce": challenge,
-                                "info": {"tcb_info": {"app_compose": "{}"}},
-                                "intel_quote": "",
-                                "event_log": [],
-                            })
-                        });
+                    let reports = [
+                        decode(&case, "signing_key").unwrap(),
+                        rejected.clone(),
+                        alternate.clone(),
+                    ]
+                    .map(|key| {
+                        json!({
+                            "model_name": "m",
+                            "key_mode": "ephemeral",
+                            "signing_algo": profile.name(),
+                            "signing_address": hex::encode(Sha512::digest(&key)),
+                            "signing_public_key": hex::encode(key),
+                            "encryption_public_key": case["public_key"],
+                            "request_nonce": challenge,
+                            "info": {"tcb_info": {"app_compose": "{}"}},
+                            "intel_quote": "",
+                            "event_log": [],
+                        })
+                    });
                     ResponseTemplate::new(200).set_body_json(json!({"model_attestations": reports}))
                 })
                 .mount(&server)
@@ -647,22 +675,36 @@ mod tests {
             }
 
             let client = exchange_client(&server, profile);
-            for (_, code) in failures {
+            let checks = std::cell::Cell::new(0);
+            for (index, (_, code)) in failures.into_iter().enumerate() {
                 let error = client
-                    .test_exchange("m", 1, |report, nonce| async move {
-                        let digest = Sha512::new_with_prefix(format!(
-                            "nearai-ephemeral-xwing-{}-model-key-v1\0",
-                            profile.name()
-                        ))
-                        .chain_update(hex::decode(report.encryption_public_key.unwrap()).unwrap())
-                        .chain_update(hex::decode(report.signing_public_key.unwrap()).unwrap())
-                        .chain_update([0, 0, 0, 1, b'm', 0])
-                        .chain_update(nonce)
-                        .finalize();
-                        Ok(digest.into())
+                    .test_exchange("m", 1, |report, nonce| {
+                        checks.set(checks.get() + 1);
+                        let reject = report.signing_public_key.as_ref() == Some(&rejected_key);
+                        async move {
+                            if reject {
+                                return Err(invalid());
+                            }
+
+                            let digest = Sha512::new_with_prefix(format!(
+                                "nearai-ephemeral-xwing-{}-model-key-v1\0",
+                                profile.name()
+                            ))
+                            .chain_update(
+                                hex::decode(report.encryption_public_key.unwrap()).unwrap(),
+                            )
+                            .chain_update(hex::decode(report.signing_public_key.unwrap()).unwrap())
+                            .chain_update([0, 0, 0, 1, b'm', 0])
+                            .chain_update(nonce)
+                            .finalize();
+                            Ok(digest.into())
+                        }
                     })
                     .await
                     .unwrap_err();
+
+                // Check every report once, including the rejected key and the backup.
+                assert_eq!(checks.get(), if index < 4 { 3 } else { 6 });
 
                 let expected = if code == "stale_model_key" {
                     "api.stale_model_key"
@@ -675,10 +717,12 @@ mod tests {
             let requests = server.received_requests().await.unwrap();
             for request in &requests {
                 if request.method == "POST" {
+                    assert_eq!(request.url.path(), "/tenant/v1/chat/completions");
                     assert_eq!(request.headers["idempotency-key"], "once");
                     assert!(!request.headers.contains_key("authorization"));
                     assert!(!request.headers.contains_key("x-client-pub-key"));
                 } else {
+                    assert_eq!(request.url.path(), "/tenant/v1/attestation/report");
                     assert!(!request.headers.contains_key("idempotency-key"));
                 }
             }
@@ -690,7 +734,8 @@ mod tests {
             assert_eq!(pins.len(), 7);
             let (first, second) = (pins[0], pins[4]);
             assert_ne!(first, second);
-            assert_eq!(pins, [first, first, first, first, second, first, second]);
+            assert_eq!(pins[..5], [first, first, first, first, second]);
+            assert_ne!(pins[5], pins[6]);
             assert_eq!(requests.len(), 9);
         }
     }
@@ -783,15 +828,19 @@ mod tests {
             assert_eq!(verified.borrow().len(), 1);
 
             // Rechecking the original report must use its original challenge.
-            {
-                let mut cache = client.cache.evidence.lock().unwrap();
-                cache.as_mut().unwrap().verified = None;
-            }
+            let entry = client.cache.evidence.lock().unwrap().clone().unwrap();
+            let result = entry
+                .verify_all(&|report, binding| {
+                    let nonce = hex::decode(binding.nonce).unwrap().try_into().unwrap();
+                    let checked = verify(report, nonce);
+                    async move {
+                        checked.await?;
+                        unreachable!("the verifier rejects a repeated challenge")
+                    }
+                })
+                .await;
 
-            assert_eq!(
-                request().await.unwrap_err().code(),
-                "e2ee.decryption_failed"
-            );
+            assert!(result.is_err());
             assert_eq!(verified.borrow().len(), 2);
             assert_eq!(server.received_requests().await.unwrap().len(), 4);
         }
@@ -830,7 +879,7 @@ mod tests {
             "encryption_public_key": hex::encode([0; 1216]),
         });
         Mock::given(matchers::method("GET"))
-            .and(matchers::path("/v1/attestation/report"))
+            .and(matchers::path("/tenant/v1/attestation/report"))
             .respond_with(
                 ResponseTemplate::new(200).set_body_json(json!({"model_attestations":[report]})),
             )

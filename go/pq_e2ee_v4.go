@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -107,7 +108,7 @@ func (c *inferenceClient) modelTransport(ctx context.Context, model string, refr
 			Algorithm:           key.algorithm,
 			AttestationCacheTTL: &c.attestationTTL,
 			attesting:           make(chan struct{}, 1),
-			BaseURL:             c.api.base.Scheme + "://" + c.api.base.Host,
+			BaseURL:             c.api.base.String(),
 			HTTP:                c.api.http,
 			headers:             c.api.headers,
 			options:             c.options,
@@ -319,7 +320,8 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 	if body != nil {
 		method = http.MethodPost
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, bytes.NewReader(body))
+	endpoint := c.BaseURL + strings.TrimPrefix(path, "/v1/")
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +357,7 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 			return nil, &Error{
 				Code:      "api.http_status",
 				Details:   map[string]any{"status": resp.StatusCode, "resource": "completion_signature"},
-				Retryable: transientReceiptStatus(resp.StatusCode),
+				Retryable: resp.Header.Get("X-Should-Retry") != "false" && transientReceiptStatus(resp.StatusCode),
 			}
 		}
 		code := "replica_error"
@@ -383,13 +385,15 @@ func (c *pqClient) send(ctx context.Context, path string, body []byte, pin strin
 	return resp, nil
 }
 
-func (c *pqClient) get(ctx context.Context, url string) ([]byte, error) {
-	resp, err := c.send(ctx, url, nil, "", nil)
+func (c *pqClient) get(ctx context.Context, path string) ([]byte, bool, error) {
+	resp, err := c.send(ctx, path, nil, "", nil)
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	defer resp.Body.Close()
-	return pqRead(resp.Body, 8<<20)
+
+	data, err := pqRead(resp.Body, 8<<20)
+	return data, resp.Header.Get("X-Should-Retry") != "false", err
 }
 
 func pqRead(r io.Reader, max int64) ([]byte, error) {
@@ -412,13 +416,17 @@ type pqExchange struct {
 	salt        []byte
 }
 
-type pqEvidence struct {
-	retired                  [][64]byte
+type pqCandidate struct {
 	verified                 VerifiedAttestation
 	encryption, signing, pin []byte
-	base, model, algorithm   string
-	started                  time.Time
-	nonce, body              []byte
+}
+
+type pqEvidence struct {
+	retired                [][64]byte
+	candidates             []pqCandidate
+	base, model, algorithm string
+	started                time.Time
+	nonce, body            []byte
 }
 
 func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClient) ([]byte, []byte, error) {
@@ -457,7 +465,7 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 		"nonce":        {hex.EncodeToString(nonce)},
 	}
 
-	body, err := transport.get(ctx, "/v1/attestation/report?"+query.Encode())
+	body, _, err := transport.get(ctx, "/v1/attestation/report?"+query.Encode())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -469,38 +477,67 @@ func (c *pqClient) attest(ctx context.Context, x *pqExchange, transport *pqClien
 }
 
 func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, cached *pqEvidence, ttl time.Duration) ([]byte, []byte, error) {
-	if !c.customVerifier() && entry.pin != nil {
-		x.pin = entry.pin
-		x.verified = entry.verified
-		return entry.encryption, entry.signing, nil
+	if !c.customVerifier() && entry == cached {
+		if len(entry.candidates) == 0 {
+			return nil, nil, failure("api.stale_model_key", nil)
+		}
+		return x.useCandidate(entry.candidates[0])
 	}
+
 	var wrapper struct {
 		Reports []json.RawMessage `json:"model_attestations"`
 	}
 	if json.Unmarshal(entry.body, &wrapper) != nil {
 		return nil, nil, invalidCiphertext()
 	}
-	candidates := wrapper.Reports
+
+	var candidates []pqCandidate
 	var last error = invalidCiphertext()
-	for _, report := range candidates {
-		encryption, signing, err := c.selectKeys(ctx, x, entry, report)
+	for _, report := range wrapper.Reports {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		candidate := pqExchange{model: x.model}
+		encryption, signing, err := c.selectKeys(ctx, &candidate, entry, report)
 		if err != nil {
 			last = err
 			continue
 		}
-		if ttl > 0 && (entry != cached || !c.customVerifier()) {
-			next := *entry
-			if !c.customVerifier() {
-				next.verified = x.verified
-				next.encryption, next.signing, next.pin = encryption, signing, x.pin
-			}
-			if !c.evidence.CompareAndSwap(cached, &next) && c.retired(encryption, signing) {
-				return nil, nil, failure("api.stale_model_key", nil)
+		candidates = append(candidates, pqCandidate{
+			encryption: encryption, signing: signing,
+			pin: candidate.pin, verified: candidate.verified,
+		})
+	}
+	if len(candidates) == 0 {
+		return nil, nil, failure("binding.model_public_key_mismatch", last)
+	}
+
+	// Randomize once per session. Custom verifiers recheck the active key on reuse.
+	mathrand.Shuffle(len(candidates), func(i, j int) {
+		candidates[i], candidates[j] = candidates[j], candidates[i]
+	})
+	if len(entry.candidates) > 0 {
+		for i, candidate := range candidates {
+			if bytes.Equal(candidate.pin, entry.candidates[0].pin) {
+				candidates[0], candidates[i] = candidates[i], candidates[0]
+				break
 			}
 		}
-		return encryption, signing, nil
 	}
-	return nil, nil, failure("binding.model_public_key_mismatch", last)
+	selected := candidates[0]
+	if ttl > 0 {
+		next := *entry
+		next.candidates = candidates
+		if !c.evidence.CompareAndSwap(cached, &next) && c.retired(selected.encryption, selected.signing) {
+			return nil, nil, failure("api.stale_model_key", nil)
+		}
+	}
+	return x.useCandidate(selected)
+}
+
+func (x *pqExchange) useCandidate(candidate pqCandidate) ([]byte, []byte, error) {
+	x.pin, x.verified = candidate.pin, candidate.verified
+	return candidate.encryption, candidate.signing, nil
 }
 
 func (c *pqClient) customVerifier() bool {
@@ -804,10 +841,9 @@ func (c *pqClient) retire(encryption, signing []byte) {
 		}
 		next := *current
 		next.retired = append(slices.Clone(current.retired), key)
-		if bytes.Equal(current.encryption, encryption) && bytes.Equal(current.signing, signing) {
-			next.pin, next.encryption, next.signing = nil, nil, nil
-			next.verified = VerifiedAttestation{}
-		}
+		next.candidates = slices.DeleteFunc(slices.Clone(current.candidates), func(item pqCandidate) bool {
+			return bytes.Equal(item.encryption, encryption) && bytes.Equal(item.signing, signing)
+		})
 		if c.evidence.CompareAndSwap(current, &next) {
 			return
 		}
@@ -996,15 +1032,18 @@ func (c *pqClient) lookupReceipt(ctx context.Context, record *pqRecord, evidence
 			case <-time.After(time.Duration(attempt) * 50 * time.Millisecond):
 			}
 		}
-		data, e := c.get(ctx, "/v1/signature/"+id+"?signing_algo="+c.Algorithm)
+		data, retry, e := c.get(ctx, "/v1/signature/"+id+"?signing_algo="+c.Algorithm)
 		if e != nil {
-			var pq *Error
-			if errors.As(e, &pq) && !pq.Retryable {
+			var apiErr *Error
+			if !retry || (errors.As(e, &apiErr) && !apiErr.Retryable) {
 				return VerifiedCompletionResult{}, e
 			}
 			continue
 		}
 		if unavailableReceipt(data) {
+			if !retry {
+				break
+			}
 			continue
 		}
 		if record.Verify(data) != nil {

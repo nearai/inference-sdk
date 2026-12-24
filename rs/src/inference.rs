@@ -613,16 +613,13 @@ impl InferenceClient {
         profile: pq::Profile,
         request_headers: &HeaderMap,
     ) -> Result<(StatusCode, HeaderMap, ChatCompletionsStream), InferenceError> {
-        if !matches!(
-            path,
-            "/v1/chat/completions"
-                | "/v1/embeddings"
-                | "/v1/rerank"
-                | "/v1/score"
-                | "/v1/images/generations"
-        ) {
-            return Err(input("path", "expected an E2EE v4 model endpoint").into());
-        }
+        // Keep the configured HTTP root out of the authenticated v4 path.
+        let canonical = e2ee::v4::E2EE_V4_SUPPORTED_ENDPOINTS
+            .iter()
+            .copied()
+            .find(|route| *route != "/v1/completions" && route.strip_prefix("/v1/") == Some(path))
+            .ok_or_else(|| input("path", "expected an E2EE v4 model endpoint"))?;
+
         let generation = self.inner.state.lock().await.response_generation;
         let model = payload["model"]
             .as_str()
@@ -632,7 +629,9 @@ impl InferenceClient {
             let session = self.model_transport(model, profile, false).await?;
             let request = self.model_request(path, &payload, request_headers)?;
             let mut attempt = crate::retry::Attempt::default();
-            let result = session.start(request, &mut attempt).await;
+            let result = session
+                .start(request, canonical, &payload, &mut attempt)
+                .await;
 
             if !attempt.wait_for_retry(retries, self.max_retries).await {
                 let (response, pending) = result?;
@@ -709,21 +708,21 @@ impl InferenceClient {
         Ok((status, headers, Box::pin(values)))
     }
 
+    fn model_route<'a>(&self, request: &'a reqwest::Request) -> Result<&'a str, InferenceError> {
+        // Both URLs are normalized and the configured root ends with a slash.
+        let relative = request.url().as_str().strip_prefix(self.base_url());
+        match (request.method(), relative) {
+            (&reqwest::Method::POST, Some(route)) => Ok(route),
+            _ => Err(input("request", "expected a POST to the configured endpoint").into()),
+        }
+    }
+
     async fn send_model(
         &self,
         request: reqwest::Request,
         profile: pq::Profile,
     ) -> Result<InferenceResponse, InferenceError> {
-        let path = request.url().path();
-        let endpoint = path
-            .strip_prefix("/v1/")
-            .ok_or_else(|| input("path", "expected v4 endpoint"))?;
-        let expected = crate::cloud_api::parse_base_url(self.base_url())?
-            .join(endpoint)
-            .map_err(|_| input("path", "invalid endpoint"))?;
-        if request.method() != reqwest::Method::POST || request.url() != &expected {
-            return Err(input("request", "expected a POST to the configured endpoint").into());
-        }
+        let path = self.model_route(&request)?;
         let payload = decode_request(&request)?;
         let stream = payload["stream"] == true;
         let (status, mut headers, mut values) = self
@@ -1224,7 +1223,7 @@ impl InferenceClient {
         }
         if let Some(profile) = self.inner.model_profile {
             let (_, _, mut values) = self
-                .model_values(&format!("/v1/{path}"), body, profile, &HeaderMap::new())
+                .model_values(path, body, profile, &HeaderMap::new())
                 .await?;
             return values.next().await.ok_or_else(invalid_response)?;
         }
@@ -1246,7 +1245,7 @@ impl InferenceClient {
             .insert("stream".into(), Value::Bool(true));
         if let Some(profile) = self.inner.model_profile {
             let (_, _, values) = self
-                .model_values(&format!("/v1/{path}"), body, profile, &HeaderMap::new())
+                .model_values(path, body, profile, &HeaderMap::new())
                 .await?;
             return Ok(values);
         }

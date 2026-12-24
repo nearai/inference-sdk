@@ -147,6 +147,7 @@ impl ModelKeys {
     }
 
     /// Encrypt a buffered POST and retain its original signer for receipt verification.
+    #[cfg(test)]
     pub fn prepare(
         &self,
         request: reqwest::Request,

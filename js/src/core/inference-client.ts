@@ -11,7 +11,6 @@ import type {
 } from '../types/cloud-api';
 import type {
   ClassicalE2eeModelKey,
-  E2eeV4EndpointPath,
   PreparedE2eeChatRequest,
 } from '../types/e2ee';
 import type {
@@ -71,6 +70,7 @@ import {
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
+import { E2EE_V4_SUPPORTED_ENDPOINTS } from './e2ee-v4';
 import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
@@ -1105,20 +1105,13 @@ export abstract class InferenceClientBase {
     count: number,
     algorithm: PQRequestOptions['algorithm'],
   ) {
-    const url = new URL(request.url);
-    const path = url.pathname as E2eeV4EndpointPath;
-    if (
-      request.method !== 'POST' ||
-      !path.startsWith('/v1/') ||
-      url.href !== new URL(path.slice(4), this.baseUrl).href ||
-      ![
-        '/v1/chat/completions',
-        '/v1/embeddings',
-        '/v1/rerank',
-        '/v1/score',
-        '/v1/images/generations',
-      ].includes(path)
-    ) {
+    // The transport URL includes the configured prefix. The v4 transcript does not.
+    const path = E2EE_V4_SUPPORTED_ENDPOINTS.find(
+      (route) =>
+        route !== '/v1/completions' &&
+        request.url === new URL(route.slice('/v1/'.length), this.baseUrl).href,
+    );
+    if (request.method !== 'POST' || !path) {
       throw invalidInput({
         field: 'request',
         reason: 'unsupported_value',

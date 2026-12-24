@@ -449,13 +449,17 @@ class InferenceClient:
             from .e2ee_v4 import E2EE_V4_SUPPORTED_ENDPOINTS
 
             base = httpx.URL(self.base_url)
-            path = request.url.path
-            if (
-                request.method != 'POST'
-                or path not in E2EE_V4_SUPPORTED_ENDPOINTS
-                or path == '/v1/completions'
-                or request.url != base.join(path[4:])
-            ):
+            # Match the complete URL while retaining the canonical path for v4.
+            path = next(
+                (
+                    route
+                    for route in E2EE_V4_SUPPORTED_ENDPOINTS
+                    if route != '/v1/completions'
+                    and request.url == base.join(route.removeprefix('/v1/'))
+                ),
+                None,
+            )
+            if request.method != 'POST' or path is None:
                 raise api_failure(
                     'api.invalid_input',
                     {
@@ -1274,7 +1278,7 @@ class InferenceClient:
         key = ('pq', fingerprint or '')
         if key not in self._http_clients:
             client = self._create_gateway_client(fingerprint)
-            client.base_url = httpx.URL(self.base_url).copy_with(path='/')
+            client.base_url = self.base_url
             client.headers.update(self._headers)
             self._http_clients[key] = client
         client = self._http_clients[key]

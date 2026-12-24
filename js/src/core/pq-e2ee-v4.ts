@@ -95,7 +95,7 @@ type Entry = {
   challenge: Uint8Array;
   evidence: string;
   retired?: ReadonlySet<string>;
-  verified?: Selected;
+  verified?: readonly Selected[];
   policy?: ModelAttestationPolicy;
   verifiers?: ModelAttestationVerifiers;
 };
@@ -194,69 +194,91 @@ async function readMetadata(
   }
 }
 
+// Keep the active pair first until it is retired or fails a fresh check.
+function chooseActive(verified: Selected[], prior?: Selected): Selected[] {
+  if (verified.length < 2) return verified;
+  const previous = verified.findIndex((item) => item.pin === prior?.pin);
+  const index =
+    previous < 0 ? Math.floor(Math.random() * verified.length) : previous;
+  [verified[0], verified[index]] = [verified[index], verified[0]];
+  return verified;
+}
+
 async function select(
   entry: Entry,
   model: string,
   options: PQRequestOptions,
-): Promise<Selected | undefined> {
+): Promise<Selected[]> {
   const { algorithm, verifyQuote } = options;
   const evidence = object(JSON.parse(entry.evidence));
   const reports = evidence.model_attestations;
   if (!Array.isArray(reports)) throw bindingError();
   let failure: unknown;
-  for (const candidate of reports) {
-    options.signal?.throwIfAborted();
-    try {
-      const report = object(candidate);
-      const challenge = entry.challenge;
-      if (
-        report.signing_algo !== algorithm ||
-        report.model_name !== model ||
-        report.key_mode !== 'ephemeral' ||
-        report.request_nonce !== bytesToHex(challenge)
-      )
-        continue;
-      const encryption = decode(report.encryption_public_key);
-      const signing = decode(report.signing_public_key);
-      if (report.signing_address !== digest(signing)) continue;
-      if (entry.retired?.has(digest(concatBytes(encryption, signing))))
-        continue;
-      if (verifyQuote) {
-        const reportData = await verifyQuote(
-          structuredClone(report),
-          challenge.slice(),
-        );
-        const pin = verifyPQModelBinding({
-          model,
-          algorithm,
+  const checks = reports.map(
+    async (candidate): Promise<Selected | undefined> => {
+      options.signal?.throwIfAborted();
+      try {
+        const report = object(candidate);
+        const challenge = entry.challenge;
+        if (
+          report.signing_algo !== algorithm ||
+          report.model_name !== model ||
+          report.key_mode !== 'ephemeral' ||
+          report.request_nonce !== bytesToHex(challenge)
+        )
+          return undefined;
+        const encryption = decode(report.encryption_public_key);
+        const signing = decode(report.signing_public_key);
+        if (report.signing_address !== digest(signing)) return undefined;
+        if (entry.retired?.has(digest(concatBytes(encryption, signing))))
+          return undefined;
+        if (verifyQuote) {
+          const reportData = await verifyQuote(
+            structuredClone(report),
+            challenge.slice(),
+          );
+          const pin = verifyPQModelBinding({
+            model,
+            algorithm,
+            signing,
+            encryption,
+            nonce: challenge,
+            reportData,
+          });
+          return { pin, signing, encryption, attestation: undefined };
+        }
+        const attestation = await verifyModelAttestation({
+          attestation: mapModelAttestation(
+            v.parse(CloudApiModelAttestationSchema, report),
+            'model',
+          ),
+          clientBinding: {
+            nonce: bytesToHex(challenge),
+            ephemeralModel: model,
+            ephemeralSigningAlgo: algorithm,
+          },
+          policy: options.policy,
+          verifiers: options.verifiers,
+        });
+        if (!attestation.modelKeyId) throw bindingError();
+        return {
+          pin: attestation.modelKeyId,
           signing,
           encryption,
-          nonce: challenge,
-          reportData,
-        });
-        return { pin, signing, encryption, attestation: undefined };
+          attestation,
+        };
+      } catch (error) {
+        failure = error;
+        return undefined;
       }
-      const attestation = await verifyModelAttestation({
-        attestation: mapModelAttestation(
-          v.parse(CloudApiModelAttestationSchema, report),
-          'model',
-        ),
-        clientBinding: {
-          nonce: bytesToHex(challenge),
-          ephemeralModel: model,
-          ephemeralSigningAlgo: algorithm,
-        },
-        policy: options.policy,
-        verifiers: options.verifiers,
-      });
-      if (!attestation.modelKeyId) throw bindingError();
-      return { pin: attestation.modelKeyId, signing, encryption, attestation };
-    } catch (error) {
-      failure = error;
-    }
-  }
-  if (entry.retired) return undefined;
-  throw bindingError(failure);
+    },
+  );
+  const verified = (await Promise.all(checks)).filter(
+    (value): value is Selected => value !== undefined,
+  );
+  options.signal?.throwIfAborted();
+  if (!verified.length && !entry.retired) throw bindingError(failure);
+  return chooseActive(verified, entry.verified?.[0]);
 }
 
 export function modelReceiptText(
@@ -387,18 +409,19 @@ export async function exchange(
     });
     if (apiKey) headers.set('Authorization', `Bearer ${apiKey}`);
     const url = new URL(route, baseUrl);
+    const receipt = route.startsWith('signature/');
     const request: RequestInit = {
       ...init,
       headers,
       // A later verification has an independent lifetime.
-      signal: route.startsWith('/v1/signature/') ? undefined : signal,
+      signal: receipt ? undefined : signal,
       redirect: 'error',
     };
     const response =
       init.method === 'POST'
         ? await dispatch(transport, new Request(url, request), 'completion')
         : await transport(url, request);
-    if (!response.ok) {
+    if (!response.ok && !receipt) {
       let stale = false;
       let unavailable = false;
       if (init.method === 'POST' && [409, 429, 503].includes(response.status)) {
@@ -412,14 +435,14 @@ export async function exchange(
         const current = cache.get(scope);
         if ((stale || unavailable) && current) {
           const failed = digest(concatBytes(encryption, signing));
-          const active = current.verified;
           const retired = new Set(current.retired);
           retired.add(failed);
+          const remaining = current.verified?.filter(
+            (item) =>
+              digest(concatBytes(item.encryption, item.signing)) !== failed,
+          );
           const verified =
-            active &&
-            digest(concatBytes(active.encryption, active.signing)) !== failed
-              ? active
-              : undefined;
+            remaining && chooseActive(remaining, current.verified?.[0]);
           cache.set(scope, { ...current, retired, verified });
         }
       }
@@ -427,11 +450,7 @@ export async function exchange(
       const failure = new ApiError({
         code: 'api.http_status',
         details: {
-          resource: route.startsWith('/v1/signature/')
-            ? 'completion_signature'
-            : init.method === 'POST'
-              ? 'completion'
-              : 'model_attestation',
+          resource: init.method === 'POST' ? 'completion' : 'model_attestation',
           status: response.status,
         },
         retryable:
@@ -445,7 +464,7 @@ export async function exchange(
   };
   const cache = evidenceCache.get(owner) ?? new Map<string, Entry>();
   evidenceCache.set(owner, cache);
-  const scope = JSON.stringify([baseUrl, model, algorithm]);
+  const scope = JSON.stringify([baseUrl, model, algorithm, !!verifyQuote]);
   const ttl = options.attestationCacheTtlMs ?? 3_600_000;
   let entry: Entry | undefined;
   let keys: Selected | undefined;
@@ -470,6 +489,7 @@ export async function exchange(
       const started = performance.now();
       const cached = cache.get(scope);
       entry = cached;
+      let verified: readonly Selected[] | undefined;
 
       if (
         !options.forceRefresh &&
@@ -478,7 +498,9 @@ export async function exchange(
         entry.verifiers === options.verifiers &&
         started - entry.started < ttl
       ) {
-        keys = (!verifyQuote && entry.verified) || (await verifyEntry(entry));
+        verified =
+          (!verifyQuote && entry.verified) || (await verifyEntry(entry));
+        keys = verified[0];
       }
       hit = keys !== undefined;
       if (!entry || !keys) {
@@ -490,7 +512,7 @@ export async function exchange(
           nonce: bytesToHex(challenge),
         });
         const evidence = await readMetadata(
-          await send(`/v1/attestation/report?${query}`),
+          await send(`attestation/report?${query}`),
         );
         entry = {
           started,
@@ -499,15 +521,15 @@ export async function exchange(
           policy: options.policy,
           verifiers: options.verifiers,
         };
-        keys = await verifyEntry(entry);
+        verified = await verifyEntry(entry);
+        keys = verified[0];
         if (!keys) throw bindingError();
       }
 
       if (cache.get(scope) !== cached && retiredWhileVerifying(keys))
         throw bindingError();
       if (ttl > 0 && cache.get(scope) === cached) {
-        if (!verifyQuote && !entry.verified)
-          entry = { ...entry, verified: keys };
+        if (entry.verified !== verified) entry = { ...entry, verified };
         if (!cached && cache.size >= 32)
           cache.delete(cache.keys().next().value ?? '');
         cache.set(scope, entry);
@@ -534,7 +556,7 @@ export async function exchange(
   if (cache.get(scope) !== entry && retiredWhileVerifying(keys))
     throw bindingError();
   signal?.throwIfAborted();
-  const result = await send(path, {
+  const result = await send(path.slice('/v1/'.length), {
     method: 'POST',
     body,
     headers,
@@ -561,10 +583,7 @@ export async function exchange(
         text,
       };
       options.register(record, structuredClone(attestation), () =>
-        lookupPQReceipt(
-          () => send('/v1/signature/' + lookup + '?signing_algo=' + algorithm),
-          record,
-        ),
+        lookupPQReceipt(send, record),
       );
     }
   });
@@ -852,7 +871,7 @@ function decryptPQResponse(
 }
 
 export async function lookupPQReceipt(
-  get: () => Promise<Response>,
+  get: (route: string) => Promise<Response>,
   record: PQRecord,
   signal?: AbortSignal,
 ): Promise<SecureChatJsonObject> {
@@ -862,13 +881,16 @@ export async function lookupPQReceipt(
     signal?.throwIfAborted();
     let response: Response;
     try {
-      response = await get();
+      response = await get(
+        `signature/${record.id}?signing_algo=${record.algorithm}`,
+      );
     } catch (error) {
       signal?.throwIfAborted();
       if (
         error instanceof VerificationError ||
         (error instanceof ApiError &&
-          (error.failure.code !== 'api.http_status' ||
+          (!error.retryable ||
+            error.failure.code !== 'api.http_status' ||
             ![404, 408, 429, 500, 502, 503, 504].includes(
               error.failure.details.status,
             )))
@@ -877,12 +899,27 @@ export async function lookupPQReceipt(
       continue;
     }
 
+    const allowRetry = response.headers.get('x-should-retry') !== 'false';
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      if (
+        allowRetry &&
+        [404, 408, 429, 500, 502, 503, 504].includes(response.status)
+      )
+        continue;
+      throw new ApiError({
+        code: 'api.http_status',
+        details: { resource: 'completion_signature', status: response.status },
+        retryable: false,
+      });
+    }
+
     let receipt: SecureChatJsonObject;
     try {
       receipt = JSON.parse(await readMetadata(response));
     } catch (error) {
       signal?.throwIfAborted();
-      if (error instanceof MetadataReadError) continue;
+      if (error instanceof MetadataReadError && allowRetry) continue;
       throw new VerificationError({
         code: 'signature.invalid',
         details: { signingAlgo: record.algorithm },
@@ -898,8 +935,10 @@ export async function lookupPQReceipt(
           'signature_kind',
         ].every((key) => !(key in receipt))) ||
       v.is(CloudApiUnavailableSignatureResponseSchema, receipt as unknown)
-    )
+    ) {
+      if (!allowRetry) break;
       continue;
+    }
     if (receipt?.signature_kind !== 'provider_tee')
       throw new VerificationError({
         code: 'signature.invalid',

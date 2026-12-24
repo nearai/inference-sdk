@@ -3031,6 +3031,7 @@ describe('inference client', () => {
     'rejects a different Gateway signer before requesting %s model evidence',
     async (signingAlgo) => {
       const gateway = createTestGateway();
+      const root = new URL('/tenant/v1/', baseUrl);
       const calls: URL[] = [];
       jest
         .spyOn(globalThis, 'fetch')
@@ -3038,21 +3039,43 @@ describe('inference client', () => {
           const request = new Request(input, init);
           const url = new URL(request.url);
           calls.push(new URL(url));
+          url.pathname = url.pathname.replace('/tenant/', '/');
           url.searchParams.set('signing_algo', 'ed25519');
           return gateway.fetch(new Request(url, request));
         });
 
       const client = new InferenceClient({
         ...inferenceClientOptions(gateway),
+        baseUrl: root.href,
         e2ee: true,
         e2eeVersion: 4,
         ohttp: false,
         signingAlgo,
       });
-      await expect(client.verify(model)).rejects.toMatchObject({
+      const init = { method: 'POST', body: JSON.stringify({ model }) };
+      for (const path of [
+        '/v1/chat/completions',
+        'chat/completions?extra=1',
+        'other/chat/completions',
+      ]) {
+        await expect(
+          client.fetch(new URL(path, root), init),
+        ).rejects.toMatchObject({
+          failure: { code: 'api.invalid_input' },
+        });
+      }
+      expect(calls).toHaveLength(0);
+      await expect(
+        client.fetch(new URL('chat/completions', root), init),
+      ).rejects.toMatchObject({
         failure: { code: 'signature.signer_mismatch' },
       });
       expect(calls).toHaveLength(1);
+      await expect(client.verify(model)).rejects.toMatchObject({
+        failure: { code: 'signature.signer_mismatch' },
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[0].pathname).toBe('/tenant/v1/attestation/report');
       expect(calls[0].searchParams.get('signing_algo')).toBe(signingAlgo);
       expect(calls[0].searchParams.has('model')).toBe(false);
     },

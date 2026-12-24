@@ -102,9 +102,14 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
     if terminal:
         wire += records[terminal]
 
+    paths = []
+
     async def respond(request):
+        paths.append(request.url.path)
         if request.method == 'POST':
             return httpx.Response(200, content=wire.encode())
+        if '/signature/' in request.url.path:
+            return httpx.Response(403)
         return httpx.Response(
             200,
             json={
@@ -134,7 +139,8 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
         ).digest()
 
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(respond), base_url='https://example.test'
+        transport=httpx.MockTransport(respond),
+        base_url='https://example.test/tenant/v1/',
     ) as client:
         response = await _exchange(
             client,
@@ -152,6 +158,14 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
 
         assert (await response.aread()).endswith(records['done'].encode())
         (record,) = registered
+        with pytest.raises(ApiError, match='api.http_status'):
+            await pq._lookup(client, record)
+        assert paths == [
+            '/tenant/v1/attestation/report',
+            '/tenant' + case['path'],
+            '/tenant/v1/signature/' + record['id'],
+        ]
+        assert json.loads(record['text'])[5] == case['path']
         assert json.loads(record['text'])[-1] == sha512(wire.encode()).hexdigest()
 
 
@@ -178,12 +192,17 @@ async def test_invalid_stream_rejected_before_gateway(monkeypatch, path, stream)
 
 @pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
 async def test_rejects_classical_gateway_before_model_request(monkeypatch, algorithm):
-    from .support.gateway import Gateway
+    from .support import gateway as support
 
-    gateway = Gateway()
+    root = 'https://gateway.test/tenant/v1/'
+    monkeypatch.setattr(support, 'BASE_URL', root)
+
+    gateway = support.Gateway()
     handle = gateway.handle
 
     async def wrong_signer(request):
+        assert request.url.path == '/tenant/v1/attestation/report'
+        request.url = request.url.copy_with(path='/v1/attestation/report')
         assert request.url.params['signing_algo'] == algorithm
         request.url = request.url.copy_set_param('signing_algo', 'ed25519')
         return await handle(request)
@@ -191,9 +210,21 @@ async def test_rejects_classical_gateway_before_model_request(monkeypatch, algor
     monkeypatch.setattr(gateway, 'handle', wrong_signer)
     gateway.install(monkeypatch)
     async with gateway.build_client(signing_algo=algorithm) as client:
+        for url in (
+            'https://gateway.test/v1/chat/completions',
+            root + 'chat/completions?q=1',
+            root + 'other/chat/completions',
+        ):
+            with pytest.raises(ApiError, match='api.invalid_input'):
+                await client.send(httpx.Request('POST', url, json={'model': 'm'}))
+        assert gateway.gateway_requests == 0
+        with pytest.raises(VerificationError, match='signature.signer_mismatch'):
+            await client.send(
+                httpx.Request('POST', root + 'chat/completions', json={'model': 'm'})
+            )
         with pytest.raises(VerificationError, match='signature.signer_mismatch'):
             await client.verify('m')
-    assert gateway.gateway_requests == 1
+    assert gateway.gateway_requests == 2
     assert not gateway.model_requests
 
 
@@ -272,7 +303,7 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
         return bytes(64)
 
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(respond), base_url='https://example.test'
+        transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
     ) as client:
         with pytest.raises(
             VerificationError, match='binding.model_public_key_mismatch'
@@ -463,7 +494,7 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
         return httpx.Response(status, json=receipt)
 
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(respond), base_url='https://example.test'
+        transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
     ) as client:
         await _lookup(client, record)
         with pytest.raises(ApiError, match='receipt_unavailable') as caught:
@@ -476,6 +507,36 @@ async def test_lookup_retries_only_transient_errors_and_preserves_record():
 
     assert caught.value.failure.code == 'api.completion_signature_unavailable'
     _verify_receipt(record, receipt)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status', [200, 429])
+async def test_receipt_retry_hint_stops_after_one_request(status):
+    from nearai_inference_sdk.core.pq_e2ee_v4 import _lookup
+
+    requests = []
+
+    async def respond(request):
+        requests.append(request.url.path)
+        return httpx.Response(
+            status,
+            headers={'x-should-retry': 'false'},
+            json={'status': 'unavailable'},
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond),
+        base_url='https://example.test/tenant/v1/',
+    ) as client:
+        with pytest.raises(ApiError) as caught:
+            await _lookup(client, {'id': 'r.1', 'algorithm': 'ml-dsa-65'})
+
+    assert requests == ['/tenant/v1/signature/r.1']
+    if status == 429:
+        assert caught.value.failure.code == 'api.http_status'
+        assert caught.value.failure.details['status'] == 429
+    else:
+        assert caught.value.failure.code == 'api.completion_signature_unavailable'
 
 
 async def _authenticate(report, nonce, policy, verifiers):
@@ -627,7 +688,7 @@ async def test_fresh_and_cached_challenge(case):
     async with (
         InferenceClient(deployment_policy=lambda model, deployment: None) as owner,
         httpx.AsyncClient(
-            transport=httpx.MockTransport(respond), base_url='https://example.test'
+            transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
         ) as client,
     ):
         assert owner._get_model_verifiers('m') is not owner._get_model_verifiers(
@@ -841,11 +902,22 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
 )
-async def test_replica_recovery(case):
+async def test_replica_recovery(case, monkeypatch):
+    from nearai_inference_sdk.core import pq_e2ee_v4
+
+    choices = []
+
+    def choose(count):
+        choices.append(count)
+        return count - 1
+
+    monkeypatch.setattr(pq_e2ee_v4.random, 'randrange', choose)
 
     algorithm = case['algorithm']
     signing = bytes.fromhex(case['signing_key'])
     alternate = bytes([signing[0] ^ 1]) + signing[1:]
+    rejected = bytes([signing[0] ^ 2]) + signing[1:]
+    checked = []
     failures = [
         (429, 'rate_limit_exceeded'),
         (503, ''),
@@ -879,11 +951,15 @@ async def test_replica_recovery(case):
                 'encryption_public_key': case['public_key'],
                 'request_nonce': challenges[-1],
             }
-            for key in (signing, alternate)
+            for key in (signing, rejected, alternate)
         ]
         return httpx.Response(200, json={'model_attestations': reports})
 
     async def verify(report, challenge):
+        key = bytes.fromhex(report['signing_public_key'])
+        checked.append(key)
+        if key == rejected:
+            raise ValueError('rejected quote')
         return sha512(
             f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
             + bytes.fromhex(case['public_key'])
@@ -893,7 +969,7 @@ async def test_replica_recovery(case):
         ).digest()
 
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(respond), base_url='https://example.test'
+        transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
     ) as client:
         for index, (status, _) in enumerate(failures):
             with pytest.raises(ApiError) as exc:
@@ -906,7 +982,10 @@ async def test_replica_recovery(case):
                 )
             assert exc.value.failure.details['status'] == status
             assert len(pins) == index + 1
+            if index == 0:
+                assert checked == [signing, rejected, alternate]
 
+    assert choices == [2, 2]
     first, second = pins[0], pins[3]
     assert first != second
     assert pins == [first, first, first, second, first, second]
@@ -916,7 +995,7 @@ async def test_replica_recovery(case):
 
     pins.clear()
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(respond), base_url='https://example.test'
+        transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
     ) as client:
 
         async def attempt():
@@ -947,7 +1026,7 @@ async def test_replica_recovery(case):
         return await respond(request)
 
     async with httpx.AsyncClient(
-        transport=httpx.MockTransport(concurrent), base_url='https://example.test'
+        transport=httpx.MockTransport(concurrent), base_url='https://example.test/v1/'
     ) as client:
 
         async def send():

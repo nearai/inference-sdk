@@ -408,6 +408,10 @@ for (const v of JSON.parse(
     const pins: string[] = [];
     const challenges = new Set<string>();
     let offline = false;
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.99);
+    const rejected = hexToBytes(v.signing_key);
+    rejected[0] ^= 2;
+    const checked: string[] = [];
     const alternate = hexToBytes(v.signing_key);
     alternate[0] ^= 1;
     const fetch = async (input: RequestInfo | URL, _init?: RequestInit) => {
@@ -428,17 +432,19 @@ for (const v of JSON.parse(
       const nonce = url.searchParams.get('nonce') ?? '';
       challenges.add(nonce);
       return Response.json({
-        model_attestations: [hexToBytes(v.signing_key), alternate].map(
-          (key) => ({
-            model_name: 'm',
-            key_mode: 'ephemeral',
-            signing_algo: v.algorithm,
-            signing_address: bytesToHex(sha512(key)),
-            signing_public_key: bytesToHex(key),
-            encryption_public_key: v.public_key,
-            request_nonce: nonce,
-          }),
-        ),
+        model_attestations: [
+          hexToBytes(v.signing_key),
+          rejected,
+          alternate,
+        ].map((key) => ({
+          model_name: 'm',
+          key_mode: 'ephemeral',
+          signing_algo: v.algorithm,
+          signing_address: bytesToHex(sha512(key)),
+          signing_public_key: bytesToHex(key),
+          encryption_public_key: v.public_key,
+          request_nonce: nonce,
+        })),
       });
     };
     let override: typeof fetch | undefined;
@@ -450,8 +456,11 @@ for (const v of JSON.parse(
           apiKey: '',
           fetch: override ?? fetch,
           requestHeaders: new Headers({ 'Idempotency-Key': 'per-request' }),
-          verifyQuote: async (report, nonce) =>
-            sha512
+          verifyQuote: async (report, nonce) => {
+            const key = String(report.signing_public_key);
+            checked.push(key);
+            if (key === bytesToHex(rejected)) throw new Error('rejected quote');
+            return sha512
               .create()
               .update(
                 new TextEncoder().encode(
@@ -462,7 +471,8 @@ for (const v of JSON.parse(
               .update(hexToBytes(String(report.signing_public_key)))
               .update(Uint8Array.of(0, 0, 0, 1, 109, 0))
               .update(nonce)
-              .digest(),
+              .digest();
+          },
         },
         '/v1/embeddings',
         { model: 'm' },
@@ -474,8 +484,16 @@ for (const v of JSON.parse(
         failure: { code: 'api.http_status', details: { status } },
       });
       expect(pins).toHaveLength(index + 1);
+      if (index === 0) {
+        expect(checked).toEqual([
+          v.signing_key,
+          bytesToHex(rejected),
+          bytesToHex(alternate),
+        ]);
+      }
     }
 
+    expect(random).toHaveBeenCalled();
     const first = pins[0];
     const second = pins[3];
     expect(first).not.toBe(second);
@@ -514,6 +532,7 @@ for (const v of JSON.parse(
       failure: { code: 'api.http_status' },
     });
     expect(pins).toEqual([first, first, second]);
+    random.mockRestore();
   });
 
   test(`fresh and cached challenge ${v.algorithm}`, async () => {
@@ -522,10 +541,12 @@ for (const v of JSON.parse(
     let gets = 0;
     const fetch = async (input: RequestInfo | URL, _init?: RequestInit) => {
       if (input instanceof Request && input.method === 'POST') {
+        expect(new URL(input.url).pathname).toBe('/tenant/v1/embeddings');
         posts++;
         return new Response(null, { status: 503 });
       }
       const url = new URL(input instanceof Request ? input.url : input);
+      expect(url.pathname).toBe('/tenant/v1/attestation/report');
       challenge = url.searchParams.get('nonce') ?? '';
       gets++;
       return Response.json({
@@ -561,7 +582,7 @@ for (const v of JSON.parse(
     });
     const options = {
       algorithm: v.algorithm,
-      baseUrl: 'https://example.test',
+      baseUrl: 'https://example.test/tenant/v1/',
       apiKey: '',
       fetch,
       verifyQuote,
@@ -660,6 +681,14 @@ for (const v of JSON.parse(
     await expect(lookupPQReceipt(recover, record)).resolves.toEqual(receipt);
     expect(recover).toHaveBeenCalledTimes(2);
 
+    const root = 'https://example.test/tenant/v1/';
+    await lookupPQReceipt(async (route) => {
+      const url = new URL(route, root);
+      expect(url.pathname).toBe('/tenant/v1/signature/r.1');
+      expect(url.searchParams.get('signing_algo')).toBe(v.algorithm);
+      return Response.json(receipt);
+    }, record);
+
     const denied = jest.fn(async () => {
       throw new ApiError({
         code: 'api.http_status',
@@ -671,6 +700,23 @@ for (const v of JSON.parse(
       failure: { code: 'api.http_status', details: { status: 403 } },
     });
     expect(denied).toHaveBeenCalledTimes(1);
+
+    for (const status of [200, 429]) {
+      const stop = jest.fn(async () =>
+        Response.json(
+          { status: 'unavailable' },
+          { status, headers: { 'x-should-retry': 'false' } },
+        ),
+      );
+      const failure =
+        status === 429
+          ? { code: 'api.http_status', details: { status } }
+          : { code: 'api.completion_signature_unavailable' };
+      await expect(lookupPQReceipt(stop, record)).rejects.toMatchObject({
+        failure,
+      });
+      expect(stop).toHaveBeenCalledTimes(1);
+    }
 
     const mismatch = new VerificationError({
       code: 'binding.spki_fingerprint_mismatch',

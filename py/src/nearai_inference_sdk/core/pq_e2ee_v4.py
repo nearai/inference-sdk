@@ -4,6 +4,7 @@ import asyncio
 import codecs
 import json
 import os
+import random
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -42,6 +43,20 @@ from .e2ee_v4 import (
 from .pq_model import _verify_model_binding
 from .retry import InferenceStatusError, dispatch
 
+_Candidate = tuple[bytes, bytes, str, VerifiedModelAttestation | None]
+
+
+def _choose_active(candidates, previous=()):
+    """Keep the active key first unless it has been retired or rejected."""
+    if len(candidates) < 2:
+        return tuple(candidates)
+    active = previous[0][:2] if previous else None
+    index = next((i for i, item in enumerate(candidates) if item[:2] == active), None)
+    if index is None:
+        index = random.randrange(len(candidates))
+    candidates[0], candidates[index] = candidates[index], candidates[0]
+    return tuple(candidates)
+
 
 @dataclass(frozen=True)
 class _Evidence:
@@ -50,7 +65,7 @@ class _Evidence:
     nonce: bytes
     body: bytes
 
-    verified: tuple[bytes, bytes, str, VerifiedModelAttestation | None] | None = None
+    verified: tuple[_Candidate, ...] = ()
     policy: Any = None
     verifiers: Any = None
     retired: frozenset[tuple[bytes, bytes]] = frozenset()
@@ -70,53 +85,63 @@ async def _select(entry, verify_quote, policy, verifiers):
     reports = evidence.get('model_attestations')
     if not isinstance(reports, list):
         raise verification_failure('binding.model_public_key_mismatch')
-    failure = None
-    for report in reports:
+
+    async def check(report):
         if not isinstance(report, dict) or (
             report.get('signing_algo'),
             report.get('key_mode'),
             report.get('model_name'),
             report.get('request_nonce'),
         ) != (algorithm, 'ephemeral', model, entry.nonce.hex()):
-            continue
-        try:
-            encryption = _decode(report.get('encryption_public_key'))
-            signing = _decode(report.get('signing_public_key'))
-            if (encryption, signing) in entry.retired:
-                continue
-            if report.get('signing_address') != sha512(signing).hexdigest():
-                continue
-            if verify_quote is not None:
-                verified = None
-                data = await verify_quote(deepcopy(report), entry.nonce)
-            else:
-                evidence = _map_model_attestation(
-                    CloudModelAttestationSchema.model_validate(report), 'model'
-                )
-                verified = await verify_model_attestation(
-                    evidence,
-                    ModelClientBinding(
-                        nonce=entry.nonce.hex(),
-                        ephemeral_model=model,
-                        ephemeral_signing_algo=algorithm,
-                    ),
-                    policy=policy,
-                    verifiers=verifiers,
-                )
-                return encryption, signing, verified.model_key_id, verified
-            pin = _verify_model_binding(
-                algorithm=algorithm,
-                model=model,
-                encryption=encryption,
-                signing=signing,
-                nonce=entry.nonce,
-                report_data=data,
+            return None
+        encryption = _decode(report.get('encryption_public_key'))
+        signing = _decode(report.get('signing_public_key'))
+        if (encryption, signing) in entry.retired:
+            return None
+        if report.get('signing_address') != sha512(signing).hexdigest():
+            return None
+        if verify_quote is not None:
+            verified = None
+            data = await verify_quote(deepcopy(report), entry.nonce)
+        else:
+            evidence = _map_model_attestation(
+                CloudModelAttestationSchema.model_validate(report), 'model'
             )
-            return encryption, signing, pin, verified
-        except Exception as error:  # noqa: BLE001 - try the next independent quote
-            failure = error
-    if entry.retired:
-        return None
+            verified = await verify_model_attestation(
+                evidence,
+                ModelClientBinding(
+                    nonce=entry.nonce.hex(),
+                    ephemeral_model=model,
+                    ephemeral_signing_algo=algorithm,
+                ),
+                policy=policy,
+                verifiers=verifiers,
+            )
+            return encryption, signing, verified.model_key_id, verified
+        pin = _verify_model_binding(
+            algorithm=algorithm,
+            model=model,
+            encryption=encryption,
+            signing=signing,
+            nonce=entry.nonce,
+            report_data=data,
+        )
+        return encryption, signing, pin, verified
+
+    results = await asyncio.gather(
+        *(check(report) for report in reports), return_exceptions=True
+    )
+    verified = []
+    failure = None
+    for result in results:
+        if isinstance(result, Exception):
+            failure = result
+        elif isinstance(result, BaseException):
+            raise result
+        elif result is not None:
+            verified.append(result)
+    if verified or entry.retired:
+        return _choose_active(verified, entry.verified)
     raise verification_failure(
         'binding.model_public_key_mismatch', cause=failure
     ) from failure
@@ -197,11 +222,20 @@ async def _lookup(client, record):
         try:
             async with client.stream(
                 'GET',
-                '/v1/signature/' + record['id'],
+                'signature/' + record['id'],
                 params={'signing_algo': record['algorithm']},
                 follow_redirects=False,
             ) as response:
-                if response.status_code in (404, 408, 429, 500, 502, 503, 504):
+                allow_retry = response.headers.get('x-should-retry') != 'false'
+                if allow_retry and response.status_code in (
+                    404,
+                    408,
+                    429,
+                    500,
+                    502,
+                    503,
+                    504,
+                ):
                     continue
                 if not response.is_success:
                     raise api_failure(
@@ -237,6 +271,8 @@ async def _lookup(client, record):
                 }
             )
         ):
+            if not allow_retry:
+                break
             continue
         if (
             not isinstance(receipt, dict)
@@ -363,7 +399,7 @@ async def _prepare(
         started = time.monotonic()
         cached = cache.get(cache_key)
         entry = cached
-        selected = None
+        verified = ()
         if (
             not force_refresh
             and entry is not None
@@ -372,12 +408,12 @@ async def _prepare(
             and entry.verifiers is verifiers
             and started - entry.started < attestation_cache_ttl
         ):
-            selected = entry.verified or await _select(
-                entry, verifier, policy, verifiers
-            )
+            verified = entry.verified
+            if verifier is not None:
+                verified = await _select(entry, verifier, policy, verifiers)
 
-        hit = selected is not None
-        if selected is None:
+        hit = bool(verified)
+        if not verified:
             nonce = os.urandom(32)
             params = {
                 'model': model,
@@ -387,7 +423,7 @@ async def _prepare(
             }
             async with client.stream(
                 'GET',
-                '/v1/attestation/report',
+                'attestation/report',
                 params=params,
                 follow_redirects=False,
             ) as response:
@@ -405,7 +441,9 @@ async def _prepare(
             entry = _Evidence(
                 scope, started, nonce, body, policy=policy, verifiers=verifiers
             )
-            selected = await _select(entry, verifier, policy, verifiers)
+            verified = await _select(entry, verifier, policy, verifiers)
+
+        selected = verified[0]
 
         current = cache.get(cache_key)
         if (
@@ -417,8 +455,8 @@ async def _prepare(
         if attestation_cache_ttl > 0 and current is cached:
             if cached is None and len(cache) >= 32:
                 cache.pop(next(iter(cache)))
-            if verifier is None and entry.verified is None:
-                entry = replace(entry, verified=selected)
+            if entry.verified is not verified:
+                entry = replace(entry, verified=verified)
             cache[cache_key] = entry
 
     return _Selection(selected, cache_key, hit)
@@ -486,7 +524,9 @@ async def _exchange(
     body, headers, response_context = _seal_request(
         algorithm, model, path, stream, raw, pin, encryption, request_headers
     )
-    request = client.build_request('POST', path, content=body, headers=headers)
+    request = client.build_request(
+        'POST', path.removeprefix('/v1/'), content=body, headers=headers
+    )
     result = await dispatch(client, request, 'completion', follow_redirects=False)
     try:
         if not result.is_success:
@@ -507,10 +547,10 @@ async def _exchange(
             current = cache.get(cache_key)
             if (stale or unavailable) and current is not None:
                 failed = (encryption, signing)
-                active = current.verified
+                remaining = [item for item in current.verified if item[:2] != failed]
                 cache[cache_key] = replace(
                     current,
-                    verified=None if active and active[:2] == failed else active,
+                    verified=_choose_active(remaining, current.verified),
                     retired=current.retired | {failed},
                 )
             failure = api_failure(
