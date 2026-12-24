@@ -13,7 +13,7 @@ import type {
   FetchedGatewayAttestation,
 } from '../types/cloud-api';
 import type {
-  E2eeModelKey,
+  ClassicalE2eeModelKey,
   E2eeV4EndpointPath,
   PreparedE2eeChatRequest,
 } from '../types/e2ee';
@@ -100,7 +100,7 @@ const DEFAULT_CACHE_TIME_TO_LIVE_MS = 60 * 60 * 1000;
 export type InferenceSession = {
   readonly attestationResult: AttestationVerificationResult;
   /** Verified NEAR key for routing and encryption. Absent in Gateway-only sessions. */
-  readonly modelKey?: E2eeModelKey;
+  readonly modelKey?: ClassicalE2eeModelKey;
   readonly nextCandidate?: () => InferenceSession | undefined;
   readonly transport: InferenceSessionTransport;
   readonly verifyResponse: (
@@ -153,7 +153,7 @@ type ParsedSecureRequest = {
 
 type PreparePlaintextRequestParams = {
   readonly request: Request;
-  readonly modelKey?: E2eeModelKey;
+  readonly modelKey?: ClassicalE2eeModelKey;
   readonly messages?: boolean;
 };
 

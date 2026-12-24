@@ -208,6 +208,8 @@ export class CloudApiClient {
         },
       });
     }
+    if (signingAlgo === 'ml-dsa-65' || signingAlgo === 'ml-dsa-87')
+      keyMode = 'ephemeral';
     if (keyMode === 'ephemeral') signingAlgo ??= 'ed25519';
 
     if (signingAddress !== undefined) {

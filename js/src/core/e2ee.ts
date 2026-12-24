@@ -7,7 +7,7 @@ import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import type { ClassicalSigningAlgo } from '../types/attestation-common';
-import type { E2eeModelKey } from '../types/e2ee';
+import type { ClassicalE2eeModelKey } from '../types/e2ee';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 
@@ -39,12 +39,12 @@ export type E2eeClientKeyPair =
   Ed25519E2eeClientKeyPair | EcdsaE2eeClientKeyPair;
 
 /** Internal request encryption context; legacy callers omit associatedData. */
-export type E2eeEncryptionKey = E2eeModelKey & {
+export type E2eeEncryptionKey = ClassicalE2eeModelKey & {
   readonly associatedData?: Uint8Array;
 };
 
 /** Canonical reply public key bytes used in v3/v4 AAD. */
-export function canonicalE2eePublicKey(key: E2eeModelKey): Uint8Array {
+export function canonicalE2eePublicKey(key: ClassicalE2eeModelKey): Uint8Array {
   if (key.signingAlgo === 'ecdsa') {
     return ethers.getBytes(toEcdsaPublicKey(key.publicKey));
   }
@@ -54,7 +54,9 @@ export function canonicalE2eePublicKey(key: E2eeModelKey): Uint8Array {
 }
 
 /** Build the canonical reply-key prefix for v3 field AAD. */
-export function buildE2eeRequestAad(replyKey: E2eeModelKey): Uint8Array {
+export function buildE2eeRequestAad(
+  replyKey: ClassicalE2eeModelKey,
+): Uint8Array {
   const publicKey = canonicalE2eePublicKey(replyKey);
   return Buffer.concat([
     Buffer.from('nearai-e2ee-request-v3', 'utf8'),

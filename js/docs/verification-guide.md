@@ -563,7 +563,7 @@ const request = new Request('https://cloud-api.near.ai/v1/chat/completions', {
 const prepared = await prepareE2eeChatRequest({
   request,
   modelKey: {
-    signingAlgo: selectedModelAttestation.signer.signingAlgo,
+    signingAlgo: 'ed25519',
     publicKey: selectedModelAttestation.signingPublicKey,
   },
 });
@@ -585,6 +585,52 @@ SSE `Response`; consume its body as events arrive while retaining the encrypted
 response clone for signature verification. HTTP error responses pass through
 unchanged. The [bare example](../../examples/example-js/gateway/chat-completions-bare.ts) demonstrates
 both response modes without handling protocol keys or encryption headers.
+
+### Standalone post-quantum requests
+
+Select `ml-dsa-65` or `ml-dsa-87` in `fetchModelAttestations`. The SDK
+requests ephemeral keys. Verify the returned report with its client binding
+and take both public keys from that same verified result.
+
+```ts
+import { prepareE2eeV4Request, verifyModelResponse } from '@nearai/inference-sdk/node';
+
+const { signer, signingPublicKey, report } = verifiedModel;
+const { signingAlgo } = signer;
+if (
+  (signingAlgo !== 'ml-dsa-65' && signingAlgo !== 'ml-dsa-87') ||
+  !signingPublicKey ||
+  !report.encryptionPublicKey
+) {
+  throw new Error('Expected a verified ML-DSA and X-Wing key pair');
+}
+const prepared = await prepareE2eeV4Request({
+  request,
+  modelKey: {
+    signingAlgo,
+    publicKey: signingPublicKey,
+    encryptionPublicKey: report.encryptionPublicKey,
+  },
+});
+```
+
+Send the prepared request and retain both encrypted bodies as above.
+After consuming the response, fetch the model signature using the response
+ID and the same signing algorithm. Verify it before trusting the result.
+
+```ts
+verifyModelResponse({
+  requestBody,
+  responseBody,
+  signature,
+  attestation: verifiedModel,
+  endpointPath: prepared.endpointPath,
+  requestNonce: prepared.requestNonce,
+});
+```
+
+The receipt uses the request nonce created during encryption. The attestation
+challenge is a separate value.
 
 ### Optional image build provenance
 

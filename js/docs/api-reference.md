@@ -175,6 +175,15 @@ Use `await parseModelCollateralParams(report)` to get separate lookup parameters
 - `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
 - `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
 
+Both preparation helpers support Ed25519, ECDSA, ML-DSA-65 and ML-DSA-87
+with v4. For ML-DSA, supply the verified signing key as `modelKey.publicKey`
+and the X-Wing key as `modelKey.encryptionPublicKey`. The SDK selects ephemeral
+keys automatically. V3 supports only Ed25519 and ECDSA.
+
+For ML-DSA receipts, pass the prepared `endpointPath` and `requestNonce` to
+`verifyModelResponse` along with the encrypted bodies, signature and verified
+model attestation.
+
 ## Image build provenance
 
 `verifyDeploymentImageProvenance` checks the digest-pinned images in a verified

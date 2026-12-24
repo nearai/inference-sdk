@@ -8,7 +8,12 @@ import {
 } from '@noble/hashes/utils';
 import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
-import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
+import {
+  AEAD_AES_256_GCM,
+  CipherSuite,
+  KDF_HKDF_SHA256,
+  type SenderContext,
+} from 'hpke';
 import * as v from 'valibot';
 import { mapModelAttestation } from '../boundaries/cloud-api';
 import {
@@ -36,6 +41,7 @@ import {
   E2EE_V4_RESPONSE_DOMAIN,
   E2EE_V4_SUPPORTED_ENDPOINTS,
   encodeE2eeV4RequestFrame,
+  STREAM_ENDPOINTS,
   validateV4OuterEnvelope,
 } from './e2ee-v4';
 
@@ -360,8 +366,7 @@ export async function exchange(
   const input = object(JSON.parse(raw));
   const model = input.model;
   const stream = input.stream === undefined ? false : input.stream;
-  const streamingPath =
-    path === '/v1/chat/completions' || path === '/v1/completions';
+  const streamingPath = STREAM_ENDPOINTS.has(path);
   if (
     !E2EE_V4_SUPPORTED_ENDPOINTS.includes(path) ||
     !['ml-dsa-65', 'ml-dsa-87'].includes(algorithm) ||
@@ -514,13 +519,89 @@ export async function exchange(
   if (options.preflight) return { keys, entry, scope, cached: hit };
   const { pin, signing, encryption, attestation } = keys;
   const address = digest(signing);
+  const prepared = await preparePQEnvelope({
+    algorithm,
+    model,
+    path,
+    stream,
+    raw: utf8ToBytes(raw),
+    pin,
+    encryption,
+    signal,
+    reserve: options.reserve,
+  });
+  const { body, requestNonce: id, headers } = prepared;
+  if (cache.get(scope) !== entry && retiredWhileVerifying(keys))
+    throw bindingError();
+  signal?.throwIfAborted();
+  const result = await send(path, {
+    method: 'POST',
+    body,
+    headers,
+  });
+  return prepared.decryptResponse(result, (lookup, responseDigest) => {
+    if (options.register) {
+      if (!attestation) return invalid();
+      const text = modelReceiptText(
+        algorithm,
+        address,
+        pin,
+        id,
+        path,
+        model,
+        stream,
+        utf8ToBytes(body),
+        responseDigest,
+      );
+      const record = {
+        id: lookup,
+        algorithm,
+        address,
+        publicKey: bytesToHex(signing),
+        text,
+      };
+      options.register(record, structuredClone(attestation), () =>
+        lookupPQReceipt(
+          () => send('/v1/signature/' + lookup + '?signing_algo=' + algorithm),
+          record,
+        ),
+      );
+    }
+  });
+}
+
+type EnvelopeParams = {
+  algorithm: PQRequestOptions['algorithm'];
+  model: string;
+  path: E2eeV4EndpointPath;
+  stream: boolean;
+  raw: Uint8Array;
+  pin: string;
+  encryption: Uint8Array;
+  signal?: AbortSignal;
+  reserve?: PQRequestOptions['reserve'];
+};
+
+/** Shared v4 request and response context for verified X-Wing keys. */
+export async function preparePQEnvelope({
+  algorithm,
+  model,
+  path,
+  stream,
+  raw,
+  pin,
+  encryption,
+  signal,
+  reserve,
+}: EnvelopeParams) {
+  const streamingPath = STREAM_ENDPOINTS.has(path);
   const bundle = hexToBytes(pin);
   const id = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const flag = Uint8Array.of(Number(stream));
   const frame = encodeE2eeV4RequestFrame({
     requestNonce: id,
     clientUnixSecs: Math.floor(Date.now() / 1000),
-    innerJsonBytes: utf8ToBytes(raw),
+    innerJsonBytes: raw,
   });
   const info = concatBytes(
     utf8ToBytes(E2EE_V4_REQUEST_DOMAIN),
@@ -547,22 +628,50 @@ export async function exchange(
     encrypted_request: bytesToHex(concatBytes(encapsulatedSecret, sealed)),
     ...(streamingPath ? { stream } : {}),
   });
-  if (cache.get(scope) !== entry && retiredWhileVerifying(keys))
-    throw bindingError();
-  signal?.throwIfAborted();
-  const result = await send(path, {
-    method: 'POST',
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Encryption-Version': '4',
+    'X-Signing-Algo': algorithm,
+    'X-Model-Pub-Key': pin,
+    'X-Key-Mode': 'ephemeral',
+    'X-No-Aliasing': 'true',
+  };
+  return {
     body,
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Encryption-Version': '4',
-      'X-Signing-Algo': algorithm,
-      'X-Model-Pub-Key': pin,
-      'X-Key-Mode': 'ephemeral',
-      'X-No-Aliasing': 'true',
-    },
-  });
-  const wire = sha512.create();
+    headers,
+    requestNonce: id.slice(),
+    decryptResponse: (result: Response, complete?: ReceiptCallback) =>
+      decryptPQResponse(
+        result,
+        { ctx, bundle, id, path, stream, flag, signal, reserve },
+        complete,
+      ),
+  };
+}
+
+type ReceiptCallback = (lookup: string, responseDigest: Uint8Array) => void;
+
+function decryptPQResponse(
+  result: Response,
+  {
+    ctx,
+    bundle,
+    id,
+    path,
+    stream,
+    flag,
+    signal,
+    reserve,
+  }: Pick<EnvelopeParams, 'path' | 'stream' | 'signal' | 'reserve'> & {
+    ctx: SenderContext;
+    bundle: Uint8Array;
+    id: Uint8Array;
+    flag: Uint8Array;
+  },
+  complete?: ReceiptCallback,
+): Response {
+  if (!result.ok) return result;
+  const wire = complete ? sha512.create() : undefined;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let salt: Uint8Array | undefined;
   let streamId: string | undefined;
@@ -622,7 +731,7 @@ export async function exchange(
       if (id && !streamId) {
         if (!/^[-a-zA-Z0-9_.:]{1,255}$/.test(id) || id === '.' || id === '..')
           return invalid();
-        release = options.reserve?.(id);
+        release = reserve?.(id);
       }
       streamId = id;
     }
@@ -645,7 +754,7 @@ export async function exchange(
         if (chunk.done) break;
         size += chunk.value.length;
         if (size > 64 * 1024 * 1024) return invalid();
-        wire.update(chunk.value);
+        wire?.update(chunk.value);
         pending += decoder.decode(chunk.value, { stream: true });
         if (!stream) continue;
         const split = takeCompleteSseRecords(pending);
@@ -716,33 +825,7 @@ export async function exchange(
         lookup === '..')
     )
       return invalid();
-    if (lookup && options.register) {
-      if (!attestation) return invalid();
-      const text = modelReceiptText(
-        algorithm,
-        address,
-        pin,
-        id,
-        path,
-        model as string,
-        stream as boolean,
-        utf8ToBytes(body),
-        wire.digest(),
-      );
-      const record = {
-        id: lookup,
-        algorithm,
-        address,
-        publicKey: bytesToHex(signing),
-        text,
-      };
-      options.register(record, structuredClone(attestation), () =>
-        lookupPQReceipt(
-          () => send('/v1/signature/' + lookup + '?signing_algo=' + algorithm),
-          record,
-        ),
-      );
-    }
+    if (lookup && wire) complete?.(lookup, wire.digest());
     yield utf8ToBytes(stream ? 'data: [DONE]\n\n' : JSON.stringify(value));
   }
 

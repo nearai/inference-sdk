@@ -2,6 +2,8 @@ import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import { ChatCompletionRequestSchema } from '../schemas';
 import type {
+  ClassicalE2eeModelKey,
+  E2eeModelKey,
   E2eeV4EndpointPath,
   PreparedE2eeChatRequest,
   PrepareE2eeChatRequestParams,
@@ -12,6 +14,7 @@ import type {
   SecureChatCompletionResponse,
   SecureChatJsonObject,
 } from '../types/inference-client';
+import { hexToBuffer } from '../utils/common';
 import { awaitWithAbort } from '../utils/abort';
 import {
   ApiError,
@@ -37,7 +40,10 @@ import {
   decryptE2eeV4ResponseRaw,
   E2EE_V4_SUPPORTED_ENDPOINTS,
   encryptE2eeV4Request,
+  STREAM_ENDPOINTS,
 } from './e2ee-v4';
+import { preparePQEnvelope } from './pq-e2ee-v4';
+import { modelKeyPin } from './pq-model';
 
 type DecodeChatRequestParams = {
   readonly request: Request;
@@ -51,7 +57,7 @@ type DecryptE2eeResponseParams = {
 /**
  * Prepare one Chat Completions request using the supplied model E2EE key.
  *
- * Each call creates a fresh response key pair. The returned decryption
+ * Each call creates a fresh encryption context. The returned decryption
  * operation handles JSON and SSE without exposing the private key. By default, v4 encrypts the full
  * payload. Select v3 to encrypt individual Chat fields.
  * The caller verifies the key's attestation before preparing the request.
@@ -95,14 +101,30 @@ export async function prepareE2eeChatRequest({
       actual: request.method,
     });
   }
+  if (!isClassicalKey(modelKey)) {
+    throw invalidInput({
+      field: 'modelKey.signingAlgo',
+      reason: 'unsupported_value',
+      expected: 'ed25519 or ecdsa for E2EE v3',
+    });
+  }
   return prepareDecodedChatRequest(
     { request, modelKey, version },
     await decodeChatRequest({ request }),
   );
 }
 
+function isClassicalKey(key: E2eeModelKey): key is ClassicalE2eeModelKey {
+  return key.signingAlgo === 'ed25519' || key.signingAlgo === 'ecdsa';
+}
+
 export function prepareDecodedChatRequest(
-  { request, modelKey, version, keyMode }: PrepareE2eeChatRequestParams,
+  {
+    request,
+    modelKey,
+    version,
+    keyMode,
+  }: PrepareE2eeChatRequestParams & { modelKey: ClassicalE2eeModelKey },
   decoded: { body: SecureChatCompletionRequest; rawBytes: Uint8Array },
 ): PreparedE2eeChatRequest {
   if (version === 4)
@@ -168,12 +190,13 @@ export async function prepareE2eeV4Request({
   );
   if (
     keyMode !== undefined &&
-    (keyMode !== 'ephemeral' || resolvedPath !== '/v1/chat/completions')
+    (keyMode !== 'ephemeral' ||
+      (isClassicalKey(modelKey) && resolvedPath !== '/v1/chat/completions'))
   ) {
     throw invalidInput({
       field: 'keyMode',
       reason: 'unsupported_value',
-      expected: 'ephemeral with v4 Chat Completions',
+      expected: 'ephemeral with v4 Chat Completions or ML-DSA',
     });
   }
   const { rawBytes, value } = await readRequestJson({ request }, true);
@@ -183,6 +206,15 @@ export async function prepareE2eeV4Request({
       reason: 'unsupported_value',
       expected: 'a JSON object request with a string model',
     });
+  }
+  if (!isClassicalKey(modelKey)) {
+    return prepareMLDSARequest(
+      request,
+      modelKey,
+      resolvedPath,
+      value as SecureChatJsonObject,
+      rawBytes,
+    );
   }
   return prepareV4Body(
     request,
@@ -194,9 +226,73 @@ export async function prepareE2eeV4Request({
   );
 }
 
+async function prepareMLDSARequest(
+  request: Request,
+  modelKey: Exclude<E2eeModelKey, ClassicalE2eeModelKey>,
+  path: E2eeV4EndpointPath,
+  body: SecureChatJsonObject,
+  raw: Uint8Array,
+): Promise<PreparedE2eeChatRequest> {
+  const { signingAlgo: algorithm, publicKey, encryptionPublicKey } = modelKey;
+  if (
+    (algorithm !== 'ml-dsa-65' && algorithm !== 'ml-dsa-87') ||
+    typeof publicKey !== 'string' ||
+    typeof encryptionPublicKey !== 'string'
+  ) {
+    throw invalidInput({
+      field: 'modelKey',
+      reason: 'unsupported_value',
+      expected: 'ML-DSA signing key and X-Wing encryption key',
+    });
+  }
+  const { model, stream = false } = body;
+  if (
+    typeof model !== 'string' ||
+    !model.trim() ||
+    typeof stream !== 'boolean' ||
+    (!STREAM_ENDPOINTS.has(path) && body.stream !== undefined)
+  ) {
+    throw invalidInput({
+      field: 'request body',
+      reason: 'unsupported_value',
+      expected:
+        'a model name and an optional boolean stream flag on streaming endpoints',
+    });
+  }
+  const signing = hexToBuffer(publicKey, 'modelKey.publicKey');
+  const encryption = hexToBuffer(
+    encryptionPublicKey,
+    'modelKey.encryptionPublicKey',
+  );
+  const pin = modelKeyPin({ algorithm, model, signing, encryption });
+  const prepared = await preparePQEnvelope({
+    algorithm,
+    model,
+    path,
+    stream,
+    raw,
+    pin,
+    encryption,
+    signal: request.signal,
+  });
+  request.signal.throwIfAborted();
+  const headers = new Headers(request.headers);
+  removeTransformedBodyHeaders(headers);
+  removeE2eeHeaders(headers);
+  for (const [name, value] of Object.entries(prepared.headers))
+    headers.set(name, value);
+
+  return {
+    request: new Request(request, { headers, body: prepared.body }),
+    requestNonce: prepared.requestNonce,
+    endpointPath: path,
+    decryptResponse: async (response) => prepared.decryptResponse(response),
+  };
+}
+
 function prepareV4Body(
   request: Request,
-  modelKey: PrepareE2eeChatRequestParams['modelKey'],
+  modelKey: ClassicalE2eeModelKey,
   resolvedPath: E2eeV4EndpointPath,
   body: SecureChatJsonObject,
   rawBytes: Uint8Array,
@@ -237,6 +333,8 @@ function prepareV4Body(
       headers,
       body: JSON.stringify(encrypted.body),
     }),
+    endpointPath: encrypted.endpointPath,
+    requestNonce: encrypted.requestNonce.slice(),
     decryptResponse: (response) =>
       decryptV4Response({
         response,

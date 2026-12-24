@@ -693,7 +693,13 @@ describe('AttestationClient', () => {
       expect(query.has('signing_address')).toBe(false);
     });
 
-    test.each([undefined, 'ed25519', 'ecdsa'] as const)(
+    test.each([
+      undefined,
+      'ed25519',
+      'ecdsa',
+      'ml-dsa-65',
+      'ml-dsa-87',
+    ] as const)(
       'ephemeral fetch sends and binds the selected algorithm (%s)',
       async (signingAlgo) => {
         const api = cloudFor((request) =>
@@ -702,7 +708,7 @@ describe('AttestationClient', () => {
 
         const fetched = await api.client.fetchModelAttestations({
           model: 'canonical-model',
-          keyMode: 'ephemeral',
+          keyMode: signingAlgo?.startsWith('ml-dsa-') ? undefined : 'ephemeral',
           signingAlgo,
         });
 

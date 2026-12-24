@@ -4,10 +4,16 @@ import {
 } from '../src/core/pq-model';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
+import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
+import { decodeE2eeV4RequestFrame } from '../src/core/e2ee-v4';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import {
   InferenceClient,
+  type E2eeModelKey,
+  prepareE2eeChatRequest,
+  prepareE2eeV4Request,
   ApiError,
   VerificationError,
   verifyModelResponse,
@@ -244,6 +250,98 @@ for (const v of JSON.parse(
     'utf8',
   ),
 )) {
+  const modelKey = {
+    signingAlgo: v.algorithm,
+    publicKey: v.signing_key,
+    encryptionPublicKey: v.public_key,
+  };
+  const raw = JSON.stringify({ model: v.model, stream: v.stream }, null, 2);
+  const request = () =>
+    new Request(new URL(v.path, 'https://example.test'), {
+      method: 'POST',
+      headers: { 'x-client-pub-key': 'stale', 'x-encrypt-all-fields': 'true' },
+      body: raw,
+    });
+
+  test(`standalone v4 prepares an interoperable ${v.algorithm} request`, async () => {
+    const prepared = await prepareE2eeChatRequest({
+      request: request(),
+      modelKey,
+    });
+    const headers = prepared.request.headers;
+    expect(headers.get('x-model-pub-key')).toBe(v.pin);
+    expect(headers.get('x-signing-algo')).toBe(v.algorithm);
+    expect(headers.get('x-key-mode')).toBe('ephemeral');
+    expect(headers.get('x-encryption-version')).toBe('4');
+    expect(headers.has('x-client-pub-key')).toBe(false);
+    expect(headers.has('x-encrypt-all-fields')).toBe(false);
+    expect(prepared.endpointPath).toBe(v.path);
+
+    const suite = new CipherSuite(
+      KEM_MLKEM768_X25519,
+      KDF_HKDF_SHA256,
+      AEAD_AES_256_GCM,
+    );
+    const { encrypted_request } = await prepared.request.json();
+    const wire = hexToBytes(encrypted_request);
+    const info = hexToBytes(v.request_info);
+    const offset = v.enc.length / 2;
+    const recipient = await suite.SetupRecipient(
+      await suite.DeserializePrivateKey(hexToBytes(v.xwing_seed)),
+      wire.slice(0, offset),
+      { info },
+    );
+    const frame = decodeE2eeV4RequestFrame(
+      await recipient.Open(wire.slice(offset), info),
+    );
+    expect(frame.requestNonce).toEqual(prepared.requestNonce);
+    expect(new TextDecoder().decode(frame.innerJsonBytes)).toBe(raw);
+
+    const error = new Response(null, { status: 409 });
+    await expect(prepared.decryptResponse(error)).resolves.toBe(error);
+    const unrelated = await prepared.decryptResponse(new Response(v.response));
+    await expect(unrelated.text()).rejects.toBeInstanceOf(VerificationError);
+  });
+
+  test(`standalone ${v.algorithm} supports non-chat v4 and rejects incomplete keys and v3`, async () => {
+    const embedding = () =>
+      new Request('https://example.test/v1/embeddings', {
+        method: 'POST',
+        body: JSON.stringify({ model: v.model }),
+      });
+    const prepared = await prepareE2eeV4Request({
+      request: embedding(),
+      modelKey,
+      keyMode: 'ephemeral',
+    });
+    expect(prepared.endpointPath).toBe('/v1/embeddings');
+    expect(prepared.request.headers.get('x-model-pub-key')).toBe(v.pin);
+    expect(await prepared.request.json()).not.toHaveProperty('stream');
+
+    await expect(
+      prepareE2eeChatRequest({ request: request(), modelKey, version: 3 }),
+    ).rejects.toBeInstanceOf(ApiError);
+    await expect(
+      prepareE2eeV4Request({
+        request: embedding(),
+        modelKey: {
+          ...modelKey,
+          encryptionPublicKey: undefined,
+        } as unknown as E2eeModelKey,
+      }),
+    ).rejects.toBeInstanceOf(ApiError);
+    for (const key of [
+      { ...modelKey, publicKey: v.public_key },
+      { ...modelKey, encryptionPublicKey: v.signing_key },
+    ]) {
+      await expect(
+        prepareE2eeV4Request({ request: embedding(), modelKey: key }),
+      ).rejects.toMatchObject({
+        failure: { code: 'binding.model_public_key_mismatch' },
+      });
+    }
+  });
+
   test(`SNP model policy for ${v.algorithm}`, async () => {
     const envelope = readFileSync(
       resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
