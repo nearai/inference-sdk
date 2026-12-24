@@ -367,6 +367,9 @@ async fn checks_manager_boot_measurements_against_the_tdx_model() {
         }
     }
     for (field, payload) in [
+        ("mrtd", ""),
+        ("rtmr0", ""),
+        ("rtmr1", ""),
         ("rtmr2", ""),
         ("app-id", "ab"),
         ("os-image-hash", "ab"),
@@ -378,13 +381,17 @@ async fn checks_manager_boot_measurements_against_the_tdx_model() {
         let mut quote = model_quote(TcbStatus::UpToDate);
         quote.report_data[..32].copy_from_slice(&sha2::Sha256::digest(b"[]"));
         let mut manager = manager_report();
-        if field == "rtmr2" {
-            quote.boot_measurements.rt_mr2[0] ^= 1;
-        } else {
-            let (events, replay) =
-                support::runtime_events(&[(field, payload), ("system-ready", "")]);
-            manager.event_log = AttestationEventLog::Entries(events);
-            quote.rt_mr3 = replay;
+        match field {
+            "mrtd" => quote.boot_measurements.mr_td[0] ^= 1,
+            "rtmr0" => quote.boot_measurements.rt_mr0[0] ^= 1,
+            "rtmr1" => quote.boot_measurements.rt_mr1[0] ^= 1,
+            "rtmr2" => quote.boot_measurements.rt_mr2[0] ^= 1,
+            _ => {
+                let (events, replay) =
+                    support::runtime_events(&[(field, payload), ("system-ready", "")]);
+                manager.event_log = AttestationEventLog::Entries(events);
+                quote.rt_mr3 = replay;
+            }
         }
         let mut model = model_attestation(None);
         model.compose_manager_attestation = Some(manager);
