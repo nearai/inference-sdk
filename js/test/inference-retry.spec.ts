@@ -80,7 +80,13 @@ describe('inference retry', () => {
     },
   );
 
-  test.each(['chat/completions', 'responses', 'messages', 'systemone'])(
+  test.each([
+    'chat/completions',
+    'images/generations',
+    'responses',
+    'messages',
+    'systemone',
+  ])(
     'public timeout resets for each %s send and stops at the retry limit',
     async (endpoint) => {
       let sends = 0;
@@ -117,7 +123,7 @@ describe('inference retry', () => {
           return Response.json(
             endpoint === 'systemone'
               ? decisionResponse
-              : { id: 'timeout-receipt' },
+              : { id: 'timeout-receipt', data: [{ b64_json: 'AQID' }] },
             {
               headers: { 'x-generation-id': 'timeout-receipt' },
             },
@@ -135,6 +141,11 @@ describe('inference retry', () => {
           case 'chat/completions':
             return client.chat.completions.create(
               { model, messages: [] },
+              options,
+            );
+          case 'images/generations':
+            return client.images.generate(
+              { model, prompt: 'A sailboat' },
               options,
             );
           case 'responses':
@@ -379,38 +390,45 @@ describe('inference retry', () => {
         maxRetries: clientCount,
       });
       const options = { timeout: 10_000, maxRetries: override };
-      const call =
-        endpoint === 'systemone'
-          ? client.systemOne(
+      const call = () => {
+        switch (endpoint) {
+          case 'systemone':
+            return client.systemOne(
               officialRequest,
               override === undefined
                 ? undefined
                 : { retry: { maxRetries: override } },
-            )
-          : endpoint === 'messages'
-            ? client.messages.create(
-                {
-                  stream,
-                  model,
-                  messages: [{ role: 'user', content: 'Hello' }],
-                  max_tokens: 128,
-                },
-                options,
-              )
-            : endpoint === 'responses'
-              ? client.responses.create(
-                  { model, stream, input: 'Hello' },
-                  options,
-                )
-              : client.chat.completions.create(
-                  {
-                    stream,
-                    model,
-                    messages: [{ role: 'user', content: 'Hello' }],
-                  },
-                  options,
-                );
-      await expect(call).rejects.toMatchObject({ status: 503 });
+            );
+          case 'images/generations':
+            return client.images.generate(
+              { model, prompt: 'A sailboat' },
+              options,
+            );
+          case 'messages':
+            return client.messages.create(
+              {
+                stream,
+                model,
+                messages: [{ role: 'user', content: 'Hello' }],
+                max_tokens: 128,
+              },
+              options,
+            );
+          case 'responses':
+            return client.responses.create(
+              { model, stream, input: 'Hello' },
+              options,
+            );
+          case 'chat/completions':
+            return client.chat.completions.create(
+              { stream, model, messages: [{ role: 'user', content: 'Hello' }] },
+              options,
+            );
+          default:
+            throw new Error(`Unknown endpoint ${endpoint}`);
+        }
+      };
+      await expect(call()).rejects.toMatchObject({ status: 503 });
       expect(inferenceRequests).toBe(sends);
     },
   );

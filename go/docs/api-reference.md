@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -47,6 +47,26 @@ result, err := client.Chat.Completions.New(ctx, params)
 Send an OpenAI Chat request and read `result.ID` from the returned completion. Verify it with `client.VerifyResponse(ctx, id)`. Chat supports optional
 E2EE to a verified model key. For streaming, call `Chat.Completions.NewStreaming` and take the ID from a
 completion chunk. [Chat example](../../examples/example-go/gateway/chat-completions/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go)
+
+## Image generation
+
+`POST /v1/images/generations`
+
+```go
+result, err := client.Images.Generate(ctx, nearai.ImageGenerateParams{
+    Model:  "black-forest-labs/FLUX.2-klein-4B",
+    Prompt: "A small sailboat on a calm lake",
+})
+if err != nil { return err }
+fmt.Println(len(result.Data))
+```
+
+Specify a model and use a non-streaming Gateway request. Read images from
+`result.Data`. OpenAI Go exposes the optional receipt ID in
+`result.JSON.ExtraFields["id"]`. Without an ID, the SDK returns the images
+without a verifiable receipt. Image generation supports OHTTP and E2EE v4
+with the default model key.
+[Image generation and verification example](../../examples/example-go/gateway/image-generation/main.go)
 
 ## Responses
 
@@ -111,11 +131,11 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 
 | `InferenceOptions` field | Use |
 | --- | --- |
-| `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
+| `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat, image generation, and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
-| `E2EE`, `E2EEVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption. |
+| `E2EE`, `E2EEVersion` | Off by default. When enabled, v4 encrypts the full Chat or image generation payload. Only Chat supports `E2EEVersion: nearai.E2EEVersion3` for field encryption. |
 | `OHTTP` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
 | `ResponseTTL` | How long a completed response can be verified. Defaults to one hour. A pointer to zero disables retention. |

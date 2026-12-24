@@ -48,3 +48,7 @@ path = "src/gateway/messages.rs"
 [[bin]]
 name = "systemone"
 path = "src/gateway/systemone.rs"
+
+[[bin]]
+name = "image-generation"
+path = "src/gateway/image_generation.rs"

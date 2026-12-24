@@ -13,6 +13,7 @@
     "start:chat-completions-bare": "node gateway/chat-completions-bare.ts",
     "start:chat-completions": "node gateway/chat-completions.ts",
     "start:chat-completions-with-openai-sdk": "node gateway/chat-completions-with-openai-sdk.ts",
+    "start:image-generation": "node gateway/image-generation.ts",
     "start:systemone": "node gateway/systemone.ts",
     "start:systemone-with-typesafe-sdk": "node gateway/systemone-with-typesafe-sdk.ts",
     "start:messages": "node gateway/messages.ts",

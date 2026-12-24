@@ -64,8 +64,11 @@ from verified fingerprints.
 
 ### Encryption and OHTTP
 
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption.
+Chat and [image generation](api-reference.md#image-generation) use E2EE v4
+to encrypt the full request and response payloads. The model name and any
+Chat stream flag remain visible for routing. Image generation requires the
+default model key. For Chat, set `e2ee_version: E2eeVersion::V3` to use v3
+field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 `prepare_e2ee_chat_request(request, &verified_model_key)` returns the encrypted

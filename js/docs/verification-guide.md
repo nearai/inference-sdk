@@ -52,9 +52,7 @@ const client = new InferenceClient({
 
 ### Use OHTTP
 
-Set `ohttp: true` to encapsulate Chat requests and responses in OHTTP. Both
-`InferenceClient` supports this option for ordinary
-and streaming completions:
+Set `ohttp: true` for Gateway Chat, image generation, Responses, or Messages.
 
 ```ts
 const client = new InferenceClient({
@@ -66,7 +64,7 @@ const client = new InferenceClient({
 OHTTP requires Ed25519 and an endpoint serving `/ohttp`.
 
 OHTTP encrypts encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on the outer
-HTTP request. Chat E2EE encrypts data for the model and can be combined with OHTTP.
+HTTP request. Chat and image generation can also use E2EE to encrypt the payload for the model.
 
 Chat calls and `verifyResponse(id)` use the same interfaces with OHTTP enabled.
 
@@ -363,8 +361,10 @@ and deployment bindings.
 
 ## E2EE scope and response handling
 
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `e2eeVersion: 3` to use v3 field encryption.
+E2EE v4 encrypts the request and response payloads for Chat and
+[image generation](./api-reference.md#image-generation). The model name
+and Chat stream flag remain visible for routing. Image generation uses the
+default model key. For Chat, set `e2eeVersion: 3` to use v3 field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 | Chat feature | V3 behavior |

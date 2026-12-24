@@ -1,7 +1,9 @@
 # NEAR AI Inference SDK for Go
 
-`github.com/nearai/inference-sdk/go` provides Chat Completions, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+`github.com/nearai/inference-sdk/go` provides Chat Completions,
+[image generation](./docs/api-reference.md#image-generation), Responses, Messages,
+and System One with deployment attestation, response signature verification, and
+optional encryption.
 
 ## Install
 
@@ -90,8 +92,8 @@ Use `Chat.Completions.NewStreaming` for streaming. Close the client and response
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
 | Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat models | Disabled; enable with `E2EE: true` |
-| OHTTP for Chat, Responses, and Messages | Disabled; enable with `OHTTP: true`; requires Ed25519 |
+| E2EE for supported Chat and image generation models | Off by default. Enable with `E2EE: true`. |
+| OHTTP for Chat, image generation, Responses, and Messages | Off by default. Enable with `OHTTP: true` and Ed25519. |
 
 Call `client.Verify(ctx, model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.

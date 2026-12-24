@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -32,6 +32,23 @@ await client.verifyResponse(completion.id);
 Chat supports OpenAI messages, streaming, and optional E2EE to a
 verified model key. With `stream: true`, take the ID from a completion chunk.
 [Chat example](../../examples/example-js/gateway/chat-completions.ts)
+
+## Image generation
+
+`POST /v1/images/generations` · `ImageGenerateParams` → `ImagesResponse`
+
+```ts
+const result = await client.images.generate({
+  model: 'black-forest-labs/FLUX.2-klein-4B',
+  prompt: 'A small sailboat on a calm lake',
+});
+if (result.id) await client.verifyResponse(result.id);
+```
+
+Read the images from `result.data`. A response without an ID has no verifiable
+receipt. Image generation is non-streaming and supports OHTTP and E2EE v4
+with the default model key.
+[Image generation example](../../examples/example-js/gateway/image-generation.ts)
 
 ## Responses
 
@@ -84,11 +101,11 @@ reads only `maxRetries` from the TypeSafe retry policy.
 
 | Option | Use |
 | --- | --- |
-| `maxRetries` | Extra inference attempts (default `0`). Chat, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
+| `maxRetries` | Extra inference attempts (default `0`). Pass `{ maxRetries: n }` as the second argument to `create` or `generate`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | `ed25519` by default, or `ecdsa`. |
-| `e2ee`, `e2eeVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2eeVersion: 3` to use v3 field encryption. |
+| `e2ee`, `e2eeVersion` | Off by default. When enabled, v4 encrypts the full Chat or image generation payload. Only Chat supports v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
@@ -96,8 +113,8 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `goldenMeasurements` | Pass `createDefaultGoldenMeasurementsVerifier()` to check the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) before inference, or supply your own verifier. Omit to disable this check. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
-`timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
-response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
+`timeout` applies per attempt. Chat, image generation, Responses, and Messages retry
+timeouts only before response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
 
 For a proxy that terminates TLS, or an HTTP endpoint, set
 `gatewayVerification.includeSpkiFingerprint` to `false` in Node.

@@ -18,6 +18,8 @@ type ChatCompletionsNewParams = openai.ChatCompletionNewParams
 type ChatCompletion = openai.ChatCompletion
 type ChatCompletionChunk = openai.ChatCompletionChunk
 type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
+type ImageGenerateParams = openai.ImageGenerateParams
+type ImagesResponse = openai.ImagesResponse
 type ResponsesNewParams = responses.ResponseNewParams
 type Response = responses.Response
 type ResponseStreamEvent = responses.ResponseStreamEventUnion
@@ -36,6 +38,16 @@ type ChatService struct{ Completions ChatCompletionsService }
 type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion, ChatCompletionsStream, option.RequestOption]
 type ResponsesService = resource[ResponsesNewParams, Response, ResponsesStream, option.RequestOption]
 type MessagesService = resource[MessagesNewParams, Message, MessagesStream, aoption.RequestOption]
+
+// ImagesService exposes non-streaming image generation through the Gateway.
+type ImagesService struct {
+	api     openai.ImageService
+	options func(context.Context, []option.RequestOption) []option.RequestOption
+}
+
+func (s ImagesService) Generate(ctx context.Context, params ImageGenerateParams, opts ...option.RequestOption) (*ImagesResponse, error) {
+	return s.api.Generate(ctx, params, s.options(ctx, opts)...)
+}
 
 type resource[Params, Result, Stream, Option any] interface {
 	New(context.Context, Params, ...Option) (*Result, error)
@@ -110,6 +122,7 @@ func (c *inferenceClient) chatService() ChatService {
 	return ChatService{Completions: verified(&chat, c.openAIOptions)}
 }
 func (c *InferenceClient) initGatewayServices() {
+	c.Images = ImagesService{api: openai.NewImageService(), options: c.openAIOptions}
 	response := responses.NewResponseService()
 	c.Responses = verified(&response, c.openAIOptions)
 	messages := ant.NewMessageService()

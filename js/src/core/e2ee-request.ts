@@ -99,21 +99,24 @@ export async function prepareE2eeChatRequest({
       actual: request.method,
     });
   }
-  return prepareDecodedChatRequest(
+  return prepareDecodedRequest(
     { request, modelKey, version },
     await decodeChatRequest({ request }),
   );
 }
 
-export function prepareDecodedChatRequest(
+export function prepareDecodedRequest(
   { request, modelKey, version, keyMode }: PrepareE2eeChatRequestParams,
   decoded: { body: SecureChatCompletionRequest; rawBytes: Uint8Array },
+  endpointPath:
+    | '/v1/chat/completions'
+    | '/v1/images/generations' = '/v1/chat/completions',
 ): PreparedE2eeChatRequest {
   if (version === 4)
     return prepareV4Body(
       request,
       modelKey,
-      '/v1/chat/completions',
+      endpointPath,
       decoded.body,
       decoded.rawBytes,
       keyMode,

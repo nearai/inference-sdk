@@ -74,8 +74,11 @@ from .cloud_api import (
 )
 from .e2ee_request import (
     decode_chat_request,
+    is_json_response,
     is_server_sent_event_response,
     prepare_decoded_chat_request,
+    prepare_decoded_v4_request,
+    reject_json_constant,
     remove_e2ee_headers,
     transformed_body_headers,
 )
@@ -96,6 +99,11 @@ class _CreateResource[Create]:
 @dataclass(frozen=True, slots=True)
 class _Chat[Create]:
     completions: _CreateResource[Create]
+
+
+@dataclass(frozen=True, slots=True)
+class _Images[Generate]:
+    generate: Generate
 
 
 class _ChatCalls:
@@ -123,6 +131,7 @@ class _ChatCalls:
 class _GatewayCalls(_ChatCalls):
     def __init__(self, owner: InferenceClient, max_retries: int):
         super().__init__(owner, max_retries)
+        self.images = _Images(self._bind(owner.images.generate))
         self.responses = _CreateResource(self._bind(owner.responses.create))
         self.messages = _CreateResource(self._bind(owner.messages.create))
         self.system_one = self._bind(owner.system_one)
@@ -234,6 +243,11 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 },
             )
         self.base_url = _validate_base_url(base_url).rstrip('/') + '/'
+        base = httpx.URL(self.base_url)
+        paths = ['chat/completions']
+        if self._supports_gateway_endpoints:
+            paths.extend(('images/generations', 'responses', 'messages'))
+        self._endpoints = {base.join(path): path for path in paths}
         self._api_key = api_key
         self._headers = httpx.Headers(headers)
         if api_key is not None:
@@ -368,21 +382,15 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
-        """Send a Chat or Gateway Responses request; read or stream the body.
+        """Send a verified inference request and read or stream the body.
 
         This is the low-level counterpart of ``http_client.send``. Consume or
         close its response, and finish a stream before calling verify_response.
         """
 
         generation = self._response_generation
-        expected = httpx.URL(self.base_url).join('chat/completions')
-        actual = request.url.copy_with(query=None)
-        responses = actual == httpx.URL(self.base_url).join('responses')
-        messages = actual == httpx.URL(self.base_url).join('messages')
-        if request.method != 'POST' or (
-            actual != expected
-            and not ((responses or messages) and self._supports_gateway_endpoints)
-        ):
+        endpoint = self._endpoints.get(request.url.copy_with(query=None))
+        if request.method != 'POST' or endpoint is None:
             raise api_failure(
                 'api.invalid_input',
                 {
@@ -391,7 +399,20 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                     'expected': 'a POST to a supported inference creation endpoint',
                 },
             )
-        if (responses or messages) and self._e2ee:
+        if (
+            endpoint == 'images/generations'
+            and self._e2ee
+            and (self._e2ee_version != 4 or self._model_key_mode is not None)
+        ):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'e2ee',
+                    'reason': 'unsupported_value',
+                    'expected': 'E2EE v4 with the default model key for image generation',
+                },
+            )
+        if endpoint in ('responses', 'messages') and self._e2ee:
             raise api_failure(
                 'api.invalid_input',
                 {
@@ -402,18 +423,28 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
             )
         return await retry_inference(
             self._max_retries.get(),
-            lambda: self._send_completion(request, messages, responses, generation),
+            lambda: self._send_completion(request, endpoint, generation),
         )
 
     async def _send_completion(
         self,
         request: httpx.Request,
-        messages: bool,
-        responses: bool,
+        endpoint: str,
         generation: int,
     ) -> httpx.Response:
+        images = endpoint == 'images/generations'
+        messages = endpoint == 'messages'
         # E2EE v3 transforms the parsed fields in place. Start each attempt from the buffered plaintext.
         parsed = await decode_chat_request(request)
+        if images and parsed.get('stream') is True:
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'stream',
+                    'reason': 'unsupported_value',
+                    'expected': 'non-streaming image generation',
+                },
+            )
         body = request.content
         headers = self._request_headers(request.headers)
         if messages:
@@ -436,9 +467,17 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
         if self._e2ee:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
-            prepared = prepare_decoded_chat_request(
-                prepared_request, session.model_key, parsed, self._e2ee_version
-            )
+            if images:
+                prepared = prepare_decoded_v4_request(
+                    prepared_request,
+                    session.model_key,
+                    parsed,
+                    '/v1/images/generations',
+                )
+            else:
+                prepared = prepare_decoded_chat_request(
+                    prepared_request, session.model_key, parsed, self._e2ee_version
+                )
             prepared_request = prepared.request
             if self._model_key_mode == 'ephemeral':
                 prepared_request.headers['x-key-mode'] = 'ephemeral'
@@ -487,8 +526,25 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 response_body,
                 session,
                 generation=generation,
-                gateway_only=responses or messages,
+                gateway_only=endpoint in ('responses', 'messages'),
             )
+
+        if images:
+            if not is_json_response(response):
+                await response.aclose()
+                raise _invalid_image_response()
+            visible = (
+                await prepared.decrypt_response(response) if prepared else response
+            )
+            try:
+                await visible.aread()
+            finally:
+                await visible.aclose()
+            receipt_id = _image_receipt_id(visible)
+            if receipt_id is not None:
+                register(receipt_id)
+                response_body.set_result(response.content)
+            return visible
 
         wire = None
         if prepared is not None:
@@ -521,7 +577,7 @@ class _VerifiedInferenceClient[Result, AttestationResult]:
                 response_body,
                 register,
                 wire=wire,
-                responses=responses,
+                responses=endpoint == 'responses',
                 messages=messages,
             ),
             extensions=response.extensions,
@@ -837,6 +893,7 @@ class InferenceClient(
         )
         self._golden = golden_measurements
         self._gateway_options = gateway_verification or GatewayVerificationOptions()
+        self.images = _Images(self._openai.images.generate)
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
@@ -918,7 +975,7 @@ class InferenceClient(
         await super().aclose()
 
     async def send(self, request: httpx.Request) -> httpx.Response:
-        """Send verified Chat, Responses, Messages, or System One through the Gateway."""
+        """Send a verified inference request through the Gateway."""
         if request.method == 'POST' and request.url.copy_with(query=None) == httpx.URL(
             self.base_url
         ).join('systemone'):
@@ -1316,6 +1373,31 @@ def _json_completion_id(body: bytes) -> str:
         return CompletionResponseIdSchema.model_validate_json(body).id
     except ValidationError as error:
         raise _invalid_completion_id(error) from error
+
+
+def _image_receipt_id(response: httpx.Response) -> str | None:
+    """Validate the envelope and leave image decoding to OpenAI."""
+    try:
+        result = response.json(parse_constant=reject_json_constant)
+        data = result.get('data') if isinstance(result, dict) else None
+        if not isinstance(data, list) or not data:
+            raise _invalid_image_response()
+        if 'id' not in result:
+            return None
+        return CompletionResponseIdSchema.model_validate(result).id
+    except ValueError:
+        raise _invalid_image_response() from None
+
+
+def _invalid_image_response() -> ApiError:
+    return api_failure(
+        'api.invalid_response',
+        {
+            'path': 'images/generations',
+            'expected': 'a non-empty JSON image list with an optional non-empty ID',
+            'actual': 'missing or invalid',
+        },
+    )
 
 
 def _invalid_completion_id(cause: BaseException | None = None) -> ApiError:

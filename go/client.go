@@ -47,6 +47,7 @@ type pendingResponse struct {
 type InferenceClient struct {
 	*inferenceClient
 	Chat      ChatService
+	Images    ImagesService
 	Responses ResponsesService
 	Messages  MessagesService
 }
@@ -493,26 +494,37 @@ func headerNames(h http.Header) []string {
 	return out
 }
 
-// RoundTrip accepts POSTs to Chat Completions, Responses, and Messages creation.
-func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
-	generation := c.responseCacheGeneration()
-	expected := *c.api.base
-	expected.Path += "chat/completions"
-	responsesURL := *c.api.base
-	responsesURL.Path += "responses"
-	messagesURL := *c.api.base
-	messagesURL.Path += "messages"
+const (
+	chatCompletionsPath = "chat/completions"
+	imageGenerationPath = "images/generations"
+	responsesPath       = "responses"
+	messagesPath        = "messages"
+)
+
+func (c *inferenceClient) completionEndpoint(req *http.Request) string {
 	u := *req.URL
 	u.RawQuery = ""
 	u.ForceQuery = false
-	responses := u.String() == responsesURL.String()
-	messages := u.String() == messagesURL.String()
-	gatewayOnly := responses || messages
-	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly) || req.Body == nil {
+	target := u.String()
+	for _, path := range []string{chatCompletionsPath, imageGenerationPath, responsesPath, messagesPath} {
+		expected := *c.api.base
+		expected.Path += path
+		if target == expected.String() {
+			return path
+		}
+	}
+	return ""
+}
+
+// RoundTrip accepts POSTs for Chat Completions, image generation, Responses and Messages.
+func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
+	generation := c.responseCacheGeneration()
+	endpoint := c.completionEndpoint(req)
+	if req.Method != http.MethodPost || endpoint == "" || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
 	defer req.Body.Close()
-	if gatewayOnly && (c.api.direct || c.options.E2EE) {
+	if (endpoint == responsesPath || endpoint == messagesPath) && (c.api.direct || c.options.E2EE) {
 		return nil, detail("api.invalid_input", "expected", "Gateway Responses or Messages with field-level E2EE disabled")
 	}
 	body, e := io.ReadAll(req.Body)
@@ -527,12 +539,21 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !ok || model == "" {
 		return nil, failure("api.invalid_input", nil)
 	}
+	if endpoint == imageGenerationPath {
+		unsupportedE2EE := c.options.E2EE && (c.options.E2EEVersion == E2EEVersion3 || c.options.ModelKeyMode != "")
+		if c.api.direct || parsed["stream"] == true || unsupportedE2EE {
+			return nil, detail("api.invalid_input", "expected", "non-streaming Gateway image generation with E2EE disabled or v4 with the default model key")
+		}
+	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
-		return c.sendCompletion(req, model, body, messages, responses, generation)
+		return c.sendCompletion(req, model, body, endpoint, generation)
 	})
 }
 
-func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, messages, responses bool, generation uint64) (*http.Response, error) {
+func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, endpoint string, generation uint64) (*http.Response, error) {
+	messages := endpoint == messagesPath
+	responses := endpoint == responsesPath
+	images := endpoint == imageGenerationPath
 	gatewayOnly := messages || responses
 	s, e := c.getSession(req.Context(), model)
 	if e != nil {
@@ -579,7 +600,12 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			cancel()
 			return nil, failure("policy.model_attestation_required", nil)
 		}
-		prepared, e = PrepareE2EEChatRequestWithVersion(r, E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}, c.options.E2EEVersion)
+		key := E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}
+		if images {
+			prepared, e = PrepareE2EEV4Request(r, key, "/v1/"+imageGenerationPath)
+		} else {
+			prepared, e = PrepareE2EEChatRequestWithVersion(r, key, c.options.E2EEVersion)
+		}
 		if e != nil {
 			stop()
 			cancel()
@@ -639,6 +665,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		return response, nil
 	}
 	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
+	if images && mediaType != "application/json" {
+		source.Close()
+		return nil, invalidImageResponse()
+	}
 	streaming := mediaType == "text/event-stream"
 	if prepared != nil && prepared.version == E2EEVersion4 {
 		if prepared.v4OuterStream && !streaming {
@@ -664,15 +694,23 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			}
 		}
 		obj, e := decodeObject(visible)
-		if e != nil {
+		id, _ := obj["id"].(string)
+		if images {
+			data, _ := obj["data"].([]any)
+			_, hasID := obj["id"]
+			if e != nil || len(data) == 0 || (hasID && id == "") {
+				return nil, invalidImageResponse()
+			}
+		} else if e != nil {
 			return nil, e
-		}
-		id, ok := obj["id"].(string)
-		if !ok || id == "" {
+		} else if id == "" {
 			return nil, failure("api.invalid_response", nil)
 		}
-		if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
-			return nil, e
+		// Image results without an ID have no receipt.
+		if id != "" {
+			if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
+				return nil, e
+			}
 		}
 		response.Body = io.NopCloser(bytes.NewReader(visible))
 		removeBodyHeaders(response.Header)
@@ -792,6 +830,14 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 	removeBodyHeaders(response.Header)
 	response.ContentLength = -1
 	return response, nil
+}
+
+func invalidImageResponse() error {
+	return &Error{Code: "api.invalid_response", Details: map[string]any{
+		"path":     imageGenerationPath,
+		"expected": "a non-empty JSON image list with an optional non-empty ID",
+		"actual":   "missing or invalid",
+	}}
 }
 
 func mediaTypeEssence(contentType string) string {

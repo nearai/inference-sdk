@@ -650,12 +650,14 @@ pub(crate) fn decrypt_response_ctx(
     value: &mut Value,
     ctx: &ResponseContext,
     stream: bool,
-) -> Result<(), VerificationError> {
+) -> Result<Option<bytes::Bytes>, VerificationError> {
     if let Some(v4_ctx) = ctx.v4.as_ref() {
-        *value = v4::decrypt_response_json(value, v4_ctx)?;
-        Ok(())
+        let (inner, raw) = v4::decrypt_response_json(value, v4_ctx)?;
+        *value = inner;
+        Ok(Some(raw))
     } else {
-        decrypt_response(value, &ctx.key, stream)
+        decrypt_response(value, &ctx.key, stream)?;
+        Ok(None)
     }
 }
 pub(crate) fn invalid_response() -> ApiError {

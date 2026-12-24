@@ -42,9 +42,10 @@ run from `examples/example-js`, `examples/example-py`, `examples/example-rs`, or
 
 Entry points are grouped under `gateway/` and `direct/` (`src/gateway/` and
 `src/direct/` in Rust). All languages share the entry-point names
-`chat-completions`, `systemone`, `messages`, and `responses`. Standalone verification
-adds `-bare`; official SDK integrations add `-with-<vendor>-sdk`. Python and Rust source filenames use
-underscores in place of hyphens.
+`chat-completions`, `image-generation`, `systemone`, `messages`, and `responses`.
+Standalone verification adds `-bare`. Official SDK integrations add
+`-with-<vendor>-sdk`. Python and Rust source filenames use underscores in
+place of hyphens.
 
 | Capability | JavaScript | Python | Rust | Go |
 | --- | --- | --- | --- | --- |
@@ -53,6 +54,7 @@ underscores in place of hyphens.
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |
+| Image generation | `node gateway/image-generation.ts` | `uv run python -m gateway.image_generation` | `cargo run --bin image-generation` | `go run ./gateway/image-generation` |
 | Responses, native client | `node gateway/responses.ts` | `uv run python -m gateway.responses` | `cargo run --bin responses` | `go run ./gateway/responses` |
 | Responses, official OpenAI SDK | `node gateway/responses-with-openai-sdk.ts` | `uv run python -m gateway.responses_with_openai_sdk` | — | `go run ./gateway/responses-with-openai-sdk` |
 | Messages, native client | `node gateway/messages.ts` | `uv run python -m gateway.messages` | `cargo run --bin messages` | `go run ./gateway/messages` |
@@ -66,6 +68,9 @@ underscores in place of hyphens.
 The Gateway Chat `-bare` examples check the verified Gateway and model reports
 against the [signed Golden Measurements catalog](../GOLDEN_MEASUREMENTS.md)
 before selecting an encryption key. A failed check stops the example before it sends a prompt.
+
+The image generation example uses E2EE v4 with `black-forest-labs/FLUX.2-klein-4B`.
+It verifies the receipt when the response includes an ID and prints the image count.
 
 For System One, set `NEARAI_MODEL` to your System One model ID.
 

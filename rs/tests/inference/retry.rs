@@ -55,6 +55,10 @@ async fn inference_retry_send_count() {
                     .await
                     .err()
                     .unwrap(),
+                ("images/generations", false) => client
+                    .generate_image(fixture::image_request_body())
+                    .await
+                    .unwrap_err(),
                 ("responses", false) => client
                     .create_response(response_request_body(false))
                     .await

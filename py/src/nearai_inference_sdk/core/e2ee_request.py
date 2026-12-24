@@ -104,7 +104,9 @@ def prepare_decoded_chat_request(
     version: E2eeVersion,
 ) -> PreparedE2eeChatRequest:
     if version == 4:
-        return _prepare_v4_body(request, model_key, body, '/v1/chat/completions')
+        return prepare_decoded_v4_request(
+            request, model_key, body, '/v1/chat/completions'
+        )
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     aad = build_e2ee_request_aad(
         E2eeModelKey(
@@ -185,10 +187,12 @@ async def prepare_e2ee_v4_request(
                 'expected': 'a JSON object request with a string model',
             },
         )
-    return _prepare_v4_body(request, model_key, raw_body, resolved_path, key_mode)
+    return prepare_decoded_v4_request(
+        request, model_key, raw_body, resolved_path, key_mode
+    )
 
 
-def _prepare_v4_body(
+def prepare_decoded_v4_request(
     request: httpx.Request,
     model_key: E2eeModelKey,
     raw_body: dict[str, Any],
@@ -311,7 +315,7 @@ async def _decrypt_v4_response(
     try:
         body = json.loads(
             raw.decode('utf-8'),
-            parse_constant=_reject_json_constant,
+            parse_constant=reject_json_constant,
         )
     except (ValueError, UnicodeError) as cause:
         raise api_failure(
@@ -397,13 +401,13 @@ async def decode_chat_request(request: httpx.Request) -> dict[str, Any]:
             {
                 'field': 'request body',
                 'reason': 'unsupported_value',
-                'expected': 'a JSON Chat Completions request with a string model',
+                'expected': 'a JSON inference request with a string model',
             },
             cause=cause,
         ) from cause
 
 
-def _reject_json_constant(token: str) -> Any:
+def reject_json_constant(token: str) -> Any:
     raise ValueError(f'non-finite JSON constant: {token}')
 
 

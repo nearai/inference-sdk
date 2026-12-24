@@ -2,6 +2,7 @@
   "routes": [
     {"endpoint": "chat/completions", "stream": false},
     {"endpoint": "chat/completions", "stream": true},
+    {"endpoint": "images/generations", "stream": false},
     {"endpoint": "responses", "stream": false},
     {"endpoint": "responses", "stream": true},
     {"endpoint": "messages", "stream": false},

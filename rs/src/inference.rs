@@ -23,6 +23,7 @@ use std::{
 use tokio::sync::Mutex;
 
 pub type CreateChatCompletionParams = Value;
+pub type GenerateImageParams = Value;
 pub type CreateResponseParams = Value;
 pub type CreateMessageParams = Value;
 
@@ -317,6 +318,7 @@ pub struct InferenceClient {
 struct ResponseCapture {
     owner: InferenceClient,
     mode: crate::sse::SseMode,
+    image_generation: bool,
     session: Arc<Session>,
     enc_ctx: Option<crate::e2ee::ResponseContext>,
     request_body: Vec<u8>,
@@ -405,24 +407,33 @@ impl ResponseCapture {
     async fn read_json(
         self,
         mut source: ByteStream,
-    ) -> Result<(bytes::Bytes, Value), InferenceError> {
+    ) -> Result<(Option<bytes::Bytes>, Value), InferenceError> {
         let mut wire = Vec::new();
         while let Some(chunk) = source.next().await {
             wire.extend_from_slice(&chunk?);
         }
-        let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
-        if let Some(ctx) = self.enc_ctx.as_ref() {
-            decrypt_response_ctx(&mut value, ctx, false)?;
-        }
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .ok_or_else(invalid_response)?
-            .to_owned();
         let wire = bytes::Bytes::from(wire);
-        self.register(id, wire.clone()).await?;
-        Ok((wire, value))
+        let invalid = if self.image_generation {
+            invalid_image_response
+        } else {
+            invalid_response
+        };
+        let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid())?;
+        let raw = if let Some(ctx) = self.enc_ctx.as_ref() {
+            // Preserve authenticated image JSON, including the original representation of seeds.
+            decrypt_response_ctx(&mut value, ctx, false)?.filter(|_| self.image_generation)
+        } else {
+            Some(wire.clone())
+        };
+        if self.image_generation && value["data"].as_array().is_none_or(Vec::is_empty) {
+            return Err(invalid().into());
+        }
+        match value.get("id") {
+            None if self.image_generation => {}
+            Some(Value::String(id)) if !id.is_empty() => self.register(id.clone(), wire).await?,
+            _ => return Err(invalid().into()),
+        }
+        Ok((raw, value))
     }
 }
 
@@ -880,6 +891,18 @@ impl InferenceClient {
         self.json_request("chat/completions", body)
     }
 
+    /// Generate images from a prompt. Verify the receipt using the reply's ID when present.
+    pub async fn generate_image(&self, body: GenerateImageParams) -> Result<Value, InferenceError> {
+        self.create_json("images/generations", body).await
+    }
+
+    pub fn image_generation_request(
+        &self,
+        body: GenerateImageParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("images/generations", body)
+    }
+
     pub async fn create_response(
         &self,
         body: CreateResponseParams,
@@ -926,7 +949,7 @@ impl InferenceClient {
         path: &str,
         body: Value,
     ) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
+        if path != "images/generations" && body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use the streaming creation method").into());
         }
         let (response, capture) = self.send_creation(path, body).await?;
@@ -987,7 +1010,7 @@ impl InferenceClient {
             .insert("content-type", HeaderValue::from_static("application/json"));
         Ok(request)
     }
-    /// Transport adapter for Chat, Responses, and Messages requests. Authentication
+    /// Transport adapter for Chat, image generation, Responses, and Messages. Authentication
     /// is always supplied by this client, including evidence and signature calls.
     pub async fn send(
         &self,
@@ -998,14 +1021,9 @@ impl InferenceClient {
             response.body = if response.has_media_type("text/event-stream") {
                 Box::pin(capture.records(response.body))
             } else {
-                let encrypted = capture.enc_ctx.is_some();
                 Box::pin(futures_util::stream::once(async move {
-                    let (wire, value) = capture.read_json(response.body).await?;
-                    Ok(if encrypted {
-                        value.to_string().into()
-                    } else {
-                        wire
-                    })
+                    let (raw, value) = capture.read_json(response.body).await?;
+                    Ok(raw.unwrap_or_else(|| value.to_string().into()))
                 }))
             };
         }
@@ -1041,33 +1059,40 @@ impl InferenceClient {
         }
     }
 
+    fn completion_endpoint(&self, url: &reqwest::Url) -> Result<&'static str, ApiError> {
+        let base = crate::cloud_api::parse_base_url(self.base_url())?;
+        let mut actual = url.clone();
+        actual.set_query(None);
+        for path in [
+            "chat/completions",
+            "images/generations",
+            "responses",
+            "messages",
+        ] {
+            let expected = base
+                .join(path)
+                .map_err(|_| input("base_url", "invalid URL"))?;
+            if actual == expected {
+                return Ok(path);
+            }
+        }
+        Err(input(
+            "request.url",
+            "expected configured inference creation endpoint",
+        ))
+    }
+
     async fn exchange_once(
         &self,
         mut request: reqwest::Request,
         generation: u64,
         attempt: &mut crate::retry::Attempt,
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
-        let mut actual = request.url().clone();
-        actual.set_query(None);
-        let expected = crate::cloud_api::parse_base_url(self.base_url())?
-            .join("chat/completions")
-            .map_err(|_| input("base_url", "invalid URL"))?;
-        let responses = actual
-            == crate::cloud_api::parse_base_url(self.base_url())?
-                .join("responses")
-                .map_err(|_| input("base_url", "invalid URL"))?;
-        let messages = actual
-            == crate::cloud_api::parse_base_url(self.base_url())?
-                .join("messages")
-                .map_err(|_| input("base_url", "invalid URL"))?;
+        let endpoint = self.completion_endpoint(request.url())?;
+        let image_generation = endpoint == "images/generations";
+        let responses = endpoint == "responses";
+        let messages = endpoint == "messages";
         let gateway_only = responses || messages;
-        if actual != expected && !gateway_only {
-            return Err(input(
-                "request.url",
-                "expected configured inference creation endpoint",
-            )
-            .into());
-        }
         if gateway_only && (self.inner.direct || self.inner.options.e2ee) {
             return Err(input(
                 "request",
@@ -1076,11 +1101,28 @@ impl InferenceClient {
             .into());
         }
         let parsed = decode_request(&request)?;
+        let options = &self.inner.options;
+        if image_generation {
+            if self.inner.direct {
+                return Err(input("request", "image generation requires a Gateway client").into());
+            }
+            if parsed["stream"] == true {
+                return Err(input("stream", "image generation does not support streaming").into());
+            }
+            if options.e2ee
+                && (options.e2ee_version != E2eeVersion::V4 || options.uses_ephemeral_model_key())
+            {
+                return Err(input(
+                    "e2ee",
+                    "image generation requires E2EE v4 with the default model key",
+                )
+                .into());
+            }
+        }
         let model = parsed["model"]
             .as_str()
             .ok_or_else(|| input("model", "missing model"))?;
         let session = self.session(model).await?;
-        let options = &self.inner.options;
         let mut headers = options.headers.clone();
         headers.extend(request.headers().clone());
         headers.remove("authorization");
@@ -1112,8 +1154,11 @@ impl InferenceClient {
                     "E2EE requires model evidence",
                 )
             })?;
-            let prepared =
-                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?;
+            let prepared = if image_generation {
+                prepare_e2ee_v4_request(request, &model_key, Some("/v1/images/generations"))?
+            } else {
+                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?
+            };
             request = prepared.request;
             if options.uses_ephemeral_model_key() {
                 request
@@ -1230,12 +1275,16 @@ impl InferenceClient {
         let capture = ResponseCapture {
             owner: self.clone(),
             mode,
+            image_generation,
             session,
             enc_ctx,
             request_body,
             generation,
         };
         if response.status.is_success() {
+            if image_generation && !response.has_media_type("application/json") {
+                return Err(invalid_image_response().into());
+            }
             if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
                 let expected = if v4_ctx.outer_stream {
                     "text/event-stream"
@@ -1474,6 +1523,14 @@ pub(crate) fn input(field: &str, reason: &str) -> ApiError {
         actual: None,
     }
 }
+fn invalid_image_response() -> ApiError {
+    ApiError::InvalidResponse {
+        path: "images/generations".into(),
+        expected: "a non-empty JSON image list with an optional non-empty ID".into(),
+        actual: "missing or invalid".into(),
+    }
+}
+
 fn transport(reason: ApiTransportReason) -> ApiError {
     ApiError::Transport {
         resource: ApiResource::Completion,

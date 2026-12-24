@@ -2,6 +2,8 @@
 mod direct;
 #[path = "support/inference.rs"]
 mod fixture;
+#[path = "inference/image_generation.rs"]
+mod image_generation;
 #[path = "inference/legacy.rs"]
 mod legacy;
 #[path = "inference/messages.rs"]
