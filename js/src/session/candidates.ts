@@ -7,7 +7,7 @@ import type { CloudApiConnection } from '../cloud-api/connection';
 import {
   getModelAttestationCapabilities,
   supportsNearModelAttestation,
-} from '../cloud-api/models';
+} from '../cloud-api/metadata';
 import type { VerifiedModelAttestation } from '../types/verification';
 import { VerificationError } from '../utils/errors';
 

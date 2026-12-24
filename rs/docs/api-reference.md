@@ -83,20 +83,6 @@ For streams the ID can appear before the full response is ready.
 
 [Standalone JSON and streaming example](../../examples/example-rs/src/bin/chat-completions-standalone.rs)
 
-## Models
-
-| Client | Standalone | Result |
-| --- | --- | --- |
-| `client.list_models()` | `list_models(&cloud)` | `ModelList` with `data: Vec<Model>` |
-| `client.list_model_catalog(params)` | `list_model_catalog(params, &cloud)` | `ModelCatalog` with `models`, `limit`, `offset` and `total` |
-| `client.retrieve_model(model)` | `retrieve_model(model, &cloud)` | `ModelCatalogEntry` with `model_id`, `metadata`, `input_cost_per_token`, `output_cost_per_token` and optional `upcoming_pricing` |
-
-Standalone queries take `&CloudApiOptions`. Pass the full model ID, including
-slashes, as `&str`. `ModelCatalogParams` accepts optional `limit` and `offset`.
-`DecimalPrice` preserves `amount`, `scale` and `currency`. Catalog queries
-skip deployment verification. Use `verify_deployment` for a running deployment.
-[Model types](../src/cloud_api/models.rs) · [Example](../../examples/example-rs/src/bin/models.rs)
-
 ## Inference endpoints
 
 Each name below works both as a client method and a standalone function.
@@ -243,7 +229,7 @@ key and removes `Authorization`, `api-key` and `x-api-key` from supplied headers
 | Match model reports | `find_model_attestations_for_signature(&models, &signature)` |
 | Verify exact bytes | `verify_gateway_response(&request, &response, &signature, &gateway)` or `verify_model_response(&request, &response, &signature, &selected)` |
 
-Use the same `signing_algo` for reports and signatures. Model queries also
+Use the same `signing_algo` for reports and signatures. Model report queries also
 accept `signing_address` and `key_mode`. Verify each report with the original
 `client_binding`.
 

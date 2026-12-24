@@ -37,7 +37,7 @@ type ClientOptions struct {
 }
 
 // cloudAPI holds an immutable connection configuration. Verified sessions
-// replace the transport on a copy, keeping catalog reads outside preflight.
+// replace the transport on a copy.
 type cloudAPI struct {
 	base       *url.URL
 	headers    http.Header

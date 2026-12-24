@@ -370,7 +370,7 @@ If you fetch the signature separately, retry `fetch_completion_signature` with
 
 `max_retries` defaults to zero extra attempts per Cloud request.
 Cloud requests can retry transient network errors and HTTP 408, 409, 429
-and 5xx. Model queries, reports and signature lookups also retry 425.
+and 5xx. Model metadata, attestation reports and signature lookups also retry 425.
 Signature lookups can retry 404. `x-should-retry` overrides the status
 decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
 stop retries. Retrying inference can duplicate a request the server already

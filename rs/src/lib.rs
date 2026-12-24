@@ -39,12 +39,11 @@ pub use utils::errors::{
 };
 
 // Cloud API lookups
-pub use cloud_api::models::*;
 pub use cloud_api::{
     fetch_completion_signature, fetch_gateway_attestation, fetch_model_attestations,
-    list_model_catalog, list_models, retrieve_model, supports_near_model_attestation,
-    CloudApiOptions, CompletionSignatureQuery, FetchedGatewayAttestation, FetchedModelAttestations,
-    GatewayAttestationFetchOptions, GatewayClientBinding, ModelAttestationFetchOptions,
+    supports_near_model_attestation, CloudApiOptions, CompletionSignatureQuery,
+    FetchedGatewayAttestation, FetchedModelAttestations, GatewayAttestationFetchOptions,
+    GatewayClientBinding, ModelAttestationCapabilities, ModelAttestationFetchOptions,
     ModelClientBinding, DEFAULT_NEAR_AI_CLOUD_BASE_URL, NO_ALIASING_HEADER,
 };
 

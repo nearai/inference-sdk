@@ -7,11 +7,11 @@ type ModelMetadata = ModelAttestationCapabilities
 
 // AttestationClient fetches unverified evidence.
 //
-// Deprecated: Use the standalone fetch functions and RetrieveModel.
+// Deprecated: Use the standalone fetch functions and VerifyDeployment.
 type AttestationClient struct{ api *cloudAPI }
 
 // Deprecated: Use FetchGatewayAttestation, FetchModelAttestations,
-// FetchCompletionSignature or RetrieveModel with ClientOptions.
+// or FetchCompletionSignature with ClientOptions.
 func NewAttestationClient(o ClientOptions) (*AttestationClient, error) {
 	api, err := newCloudAPI(o)
 	if err != nil {
@@ -20,7 +20,7 @@ func NewAttestationClient(o ClientOptions) (*AttestationClient, error) {
 	return &AttestationClient{api: api}, nil
 }
 
-// Deprecated: Use RetrieveModel to read the complete catalog entry.
+// Deprecated: Use VerifyDeployment to check model attestation support and verify the reports.
 func (c *AttestationClient) FetchModelMetadata(ctx context.Context, model string) (ModelMetadata, error) {
 	return c.api.modelAttestationCapabilities(ctx, model)
 }

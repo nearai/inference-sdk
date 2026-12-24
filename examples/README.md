@@ -64,9 +64,9 @@ System One example. Unset it for text questions.
 
 ## What gets verified
 
-- The **Models** example shows the public catalog. **Model attestation**
-  verifies each report with hardware collateral and the original client binding.
-  It checks two models by default, or one if you set `NEARAI_MODEL`.
+- **Model attestation** verifies each report with hardware collateral and
+  the original client binding. It checks two models by default, or one if
+  you set `NEARAI_MODEL`.
 - **[Golden Measurements](../GOLDEN_MEASUREMENTS.md)** checks the Gateway
   and model reports against a signed catalog. Append `--chat` (`-- --chat`
   with Cargo) to send one JSON request without E2EE.

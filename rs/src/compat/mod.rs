@@ -6,6 +6,8 @@ use crate::{cloud_api, hardware, receipts, DefaultIntelCpuVerifier, DefaultNvidi
 
 #[deprecated(note = "use standalone lookup functions with CloudApiOptions")]
 pub type AttestationClient = cloud_api::CloudApiClient;
+#[deprecated(note = "use ModelAttestationCapabilities")]
+pub type ModelMetadata = cloud_api::ModelAttestationCapabilities;
 #[allow(deprecated)]
 pub use receipts::find_model_attestation_for_signature;
 #[deprecated(note = "use DefaultIntelCpuVerifier")]

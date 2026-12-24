@@ -7,7 +7,7 @@ import type { DetailedPeerCertificate } from 'node:tls';
 import * as tls from 'node:tls';
 import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { resolveCloudApiOptions } from '../src/cloud-api/connection';
-import { getModelAttestationCapabilities } from '../src/cloud-api/models';
+import { getModelAttestationCapabilities } from '../src/cloud-api/metadata';
 import {
   createPinnedTlsFetch,
   fetchCompletionSignature,

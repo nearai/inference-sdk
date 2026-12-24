@@ -5,7 +5,6 @@ export default defineConfig({
   entry: {
     browser: 'src/browser.ts',
     node: 'src/node.ts',
-    models: 'src/cloud-api/models.ts',
     attestation: 'src/cloud-api/attestation.ts',
     signature: 'src/cloud-api/signature.ts',
     gateway: 'src/attestation/gateway.ts',

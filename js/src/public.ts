@@ -1,34 +1,8 @@
 // Shared by the browser and Node entry points. Each binds its own transport.
 
-// Models
-export {
-  listModels,
-  listModelCatalog,
-  retrieveModel,
-  supportsNearModelAttestation,
-} from './cloud-api/models';
-export type {
-  ListModelsParams,
-  RetrieveModelParams,
-  Model,
-  ModelList,
-  ModelArchitecture,
-  ModelDatacenter,
-  ModelOpenRouter,
-  ModelTopProvider,
-  ModelPricing,
-  UpcomingModelPricing,
-} from './types/cloud-api';
-export type {
-  ModelCatalogParams,
-  ModelCatalog,
-  ModelCatalogEntry,
-  ModelCatalogMetadata,
-  ModelAttestationCapabilities,
-  ModelCatalogPricing,
-  UpcomingCatalogPricing,
-  DecimalPrice,
-} from './types/cloud-api';
+// Model attestation capabilities
+export { supportsNearModelAttestation } from './cloud-api/metadata';
+export type { ModelAttestationCapabilities } from './types/cloud-api';
 
 // Standalone inference
 export type { InferenceOptions } from './types/standalone';

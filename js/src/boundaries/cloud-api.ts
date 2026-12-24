@@ -6,9 +6,6 @@ import {
   CloudApiModelAttestationSchema,
   CloudApiModelCandidatesSchema,
   ModelAttestationCapabilitiesResponseSchema,
-  ModelCatalogEntrySchema,
-  ModelCatalogSchema,
-  ModelListSchema,
 } from '../schemas';
 import type { GatewayAttestation } from '../types/attestation-gateway';
 import type { ModelAttestation } from '../types/attestation-model';
@@ -20,9 +17,6 @@ import type {
   CloudApiGatewayAttestation,
   CloudApiModelAttestation,
   CloudApiCompletionSignatureResult,
-  ModelCatalog,
-  ModelCatalogEntry,
-  ModelList,
   ModelAttestationCapabilities,
 } from '../types/cloud-api';
 import type { CompletionSignature } from '../types/chat';
@@ -60,18 +54,6 @@ function decodeWire<T>(
     );
   }
   return parsed.output;
-}
-
-export function decodeModelList(value: unknown): ModelList {
-  return decodeWire(ModelListSchema, value, 'model list');
-}
-
-export function decodeModelCatalog(value: unknown): ModelCatalog {
-  return decodeWire(ModelCatalogSchema, value, 'model catalog');
-}
-
-export function decodeModelCatalogEntry(value: unknown): ModelCatalogEntry {
-  return decodeWire(ModelCatalogEntrySchema, value, 'model catalog entry');
 }
 
 export function decodeModelAttestationCapabilities(

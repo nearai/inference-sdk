@@ -34,7 +34,7 @@ async function includesWasm(exports: string) {
 
 test('standalone queries exclude provider SDKs and DCAP', async () => {
   const { metafile } = await browserBundle(`
-    listModels, listModelCatalog, retrieveModel, supportsNearModelAttestation,
+    supportsNearModelAttestation,
     fetchGatewayAttestation, fetchModelAttestations, fetchCompletionSignature
   `);
   const [bundle] = Object.values(metafile.outputs);

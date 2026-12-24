@@ -11,7 +11,6 @@ from typing_extensions import deprecated
 
 from .cloud_api.inference.httpx2 import _create_httpx2_client
 from .cloud_api.inference.resources import _Calls
-from .cloud_api.models import Models
 from .compat.systemone import InferenceSystemOne
 from .golden.preflight import GoldenMeasurementsVerifier
 from .inference.execute import Inference
@@ -85,7 +84,6 @@ class InferenceClient(_Calls):
         )
         super().__init__(Inference(self._sessions, self._receipts))
         self.base_url = self._inference.base_url
-        self.models = Models(self._sessions.cloud)
 
     def with_options(self, *, max_retries: int) -> _Calls:
         """Override inference retries for these calls only."""

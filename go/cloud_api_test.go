@@ -14,6 +14,19 @@ import (
 	"testing"
 )
 
+type cloudTestTransport func(*http.Request) (*http.Response, error)
+
+func (f cloudTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func testCloudAPI(t *testing.T, opts ClientOptions) *cloudAPI {
+	t.Helper()
+	api, err := newCloudAPI(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return api
+}
+
 func TestSignatureAPIErrorBoundaries(t *testing.T) {
 	for _, tt := range []struct{ body, code string }{
 		{`{"error_code":"pending","message":"Try later"}`, "api.completion_signature_unavailable"},
@@ -57,10 +70,21 @@ func TestSupportsNearModelAttestation(t *testing.T) {
 		if SupportsNearModelAttestation(c.metadata) != c.want {
 			t.Fatalf("%+v: got %v, want %v", c.metadata, !c.want, c.want)
 		}
-		catalog := ModelCatalogMetadata{ProviderType: c.metadata.ProviderType, AttestationSupported: c.metadata.AttestationSupported}
-		if SupportsNearModelAttestation(catalog) != c.want {
-			t.Fatalf("catalog metadata %+v: want %v", catalog, c.want)
+	}
+}
+
+func TestModelAttestationCapabilitiesUseExactFlags(t *testing.T) {
+	transport := cloudTestTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method != "GET" || r.URL.RequestURI() != "/v1/model/example%2Fmodel" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL)
 		}
+		const body = `{"metadata":{"providerType":"vllm","attestationSupported":true,"AttestationSupported":false}}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})
+	api := testCloudAPI(t, ClientOptions{HTTPClient: &http.Client{Transport: transport}})
+	got, err := api.modelAttestationCapabilities(t.Context(), "example/model")
+	if err != nil || !SupportsNearModelAttestation(got) || got.ModelID != "example/model" {
+		t.Fatalf("attestation capabilities: %+v, %v", got, err)
 	}
 }
 
@@ -95,7 +119,7 @@ func TestHTTPStatusRetryabilityDependsOnResource(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) }))
 			defer server.Close()
 			opts := ClientOptions{BaseURL: server.URL}
-			_, err := RetrieveModel(t.Context(), "test", opts)
+			_, err := testCloudAPI(t, opts).modelAttestationCapabilities(t.Context(), "test")
 			requireCode(t, err, "api.http_status")
 			want := status == 408 || status == 409 || status == 425 || status == 429 || status >= 500
 			if err.(*Error).Retryable != want {
@@ -156,9 +180,7 @@ func TestCloudAPIInputs(t *testing.T) {
 		if id == "" {
 			reason = "missing_model"
 		}
-		_, err = RetrieveModel(t.Context(), id, opts)
-		check(err, "model", reason)
-		_, err = client.Models.Retrieve(t.Context(), id)
+		_, err = client.api.modelAttestationCapabilities(t.Context(), id)
 		check(err, "model", reason)
 		_, err = client.VerifyDeployment(t.Context(), id)
 		check(err, "model", reason)
@@ -337,7 +359,7 @@ func TestEvidenceRequestsDoNotFollowRedirects(t *testing.T) {
 		http.Redirect(w, r, "/redirected", http.StatusFound)
 	}))
 	defer server.Close()
-	_, err := RetrieveModel(t.Context(), "model", ClientOptions{BaseURL: server.URL})
+	_, err := testCloudAPI(t, ClientOptions{BaseURL: server.URL}).modelAttestationCapabilities(t.Context(), "model")
 	requireCode(t, err, "api.http_status")
 	if len(paths) != 1 || paths[0] != "/model/model" {
 		t.Fatalf("unexpected requests: %v", paths)

@@ -324,12 +324,13 @@ TLS fingerprint, reports and signed bytes together.
    for the signing algorithm and TLS binding. Authenticate the report with
    `VerifyGatewayAttestation` and its matching `ClientBinding`.
 2. Call `NewPinnedTransport(nil, gateway.SPKIFingerprint)`. Use the pinned
-   transport in `opts.HTTPClient` for metadata, model reports, inference and
+   transport in `opts.HTTPClient` for model reports, inference and
    signature lookup. Reject redirects when sending inference.
-3. Read the model with `RetrieveModel(ctx, model, opts)`. If it supports NEAR
-   attestation, call `FetchModelAttestations(ctx, model, opts, query)` with
-   `ModelAttestationFetchOptions`. Verify each report with `VerifyModelAttestation`
-   and enforce your policy before sending inputs.
+3. For a model with NEAR attestation, call
+   `FetchModelAttestations(ctx, model, opts, query)` with
+   `ModelAttestationFetchOptions`. Require at least one report and verify
+   each with `VerifyModelAttestation` before sending inputs. Use
+   `VerifyDeployment` to check model support and verify reports automatically.
 4. Retain the exact request and response payloads, including all stream bytes.
    With E2EE, retain the encrypted bytes before decryption.
 5. Fetch the signature with `FetchCompletionSignature(ctx, id, opts, algo)`.
@@ -388,13 +389,13 @@ existing receipt. Never resend the prompt just to obtain a signature.
 
 `MaxRetries` defaults to zero extra attempts. Standalone deployment checks,
 inference and signature lookups each take their own retry budget. Use
-`nearai.WithMaxRetries(ctx, n)` for a standalone Cloud API fetch, catalog
-query or inference request. The OpenAI and Anthropic
+`nearai.WithMaxRetries(ctx, n)` for a standalone Cloud API fetch or
+inference request. The OpenAI and Anthropic
 `option.WithMaxRetries(n)` settings also work on their corresponding native
 resource calls.
 
 Cloud requests can retry transient network errors and HTTP 408, 409, 429
-and 5xx. Model queries, reports and signature lookups also retry 425.
+and 5xx. Model metadata, reports and signature lookups also retry 425.
 Signature lookups can retry 404. `x-should-retry` overrides the status
 decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
 stop retries. Retrying inference can duplicate a request the server already

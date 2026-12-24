@@ -9,7 +9,7 @@ import {
   verifyModelAttestation,
 } from '../src/browser';
 import * as attestation from '../src/cloud-api/attestation';
-import * as models from '../src/cloud-api/models';
+import * as metadata from '../src/cloud-api/metadata';
 import { createModelAttestation, createModelQuote, nonce } from './fixtures';
 
 jest.mock('../src/hardware/intel-pcs');
@@ -132,7 +132,7 @@ describe('Intel quote verifier configuration', () => {
       attestation: { ...modelAttestation, reportedQuoteData },
       clientBinding: { nonce },
     });
-    jest.spyOn(models, 'getModelAttestationCapabilities').mockResolvedValue({
+    jest.spyOn(metadata, 'getModelAttestationCapabilities').mockResolvedValue({
       providerType: 'vllm',
       attestationSupported: true,
     });

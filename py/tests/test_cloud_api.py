@@ -29,6 +29,7 @@ from nearai_inference_sdk import (
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
 from nearai_inference_sdk.cloud_api.connection import CloudApiConnection
+from nearai_inference_sdk.cloud_api.metadata import get_model_attestation_capabilities
 from nearai_inference_sdk.transport.verification import FetchResponse
 
 from .support.attestation import (
@@ -65,7 +66,7 @@ async def test_default_client_rejects_evidence_redirects():
     async with TestServer(app) as server:
         client = CloudApiConnection(base_url=str(server.make_url('/')))
         with pytest.raises(ApiError) as raised:
-            await client._model_attestation_capabilities('model')
+            await get_model_attestation_capabilities(client, 'model')
         assert raised.value.failure.details['status'] == 302
 
 
@@ -159,12 +160,28 @@ async def test_model_metadata_decodes_capabilities_at_the_http_boundary(
     client = cloud_client()
     if isinstance(supported, str):
         with pytest.raises(ApiError) as raised:
-            await client._model_attestation_capabilities('org/model name')
+            await get_model_attestation_capabilities(client, 'org/model name')
         assert raised.value.failure.code == 'api.invalid_response'
     else:
-        metadata = await client._model_attestation_capabilities('org/model name')
+        metadata = await get_model_attestation_capabilities(client, 'org/model name')
         assert metadata.provider_type == 'vllm'
         assert metadata.attestation_supported is supported
+
+
+@pytest.mark.parametrize('model', INPUTS['invalid_path_ids'])
+async def test_invalid_model_id_before_deployment_verification(monkeypatch, model):
+    async def unexpected(*args, **kwargs):
+        pytest.fail('Unexpected deployment request')
+
+    monkeypatch.setattr(cloud_api, 'default_fetch', unexpected)
+    async with InferenceClient() as client:
+        with pytest.raises(ApiError) as caught:
+            await client.verify_deployment(model)
+    assert caught.value.failure.code == 'api.invalid_input'
+    assert caught.value.failure.details['field'] == 'model'
+    assert caught.value.failure.details['reason'] == (
+        'unsupported_value' if model else 'missing_model'
+    )
 
 
 @pytest.mark.parametrize('completion_id', INPUTS['invalid_path_ids'])
@@ -1143,7 +1160,7 @@ async def test_legacy_attestation_client_and_model_metadata(monkeypatch):
         )
 
     monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
-    with pytest.warns(DeprecationWarning, match='retrieve_model'):
+    with pytest.warns(DeprecationWarning, match='verify_deployment'):
         legacy = AttestationClient(base_url=BASE_URL)
     assert await legacy.fetch_model_metadata('model') == ModelMetadata(
         provider_type='vllm', attestation_supported=True

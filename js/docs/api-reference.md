@@ -5,9 +5,6 @@ Use [standalone functions](#standalone-inference) to control when verification r
 
 | With an `InferenceClient` | Standalone | Result after `await` |
 | --- | --- | --- |
-| [`client.models.list()`](#models) | `listModels()` | `ModelList` |
-| [`client.models.listCatalog(params)`](#models) | `listModelCatalog(params)` | `ModelCatalog` |
-| [`client.models.retrieve(model)`](#models) | `retrieveModel({ model })` | `ModelCatalogEntry` |
 | [`client.verifyDeployment(model)`](#deployments-and-receipts) | `verifyDeployment(model)` | `AttestationVerificationResult` |
 | [`client.chat.completions.create(body)`](#chat-completions) | `createChatCompletion(body)` | `ChatCompletion` or `ChatCompletionsStream` |
 | [`client.embeddings.create(body)`](#embeddings) | `createEmbedding(body)` | `CreateEmbeddingResponse` by default |
@@ -100,22 +97,6 @@ resends the prompt.
 Reading `receipt.id` before the SDK captures an ID raises
 `api.completion_not_found`. The [Standalone Chat example](../../examples/example-js/chat-completions-standalone.ts)
 shares a TLS-pinned `fetch` between inference and signature lookup.
-
-## Models
-
-Use `list()` to see available models, `listCatalog({ limit, offset })` to page
-through pricing and capabilities, and `retrieve(model)` to look up a full model ID.
-
-Standalone queries also accept `baseUrl`, `apiKey`, `headers`, `fetch` and
-`maxRetries`. Catalog entries advertise capabilities. Use `verifyDeployment`
-to check a running deployment.
-
-```ts
-import { retrieveModel, supportsNearModelAttestation } from '@nearai/inference-sdk';
-
-const entry = await retrieveModel({ model });
-const supported = supportsNearModelAttestation(entry.metadata);
-```
 
 ## Chat Completions
 
@@ -271,7 +252,6 @@ If you specify `signingAlgo`, use the same value for reports and signatures.
 | Task | Call | Result |
 | --- | --- | --- |
 | Fetch the Gateway report | `fetchGatewayAttestation({ signingAlgo })` | `FetchedGatewayAttestation` |
-| Read model metadata | `(await retrieveModel({ model })).metadata` | `ModelCatalogMetadata` |
 | Fetch the model reports | `fetchModelAttestations({ model, signingAlgo })` | `FetchedModelAttestations` |
 | [Collect offline collateral](#verify-an-attestation-with-caller-supplied-collateral) | `fetchGatewayCollateral` or `fetchModelCollateral` | `GatewayCollateral` or `ModelCollateral` |
 | Verify one report | `verifyGatewayAttestation` or `verifyModelAttestation` | `VerifiedGatewayAttestation` or `VerifiedModelAttestation` |
@@ -383,8 +363,7 @@ reports that passed. `toJSON()` omits them. [Error handling](./verification-guid
 - `AttestationClient` and `AttestationClientOptions` are deprecated.
   Pass settings directly to the [standalone functions](#manual-verification),
   for example `fetchModelAttestations({ model, apiKey, baseUrl })`.
-  Replace `fetchModelMetadata(model)` with
-  `(await retrieveModel({ model, apiKey, baseUrl })).metadata`.
+  `verifyDeployment` checks model capabilities automatically.
   For the two fields used by `supportsNearModelAttestation`, replace
   `ModelMetadata` with `ModelAttestationCapabilities`.
 - Move `verifiers.tdxQuote` and `verifiers.gpuEvidence` to `verifiers.cpu.intel`

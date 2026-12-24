@@ -14,7 +14,7 @@ import {
 import {
   getModelAttestationCapabilities,
   supportsNearModelAttestation,
-} from '../src/cloud-api/models';
+} from '../src/cloud-api/metadata';
 import { getCompletionSignature } from '../src/cloud-api/signature';
 import * as node from '../src/node';
 import * as nodeHttps from '../src/node/https';
@@ -275,37 +275,52 @@ describe('Cloud API', () => {
     },
   );
 
-  test.each(['listModels', 'client.models.list'])(
-    '%s honors Retry-After and recovers from a dropped connection',
-    async (method) => {
-      jest.useFakeTimers();
-      try {
-        const times: number[] = [];
-        const list = { object: 'list', data: [] };
-        jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
-          times.push(performance.now());
-          if (times.length === 1) {
-            return new Response(null, {
-              status: 503,
-              headers: { 'Retry-After': '2' },
-            });
-          }
-          if (times.length === 2) throw new TypeError('fetch failed');
-          return jsonResponse(list);
-        });
-        const options = { maxRetries: 2 };
-        const result =
-          method === 'listModels'
-            ? browser.listModels(options)
-            : new browser.InferenceClient(options).models.list();
-        await Promise.all([
-          expect(result).resolves.toEqual(list),
-          jest.runAllTimersAsync(),
-        ]);
-        expect(times).toEqual([0, 2000, expect.any(Number)]);
-      } finally {
-        jest.useRealTimers();
-      }
+  test('model reports honor Retry-After and recover from a dropped connection', async () => {
+    jest.useFakeTimers();
+    try {
+      const times: number[] = [];
+      jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+        times.push(performance.now());
+        if (times.length === 1)
+          return new Response(null, {
+            status: 503,
+            headers: { 'Retry-After': '2' },
+          });
+        if (times.length === 2) throw new TypeError('fetch failed');
+        return jsonResponse({ model_attestations: [] });
+      });
+      const result = browser.fetchModelAttestations({
+        model: 'example/model',
+        maxRetries: 2,
+      });
+      await jest.runAllTimersAsync();
+      expect((await result).attestations).toEqual([]);
+      expect(times).toEqual([0, 2000, expect.any(Number)]);
+      expect(times[2] - times[1]).toBeGreaterThanOrEqual(750);
+      expect(times[2] - times[1]).toBeLessThanOrEqual(1000);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test.each(inputs.invalid_path_ids)(
+    'rejects model path %j before requesting a deployment',
+    async (model) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('Unexpected lookup'));
+      await expect(
+        new browser.InferenceClient().verifyDeployment(model),
+      ).rejects.toMatchObject({
+        failure: {
+          code: 'api.invalid_input',
+          details: {
+            field: 'model',
+            reason: model ? 'unsupported_value' : 'missing_model',
+          },
+        },
+      });
+      expect(fetch).not.toHaveBeenCalled();
     },
   );
 

@@ -1729,20 +1729,31 @@ async fn ephemeral_fetch_rejects_unusable_responses() {
 }
 
 #[tokio::test]
-async fn public_model_retrieval_cannot_replace_authenticated_preflight() {
+async fn preflight_rejects_invalid_model_ids_before_dispatch() {
+    let (server, _, options) = setup(Fixture::default()).await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let cases: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/cloud-api-inputs.json")).unwrap();
+    for invalid in cases["invalid_path_ids"].as_array().unwrap() {
+        let id = invalid.as_str().unwrap();
+        let expected = if id.is_empty() {
+            "missing_model"
+        } else {
+            "unsupported_value"
+        };
+        let err = client.verify_deployment(id).await.unwrap_err();
+        assert!(
+            matches!(err, InferenceError::Api(ApiError::InvalidInput {field, reason, ..})
+            if field == "model" && reason == expected)
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn preflight_uses_only_the_named_attestation_capabilities() {
     let (server, fixture, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
-    let catalog: serde_json::Value =
-        serde_json::from_str(include_str!("../../test-fixtures/model-catalog.json")).unwrap();
-    let mut entry = catalog["models"][0].clone();
-    entry["modelId"] = json!("vendor/model");
-    entry["metadata"]["attestationSupported"] = json!(false);
-    *fixture.metadata.lock().unwrap() = Some(entry);
-    let public = client.retrieve_model("vendor/model").await.unwrap();
-    assert!(!public.metadata.attestation_supported);
-    assert_eq!(fixture.gateway.load(Ordering::SeqCst), 0);
-
-    // The verified connection only needs capabilities, even if pricing is incomplete.
     *fixture.metadata.lock().unwrap() = Some(json!({
         "metadata":{"providerType":"vllm","attestationSupported":true,"AttestationSupported":false},
         "inputCostPerToken":{"amount":1000,"scale":9}
@@ -1755,7 +1766,7 @@ async fn public_model_retrieval_cannot_replace_authenticated_preflight() {
             .iter()
             .filter(|r| r.url.path() == "/v1/model/vendor%2Fmodel")
             .count(),
-        2
+        1
     );
     assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
 }

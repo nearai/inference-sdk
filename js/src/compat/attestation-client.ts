@@ -8,7 +8,7 @@ import {
   type CloudApiConnection,
   resolveCloudApiOptions,
 } from '../cloud-api/connection';
-import { getModelAttestationCapabilities } from '../cloud-api/models';
+import { getModelAttestationCapabilities } from '../cloud-api/metadata';
 import { getCompletionSignature } from '../cloud-api/signature';
 import type {
   CloudApiOptions,
@@ -35,7 +35,7 @@ export abstract class AttestationClientBase {
     this.cloud.fetch = (request) => this.requestCloudApi(request);
   }
 
-  /** @deprecated Read metadata from retrieveModel({ model }). */
+  /** @deprecated Use verifyDeployment to check model capabilities automatically. */
   fetchModelMetadata(model: string): Promise<ModelAttestationCapabilities> {
     return getModelAttestationCapabilities(this.cloud, model);
   }

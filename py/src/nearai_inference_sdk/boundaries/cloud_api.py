@@ -8,7 +8,6 @@ from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from ..schemas import (
-    ApiSchema,
     CloudCompletionSignatureSchema,
     CloudGatewayAttestationResponseSchema,
     CloudGatewayAttestationSchema,
@@ -35,17 +34,6 @@ SIGNATURE_RESPONSE_FIELDS = {
     'signing_algo',
     'signature_kind',
 }
-
-
-def decode_model[T: ApiSchema](schema: type[T], data: object, root: str) -> T:
-    try:
-        return schema.model_validate(data)
-    except ValidationError as error:
-        issue = error.errors(include_url=False)[0]
-        path = _format_api_path(issue['loc']) or root
-        raise _invalid_response(
-            path, issue['msg'], issue.get('input'), error
-        ) from error
 
 
 def decode_model_attestation_capabilities(

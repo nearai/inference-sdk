@@ -13,7 +13,7 @@ For a single request, use a [package function](#standalone-inference).
 | `client.SystemOne` | `SystemOne` | `SystemOneDecision` |
 | `client.VerifyResponse` | `VerifyResponse` | `VerifiedCompletionResult` |
 
-[Setup](#client-setup) · [Standalone calls](#standalone-inference) · [Models](#models) · [Inference](#inference-endpoints) · [Options](#client-options) · [Verification](#deployments-and-receipts)
+[Setup](#client-setup) · [Standalone calls](#standalone-inference) · [Inference](#inference-endpoints) · [Options](#client-options) · [Verification](#deployments-and-receipts)
 
 ## Client setup
 
@@ -123,22 +123,6 @@ For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
 Check `stream.Err()` after iteration, even for an empty stream, then close it.
 [Standalone JSON and streaming example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
-
-## Models
-
-Catalog reads skip deployment verification. Package functions take
-`nearai.ClientOptions` as `opts`.
-
-| Client | Package function | Result before `error` |
-| --- | --- | --- |
-| `client.Models.List(ctx)` | `nearai.ListModels(ctx, opts)` | `ModelList` with `Data` |
-| `client.Models.ListCatalog(ctx, query)` | `nearai.ListModelCatalog(ctx, opts, query)` | `ModelCatalog` with `Models`, `Limit`, `Offset` and `Total` |
-| `client.Models.Retrieve(ctx, model)` | `nearai.RetrieveModel(ctx, model, opts)` | `ModelCatalogEntry` |
-
-`ModelCatalogQuery.Limit` and `Offset` are optional `*int` fields. Use
-`nearai.SupportsNearModelAttestation(entry.Metadata)` to check advertised
-support. Call `VerifyDeployment` to check the evidence.
-[Catalog types](../cloud_api_model_types.go)
 
 ## Inference endpoints
 
@@ -383,7 +367,7 @@ describe the failure. `PartialResult` can hold verified evidence for diagnostics
 ## Migration
 
 Use `VerifyDeployment` in place of `Verify` and `VerifyWithOptions`. The standalone
-fetch functions and `RetrieveModel` replace `NewAttestationClient`. Prefer the
+fetch functions replace `NewAttestationClient` for reports and signatures. Prefer the
 typed inference methods above to the deprecated `Create*` client methods.
 Use `CPU.Intel` and `GPU.NVIDIA` in place of `QuoteVerifier` and `GPUVerifier`.
 

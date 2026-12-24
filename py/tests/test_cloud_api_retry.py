@@ -11,11 +11,9 @@ import pytest
 
 from nearai_inference_sdk import (
     ApiError,
-    InferenceClient,
     fetch_completion_signature,
     fetch_gateway_attestation,
     fetch_model_attestations,
-    list_models,
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
 from nearai_inference_sdk.transport.verification import FetchResponse
@@ -26,41 +24,36 @@ from .support.paths import SHARED_FIXTURES
 INPUTS = json.loads((SHARED_FIXTURES / 'cloud-api-inputs.json').read_text())
 
 
-@pytest.mark.parametrize('use_client', [False, True])
-async def test_models_retry_after_and_disconnect(monkeypatch, use_client):
+async def test_model_reports_retry_after_and_disconnect(monkeypatch):
     sleep = AsyncMock()
     monkeypatch.setattr(asyncio, 'sleep', sleep)
     send = AsyncMock(
         side_effect=[
             FetchResponse(status=503, headers={'retry-after': '2'}, body=b''),
             ConnectionResetError(),
-            FetchResponse(status=200, body=b'{"object":"list","data":[]}'),
+            FetchResponse(status=200, body=b'{"model_attestations":[]}'),
         ]
     )
     monkeypatch.setattr(cloud_api, 'default_fetch', send)
-    if use_client:
-        async with InferenceClient(max_retries=2) as client:
-            result = await client.models.list()
-    else:
-        result = await list_models(max_retries=2)
-    assert result.data == []
+    result = await fetch_model_attestations('model', max_retries=2)
+    assert result.attestations == ()
     assert send.await_count == 3
     first, second = sleep.await_args_list
     assert first.args == (2,)
     assert 0.75 <= second.args[0] <= 1
 
 
-async def test_closing_client_prevents_model_retry(monkeypatch):
-    client = InferenceClient(max_retries=1)
+async def test_closing_connection_prevents_retry(monkeypatch):
+    cloud = cloud_api.CloudApiConnection(max_retries=1)
 
     async def unavailable(*args, **kwargs):
-        await client.aclose()
+        cloud.close()
         return FetchResponse(status=503, body=b'', headers={'retry-after': '0'})
 
     send = AsyncMock(side_effect=unavailable)
     monkeypatch.setattr(cloud_api, 'default_fetch', send)
     with pytest.raises(RuntimeError, match='InferenceClient is closed'):
-        await client.models.list()
+        await cloud.fetch_model_attestations('model')
     send.assert_awaited_once()
 
 
@@ -186,14 +179,17 @@ async def test_borrowed_transport_retries_body_failure_but_not_tls_failure(monke
     send = AsyncMock(
         side_effect=[
             httpx.Response(200, stream=Interrupted()),
-            httpx.Response(200, json={'object': 'list', 'data': []}),
+            httpx.Response(200, json={'model_attestations': []}),
             failure,
         ]
     )
     async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
-        assert (await list_models(http_client=client, max_retries=1)).data == []
+        reports = await fetch_model_attestations(
+            'model', http_client=client, max_retries=1
+        )
+        assert reports.attestations == ()
         with pytest.raises(ApiError) as caught:
-            await list_models(http_client=client, max_retries=1)
+            await fetch_model_attestations('model', http_client=client, max_retries=1)
         assert caught.value.failure.code == 'api.transport_failed'
         assert isinstance(caught.value.cause, httpx.ConnectError)
         assert not client.is_closed
@@ -209,7 +205,7 @@ async def test_invalid_cloud_headers_fail_before_dispatch(monkeypatch, headers):
     send = AsyncMock()
     monkeypatch.setattr(cloud_api, 'default_fetch', send)
     with pytest.raises(ApiError) as caught:
-        await list_models(headers=headers, max_retries=1)
+        await fetch_model_attestations('model', headers=headers, max_retries=1)
     assert caught.value.failure.code == 'api.invalid_input'
     assert caught.value.failure.details['field'] == 'headers'
     send.assert_not_awaited()
@@ -223,10 +219,10 @@ async def test_interrupted_body_preserves_the_last_transport_error(monkeypatch):
     monkeypatch.setattr(cloud_api, 'default_fetch', send)
     monkeypatch.setattr(asyncio, 'sleep', AsyncMock())
     with pytest.raises(ApiError) as caught:
-        await list_models(max_retries=1)
+        await fetch_model_attestations('model', max_retries=1)
     assert caught.value.failure.code == 'api.transport_failed'
     assert caught.value.failure.details == {
-        'resource': 'model_metadata',
+        'resource': 'model_attestation',
         'reason': 'response_body',
     }
     assert isinstance(caught.value.cause, aiohttp.ClientPayloadError)

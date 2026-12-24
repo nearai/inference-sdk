@@ -1,4 +1,4 @@
-"""Shared Cloud API connection for models, attestations and signatures."""
+"""Shared Cloud API connection for deployment evidence and signatures."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ import httpx
 from ..boundaries.cloud_api import (
     decode_completion_signature,
     decode_gateway_attestation_report,
-    decode_model_attestation_capabilities,
     decode_model_attestation_report,
     require_matching_nonce,
 )
@@ -29,23 +28,11 @@ from ..types.cloud_api import (
     NO_ALIASING_HEADER,
     FetchedGatewayAttestation,
     FetchedModelAttestations,
-    ModelAttestationCapabilities,
 )
 from ..types.verification import GatewayClientBinding, ModelClientBinding
 from ..utils.common import generate_nonce
 from ..utils.errors import ApiError, VerificationError, api_failure
 from ..utils.json import parse_json
-
-
-def validate_model_path_segment(model: str) -> None:
-    """Reject IDs that HTTP path normalization would resolve to another URL."""
-    if model in {'.', '..'}:
-        raise _invalid_input(
-            'model',
-            'unsupported_value',
-            expected='a model ID other than "." or ".."',
-            actual=model,
-        )
 
 
 @dataclass(frozen=True)
@@ -59,7 +46,7 @@ class _ClientClosed(RuntimeError):
 
 
 class CloudApiConnection:
-    """HTTP settings shared by catalog, evidence, and signature requests."""
+    """HTTP settings shared by evidence and signature requests."""
 
     def __init__(
         self,
@@ -209,23 +196,6 @@ class CloudApiConnection:
             json=json_body,
             peer_spki_fingerprint=response.peer_spki_fingerprint,
         )
-
-    async def _model_json(self, model: str) -> object:
-        if not model:
-            raise _invalid_input('model', 'missing_model')
-        validate_model_path_segment(model)
-        response = await self._get_json(
-            f'model/{quote(model, safe="")}',
-            'model_metadata',
-        )
-        return response.json
-
-    async def _model_attestation_capabilities(
-        self,
-        model: str,
-    ) -> ModelAttestationCapabilities:
-        """Read only the fields used to select a verification policy."""
-        return decode_model_attestation_capabilities(await self._model_json(model))
 
     async def fetch_model_attestations(
         self,

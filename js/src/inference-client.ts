@@ -6,7 +6,6 @@ import {
   type InferenceConfig,
   resolveClientOptions,
 } from './inference/options';
-import { createModels } from './cloud-api/models';
 import { createAnthropicMessages } from './cloud-api/inference/anthropic';
 import { createOpenAiResources } from './cloud-api/inference/openai';
 import { systemOne } from './cloud-api/inference/typesafe';
@@ -38,7 +37,6 @@ export abstract class InferenceClientBase {
   private receipts: Receipts;
   protected readonly signingAlgo: SigningAlgo;
 
-  readonly models;
   readonly chat: InferenceChat;
   readonly embeddings: InferenceEmbeddings;
   readonly responses: InferenceResponses;
@@ -50,7 +48,6 @@ export abstract class InferenceClientBase {
     const config = resolveClientOptions(options);
     this.config = config;
     this.signingAlgo = config.signingAlgo;
-    this.models = createModels(config.cloud);
     this.sessions = new Sessions(config, {
       report: () => this.fetchGatewayAttestation(),
       connect: (fingerprint) => this.createGatewayFetch(fingerprint),

@@ -14,7 +14,6 @@ These commands work without an API key.
 | [Golden Measurements](cmd/verify-golden-measurements/main.go) | `go run ./cmd/verify-golden-measurements` |
 | [Offline verification](cmd/verify-offline/main.go) | `go run ./cmd/verify-offline` |
 | [Cache reuse](cmd/cache-reuse/main.go) | `go run ./cmd/cache-reuse` |
-| [Models](cmd/models/main.go) | `go run ./cmd/models` |
 
 ## Send inference requests
 

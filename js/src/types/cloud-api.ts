@@ -3,21 +3,7 @@ import type {
   CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationSchema,
   CloudApiModelAttestationSchema,
-  DecimalPriceSchema,
-  ModelArchitectureSchema,
   ModelAttestationCapabilitiesResponseSchema,
-  ModelCatalogEntrySchema,
-  ModelCatalogMetadataSchema,
-  ModelCatalogPricingSchema,
-  ModelCatalogSchema,
-  ModelDatacenterSchema,
-  ModelListSchema,
-  ModelOpenRouterSchema,
-  ModelPricingSchema,
-  ModelSchema,
-  ModelTopProviderSchema,
-  UpcomingCatalogPricingSchema,
-  UpcomingModelPricingSchema,
 } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
@@ -48,40 +34,6 @@ export type CloudApiOptions = {
    */
   readonly fetch?: typeof globalThis.fetch;
 };
-
-export type ModelPricing = v.InferOutput<typeof ModelPricingSchema>;
-export type UpcomingModelPricing = v.InferOutput<
-  typeof UpcomingModelPricingSchema
->;
-export type ModelArchitecture = v.InferOutput<typeof ModelArchitectureSchema>;
-export type ModelTopProvider = v.InferOutput<typeof ModelTopProviderSchema>;
-export type ModelDatacenter = v.InferOutput<typeof ModelDatacenterSchema>;
-export type ModelOpenRouter = v.InferOutput<typeof ModelOpenRouterSchema>;
-export type Model = v.InferOutput<typeof ModelSchema>;
-export type ModelList = v.InferOutput<typeof ModelListSchema>;
-
-export type DecimalPrice = v.InferOutput<typeof DecimalPriceSchema>;
-export type ModelCatalogPricing = v.InferOutput<
-  typeof ModelCatalogPricingSchema
->;
-export type UpcomingCatalogPricing = v.InferOutput<
-  typeof UpcomingCatalogPricingSchema
->;
-export type ModelCatalogMetadata = v.InferOutput<
-  typeof ModelCatalogMetadataSchema
->;
-export type ModelCatalogEntry = v.InferOutput<typeof ModelCatalogEntrySchema>;
-export type ModelCatalog = v.InferOutput<typeof ModelCatalogSchema>;
-
-export type ListModelsParams = CloudApiOptions;
-export type RetrieveModelParams = CloudApiOptions & { model: string };
-
-export type ModelCatalogQuery = {
-  readonly limit?: number;
-  readonly offset?: number;
-};
-
-export type ModelCatalogParams = CloudApiOptions & ModelCatalogQuery;
 
 /** Provider capabilities used to decide whether to request model attestation. */
 export type ModelAttestationCapabilities = v.InferOutput<

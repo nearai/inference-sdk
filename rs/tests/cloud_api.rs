@@ -442,11 +442,12 @@ fn selection_rejects_a_malformed_candidate_signer_as_api_input() {
 async fn client_rejects_an_invalid_base_url_as_api_input() {
     for value in cloud_inputs()["invalid_base_urls"].as_array().unwrap() {
         let base_url = value.as_str().unwrap();
-        let result = nearai_inference_sdk::list_models(&CloudApiOptions {
+        let cloud = CloudApiOptions {
             base_url: base_url.to_owned(),
             ..Default::default()
-        })
-        .await;
+        };
+        let result =
+            fetch_gateway_attestation(&cloud, GatewayAttestationFetchOptions::default()).await;
 
         assert!(matches!(
             result,

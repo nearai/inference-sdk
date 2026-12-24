@@ -12,7 +12,10 @@ from ..attestation.deployment import (
 )
 from ..attestation.model import verify_model_attestation
 from ..cloud_api.connection import CloudApiConnection
-from ..cloud_api.models import supports_near_model_attestation
+from ..cloud_api.metadata import (
+    get_model_attestation_capabilities,
+    supports_near_model_attestation,
+)
 from ..inference.options import ClientOptions, PreflightOptions
 from ..types.inference_client import ModelVerificationOptions
 from ..types.verification import VerifiedModelAttestation
@@ -30,7 +33,7 @@ async def collect_verified_models(
     hardware, deployment_policies = split_model_policy(
         checks.policy, client.deployment_policy if client else None
     )
-    capabilities = await cloud._model_attestation_capabilities(model)
+    capabilities = await get_model_attestation_capabilities(cloud, model)
     if not supports_near_model_attestation(capabilities):
         needs_policy = (
             hardware is not None

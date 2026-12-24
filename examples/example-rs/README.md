@@ -14,7 +14,6 @@ These commands work without an API key.
 | [Golden Measurements](src/bin/verify-golden-measurements.rs) | `cargo run --locked --bin verify-golden-measurements` |
 | [Offline verification](src/bin/verify-offline.rs) | `cargo run --locked --bin verify-offline` |
 | [Cache reuse](src/bin/cache-reuse.rs) | `cargo run --locked --bin cache-reuse` |
-| [Models](src/bin/models.rs) | `cargo run --locked --bin models` |
 
 ## Send inference requests
 

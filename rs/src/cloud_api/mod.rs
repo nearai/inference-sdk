@@ -1,10 +1,10 @@
 //! Cloud API connection and shared HTTP behavior for the lookup endpoints.
 mod attestation;
-pub(crate) mod models;
+mod metadata;
 mod signature;
 
 pub use attestation::*;
-pub use models::*;
+pub use metadata::*;
 pub use signature::*;
 
 use crate::{

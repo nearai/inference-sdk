@@ -14,7 +14,6 @@ import (
 type InferenceClient struct {
 	*inference
 	Chat       ChatService
-	Models     ModelsService
 	Embeddings EmbeddingsService
 	Responses  ResponsesService
 	Messages   MessagesService
@@ -51,7 +50,6 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 	return &InferenceClient{
 		inference:  c,
 		Chat:       ChatService{Completions: c.chatCompletions()},
-		Models:     ModelsService{api: c.api, lifetime: c.ctx},
 		Embeddings: EmbeddingsService{client: c},
 		Responses:  c.responsesService(),
 		Messages:   c.messagesService(),

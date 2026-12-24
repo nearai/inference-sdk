@@ -15,13 +15,11 @@ from .attestation.collateral import (
 from .attestation.gateway import verify_gateway_attestation
 from .attestation.model import verify_model_attestation
 from .attestation.ohttp import verify_ohttp_key_config
-from .cloud_api.attestation import fetch_gateway_attestation, fetch_model_attestations
-from .cloud_api.models import (
-    list_model_catalog,
-    list_models,
-    retrieve_model,
-    supports_near_model_attestation,
+from .cloud_api.attestation import (
+    fetch_gateway_attestation,
+    fetch_model_attestations,
 )
+from .cloud_api.metadata import supports_near_model_attestation
 from .cloud_api.signature import fetch_completion_signature
 from .compat.attestation_client import AttestationClient
 from .compat.receipts import find_model_attestation_for_signature
@@ -82,24 +80,10 @@ from .types.chat import (
 from .types.cloud_api import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
     NO_ALIASING_HEADER,
-    DecimalPrice,
     FetchedGatewayAttestation,
     FetchedModelAttestations,
-    Model,
-    ModelArchitecture,
     ModelAttestationCapabilities,
-    ModelCatalog,
-    ModelCatalogEntry,
-    ModelCatalogMetadata,
-    ModelCatalogPricing,
-    ModelDatacenter,
-    ModelList,
     ModelMetadata,
-    ModelOpenRouter,
-    ModelPricing,
-    ModelTopProvider,
-    UpcomingCatalogPricing,
-    UpcomingModelPricing,
 )
 from .types.collateral import (
     AmdSnpCollateral,
@@ -204,26 +188,6 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'PreflightOptions',
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
-    # Models
-    'list_models',
-    'list_model_catalog',
-    'retrieve_model',
-    'supports_near_model_attestation',
-    'Model',
-    'ModelList',
-    'ModelArchitecture',
-    'ModelDatacenter',
-    'ModelOpenRouter',
-    'ModelPricing',
-    'ModelTopProvider',
-    'UpcomingModelPricing',
-    'ModelCatalog',
-    'ModelCatalogEntry',
-    'ModelCatalogMetadata',
-    'ModelCatalogPricing',
-    'UpcomingCatalogPricing',
-    'DecimalPrice',
-    'ModelAttestationCapabilities',
     # Chat Completions
     'create_chat_completion',
     'ChatCompletionOptions',
@@ -281,6 +245,8 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     # Attestations
     'fetch_gateway_attestation',
     'fetch_model_attestations',
+    'supports_near_model_attestation',
+    'ModelAttestationCapabilities',
     'verify_gateway_attestation',
     'verify_model_attestation',
     'AttestationEventLog',

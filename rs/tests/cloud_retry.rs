@@ -1,6 +1,6 @@
 use nearai_inference_sdk::{
-    fetch_completion_signature, fetch_gateway_attestation, fetch_model_attestations, list_models,
-    ApiError, ApiResource, ApiTransportReason, CloudApiOptions, CompletionSignatureQuery,
+    fetch_completion_signature, fetch_gateway_attestation, fetch_model_attestations, ApiError,
+    ApiResource, ApiTransportReason, CloudApiOptions, CompletionSignatureQuery,
     GatewayAttestationFetchOptions, ModelAttestationFetchOptions, SigningAlgo,
 };
 use serde::Deserialize;
@@ -164,12 +164,13 @@ async fn invalid_and_unbound_responses_do_not_retry() {
 #[tokio::test]
 async fn cloud_retry_budget_includes_transport_and_interrupted_body_failures() {
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    std::io::Write::write_all(&mut encoder, br#"{"object":"list","data":[]}"#).unwrap();
+    let body = r#"{"model_attestations":[]}"#;
+    std::io::Write::write_all(&mut encoder, body.as_bytes()).unwrap();
     let mut truncated = encoder.finish().unwrap();
     truncated.truncate(truncated.len() - 8);
     for budget in [1, 2] {
         let server = MockServer::start().await;
-        Mock::given(path("/v1/models"))
+        Mock::given(path("/v1/attestation/report"))
             .respond_with_err(|_: &wiremock::Request| {
                 std::io::Error::from(std::io::ErrorKind::ConnectionReset)
             })
@@ -178,7 +179,7 @@ async fn cloud_retry_budget_includes_transport_and_interrupted_body_failures() {
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(path("/v1/models"))
+        Mock::given(path("/v1/attestation/report"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("content-encoding", "gzip")
@@ -189,27 +190,28 @@ async fn cloud_retry_budget_includes_transport_and_interrupted_body_failures() {
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(path("/v1/models"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .set_body_string(include_str!("../../test-fixtures/model-list.json")),
-            )
+        Mock::given(path("/v1/attestation/report"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
             .with_priority(3)
             .mount(&server)
             .await;
-        let result = list_models(&options(&server, budget)).await;
+        let result = fetch_model_attestations(
+            &options(&server, budget),
+            ModelAttestationFetchOptions::new("vendor/model"),
+        )
+        .await;
         if budget == 1 {
             let error = result.unwrap_err();
             assert!(matches!(
                 error,
                 ApiError::Transport {
-                    resource: ApiResource::ModelMetadata,
+                    resource: ApiResource::ModelAttestation,
                     reason: ApiTransportReason::ResponseBody
                 }
             ));
             assert!(error.retryable());
         } else {
-            assert_eq!(result.unwrap().data[0].id, "example/model");
+            assert!(result.unwrap().attestations.is_empty());
         }
         assert_eq!(
             server.received_requests().await.unwrap().len(),

@@ -1,4 +1,4 @@
-import { validateModelPathSegment } from '../cloud-api/models';
+import { validateModelPathSegment } from '../cloud-api/metadata';
 import {
   type GoldenMeasurementsVerifier,
   isGoldenMismatch,

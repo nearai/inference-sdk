@@ -14,7 +14,6 @@ These commands work without an API key.
 | [Golden Measurements](verify-golden-measurements.ts) | `node verify-golden-measurements.ts` |
 | [Offline verification](verify-offline.ts) | `node verify-offline.ts` |
 | [Cache reuse](cache-reuse.ts) | `node cache-reuse.ts` |
-| [Models](models.ts) | `node models.ts` |
 
 ## Send inference requests
 

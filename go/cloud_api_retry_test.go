@@ -129,7 +129,7 @@ func TestCloudRetryInterruptedBodyAndTransportError(t *testing.T) {
 			case 2, 5:
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(io.ErrUnexpectedEOF))}, nil
 			case 3:
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"object":"list","data":[]}`))}, nil
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"metadata":{"providerType":"vllm","attestationSupported":true}}`))}, nil
 			default:
 				return nil, syscall.ECONNRESET
 			}
@@ -139,14 +139,14 @@ func TestCloudRetryInterruptedBodyAndTransportError(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer client.Close()
-		list, err := client.Models.List(t.Context())
-		if err != nil || list.Data == nil || len(attempts) != 3 {
-			t.Fatalf("list: %+v, %v", list, err)
+		metadata, err := client.api.modelAttestationCapabilities(t.Context(), "model")
+		if err != nil || !SupportsNearModelAttestation(metadata) || len(attempts) != 3 {
+			t.Fatalf("metadata: %+v, %v", metadata, err)
 		}
 		if attempts[1].Sub(attempts[0]) != 2*time.Second || attempts[2].Sub(attempts[1]) < 750*time.Millisecond || attempts[2].Sub(attempts[1]) > time.Second {
 			t.Fatal("incorrect retry delay")
 		}
-		_, err = ListModels(WithMaxRetries(t.Context(), 1), opts)
+		_, err = FetchModelAttestations(WithMaxRetries(t.Context(), 1), "model", opts, ModelAttestationFetchOptions{})
 		requireCode(t, err, "api.transport_failed")
 		if !errors.Is(err, io.ErrUnexpectedEOF) || err.(*Error).Details["reason"] != "response_body" || len(attempts) != 5 {
 			t.Fatalf("wrong last error %v", err)
@@ -193,12 +193,12 @@ func TestCloudRetryRequestOverrideDoesNotChangeClientDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	_, err = client.Models.List(WithMaxRetries(t.Context(), 0))
+	_, err = client.api.modelAttestationCapabilities(WithMaxRetries(t.Context(), 0), "model")
 	requireCode(t, err, "api.http_status")
 	if calls != 1 {
 		t.Fatalf("zero override sent %d queries", calls)
 	}
-	_, err = client.Models.List(t.Context())
+	_, err = client.api.modelAttestationCapabilities(t.Context(), "model")
 	requireCode(t, err, "api.http_status")
 	if calls != 4 {
 		t.Fatalf("subsequent call sent %d queries", calls-1)

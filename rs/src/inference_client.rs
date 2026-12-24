@@ -1,6 +1,5 @@
 //! Reusable client and request-specific handles sharing the same sessions and receipts.
 use crate::{
-    cloud_api::CloudApiClient,
     inference::{Endpoint, Inference},
     session::Sessions,
     *,
@@ -14,8 +13,6 @@ use std::sync::Arc;
 pub struct InferenceClient {
     pub(crate) inference: Inference,
     pub(crate) sessions: Arc<Sessions>,
-    // Public lookups never use a session's pinned connection.
-    models: Arc<CloudApiClient>,
 }
 
 impl InferenceClient {
@@ -30,7 +27,6 @@ impl InferenceClient {
         let options = Arc::new(options.resolve()?);
         let sessions = Arc::new(Sessions::new(options.clone()));
         Ok(Self {
-            models: Arc::new(options.api_client()?),
             inference: Inference::new(&options, sessions.clone()),
             sessions,
         })
@@ -72,27 +68,6 @@ impl InferenceClient {
 
     pub async fn clear_response_cache(&self) {
         self.inference.receipts.clear();
-    }
-
-    /// List the models available to this Gateway client.
-    pub async fn list_models(&self) -> Result<crate::ModelList, InferenceError> {
-        Ok(self.models.fetch_model_list().await?)
-    }
-
-    /// Read one page of the public model catalog with pricing and capabilities.
-    pub async fn list_model_catalog(
-        &self,
-        params: crate::ModelCatalogParams,
-    ) -> Result<crate::ModelCatalog, InferenceError> {
-        Ok(self.models.fetch_model_catalog(params).await?)
-    }
-
-    /// Retrieve the catalog entry for one model, including pricing and capabilities.
-    pub async fn retrieve_model(
-        &self,
-        model: &str,
-    ) -> Result<crate::ModelCatalogEntry, InferenceError> {
-        Ok(self.models.fetch_model_catalog_entry(model).await?)
     }
 
     #[deprecated(note = "use verify_deployment")]

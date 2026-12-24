@@ -16,8 +16,8 @@ import (
 
 type retryCountKey struct{}
 
-// WithMaxRetries sets the number of extra attempts for an inference request,
-// catalog query or standalone Cloud API fetch. It overrides the client default.
+// WithMaxRetries sets the number of extra attempts for an inference request
+// or standalone Cloud API fetch. It overrides the client default.
 func WithMaxRetries(ctx context.Context, count int) context.Context {
 	return context.WithValue(ctx, retryCountKey{}, count)
 }

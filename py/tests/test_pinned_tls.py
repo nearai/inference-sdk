@@ -20,6 +20,7 @@ from cryptography.x509.oid import NameOID
 
 from nearai_inference_sdk import VerificationError
 from nearai_inference_sdk.cloud_api import connection as cloud_api
+from nearai_inference_sdk.cloud_api.metadata import get_model_attestation_capabilities
 from nearai_inference_sdk.transport import verification as fetch
 from nearai_inference_sdk.transport.pinned_tls import create_pinned_tls_client
 
@@ -166,7 +167,7 @@ async def test_cloud_connection_pins_all_ordinary_evidence_without_fallback(
             'test', base_url=tls_server.url + '/v1', http_client=http_client
         )
         for operation in (
-            lambda: client._model_attestation_capabilities('model'),
+            lambda: get_model_attestation_capabilities(client, 'model'),
             lambda: client.fetch_model_attestations('model'),
             lambda: client.fetch_completion_signature('completion'),
         ):

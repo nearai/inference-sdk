@@ -9,10 +9,8 @@ from functools import partial
 from time import monotonic
 
 from ..attestation.verifiers import create_client_verifiers
-from ..cloud_api.connection import (
-    CloudApiConnection,
-    validate_model_path_segment,
-)
+from ..cloud_api.connection import CloudApiConnection
+from ..cloud_api.metadata import validate_model_path_segment
 from ..golden.preflight import (
     GoldenMeasurementsVerifier,
     is_golden_mismatch,

@@ -6,9 +6,6 @@ Use [standalone functions](#standalone-inference) to control when to verify a de
 
 | Client method | Standalone function | Result after `await` |
 | --- | --- | --- |
-| `client.models.list()` | `list_models()` | `ModelList` |
-| `client.models.list_catalog(limit=10, offset=0)` | `list_model_catalog(limit=10, offset=0)` | `ModelCatalog` |
-| `client.models.retrieve(model)` | `retrieve_model(model)` | `ModelCatalogEntry` |
 | `client.verify_deployment(model)` | `verify_deployment(model)` | `AttestationVerificationResult` |
 | `client.chat.completions.create(...)` | `create_chat_completion(...)` | `ChatCompletion` or `ChatCompletionsStream` |
 | `client.embeddings.create(...)` | `create_embedding(...)` | `CreateEmbeddingResponse` |
@@ -124,21 +121,6 @@ Omit it for Gateway-only deployments.
 E2EE requires an explicit key. For ephemeral Chat, set `model_key_mode='ephemeral'`
 in both `PreflightOptions` and `ChatCompletionOptions`, and enable E2EE v4 in
 `ChatCompletionOptions`.
-
-## Models
-
-`list_models` returns available models in `data`. `list_model_catalog` returns
-`models`, `limit`, `offset` and `total`. `retrieve_model` takes a full model ID.
-Catalog entries advertise capabilities. Use `verify_deployment` to check a
-running deployment.
-
-```python
-from nearai_inference_sdk import retrieve_model, supports_near_model_attestation
-
-entry = await retrieve_model(model)
-print(entry.metadata.model_display_name)
-print(supports_near_model_attestation(entry.metadata))
-```
 
 ## Inference endpoints
 
@@ -308,7 +290,7 @@ and `verify_gateway_response` are synchronous. Pass the verified attestation
 and the original request and response bytes to the verifier.
 [Manual workflow](./verification-guide.md#verify-gateway-requests-manually)
 
-Model and signature lookups accept `base_url`, `api_key`, `headers`,
+Model report and signature requests accept `base_url`, `api_key`, `headers`,
 `http_client` and `max_retries`. The caller owns any supplied HTTPX client.
 Gateway reports accept `base_url`, `headers`, `max_retries`, `signing_algo`
 and `include_spki_fingerprint`. They omit authentication headers.
@@ -376,9 +358,10 @@ A failed deployment check may expose accepted reports in `partial_result`.
 - Pass `http_client=client.httpx2_client` to `AsyncAnthropic` and `AsyncOpenAI`.
   Use `client.http_client` for integrations that accept HTTPX.
 - Replace `client.verify(model)` with `client.verify_deployment(model)`.
-- Replace `AttestationClient` methods with the [standalone functions](#manual-verification).
-  Use `(await retrieve_model(model)).metadata` in place of `fetch_model_metadata`.
-  `ModelAttestationCapabilities` replaces the two-field `ModelMetadata` type.
+- Replace `AttestationClient` report and signature methods with the [standalone functions](#manual-verification).
+  `verify_deployment` checks model attestation capabilities automatically.
+  `AttestationClient.fetch_model_metadata` and the `ModelMetadata` alias for
+  `ModelAttestationCapabilities` remain available for compatibility.
 - Use `client.system_one(...)` for TypeSafe decisions.
 - Use `GatewayAttestationVerifiers` for the Gateway and `ModelAttestationVerifiers` for models.
 - Move `deployment_policy` to `model_verification.policy.deployment`. Move

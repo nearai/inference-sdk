@@ -14,7 +14,6 @@ These commands work without an API key.
 | [Golden Measurements](verify_golden_measurements.py) | `uv run verify_golden_measurements.py` |
 | [Offline verification](verify_offline.py) | `uv run verify_offline.py` |
 | [Cache reuse](cache_reuse.py) | `uv run cache_reuse.py` |
-| [Models](models.py) | `uv run models.py` |
 
 ## Send inference requests
 
