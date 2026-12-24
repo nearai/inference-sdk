@@ -3,14 +3,11 @@ import gzip
 import io
 import unittest
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 
-from direct import chat_completions_bare as direct
-from direct.chat_completions_bare import read_stream as read_direct
 from gateway import chat_completions_bare as gateway
-from gateway.chat_completions_bare import read_stream as read_gateway
 
 
 class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
@@ -46,28 +43,18 @@ class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
             ) as client:
                 with (
                     contextlib.redirect_stdout(io.StringIO()),
-                    patch.object(direct, 'verify_direct_model_response') as verify,
                     patch.object(gateway, 'prepare_e2ee_chat_request', prepare),
                 ):
-                    await direct.send_and_verify(
-                        client,
-                        AsyncMock(),
-                        SimpleNamespace(attestations=[]),
-                        stream=streaming,
-                    )
-                    self.assertEqual(verify.call_args.args[1], body)
-
                     completion = await gateway.send_completion(
                         client, 'test', None, stream=streaming
                     )
                     self.assertEqual(completion.response_body, body)
 
     async def test_displays_before_done_and_handles_split_utf8(self):
-        for read_stream in (read_direct, read_gateway):
-            for separator in ('\n', '\r\n', '\r'):
-                await self.check_stream(read_stream, separator)
+        for separator in ('\n', '\r\n', '\r'):
+            await self.check_stream(separator)
 
-    async def check_stream(self, read_stream, separator):
+    async def check_stream(self, separator):
         record = separator.join(
             [
                 'data: {"id":"chat-fixture",',
@@ -91,22 +78,21 @@ class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
         with contextlib.redirect_stdout(output):
             response = httpx.Response(200, stream=Source())
             try:
-                values = await read_stream(response)
+                values = await gateway.read_stream(response)
             finally:
                 await response.aclose()
         self.assertEqual(values[0]['id'], 'chat-fixture')
         self.assertEqual(output.getvalue(), 'Hello 🌍\n')
 
     async def test_removes_only_initial_bom_across_chunks(self):
-        for read_stream in (read_direct, read_gateway):
-            for prefix in (
-                '\ufeff',
-                '\ufeff\ufeffdata: {"error":"ignored"}\n\n',
-                ': first\n\n\ufeffdata: {"error":"ignored"}\n\n',
-            ):
-                await self.check_bom_stream(read_stream, prefix)
+        for prefix in (
+            '\ufeff',
+            '\ufeff\ufeffdata: {"error":"ignored"}\n\n',
+            ': first\n\n\ufeffdata: {"error":"ignored"}\n\n',
+        ):
+            await self.check_bom_stream(prefix)
 
-    async def check_bom_stream(self, read_stream, prefix):
+    async def check_bom_stream(self, prefix):
         event = 'data: {"id":"chat-fixture","choices":[{"delta":{"content":"Hello 🌍"}}]}\n\n'
         record = (prefix + event).encode()
         output = io.StringIO()
@@ -122,7 +108,7 @@ class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
         with contextlib.redirect_stdout(output):
             response = httpx.Response(200, stream=Source())
             try:
-                values = await read_stream(response)
+                values = await gateway.read_stream(response)
             finally:
                 await response.aclose()
         self.assertEqual(values[0]['id'], 'chat-fixture')
@@ -130,12 +116,12 @@ class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_complete_event_at_eof(self):
         with contextlib.redirect_stdout(io.StringIO()):
-            values = await read_gateway(
+            values = await gateway.read_stream(
                 httpx.Response(200, content=b'data: {"id":"chat-1"}')
             )
         self.assertEqual(values, [{'id': 'chat-1'}])
         with self.assertRaises(UnicodeDecodeError):
-            await read_gateway(
+            await gateway.read_stream(
                 httpx.Response(200, content=b'data: {"id":"chat-1","extra":"\xff"}')
             )
 
@@ -147,7 +133,7 @@ class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
                 contextlib.redirect_stdout(io.StringIO()),
                 self.assertRaisesRegex(RuntimeError, 'completion ID'),
             ):
-                await read_gateway(httpx.Response(200, content=body))
+                await gateway.read_stream(httpx.Response(200, content=body))
 
     async def test_gateway_rejects_error_events(self):
         for event in (b'{"error":"failed"}', b'{"type":"error","message":"failed"}'):
@@ -155,7 +141,7 @@ class StreamOutputTests(unittest.IsolatedAsyncioTestCase):
                 contextlib.redirect_stdout(io.StringIO()),
                 self.assertRaisesRegex(RuntimeError, 'Stream returned an error'),
             ):
-                await read_gateway(
+                await gateway.read_stream(
                     httpx.Response(
                         200, content=b'data: ' + event + b'\n\ndata: [DONE]\n\n'
                     )

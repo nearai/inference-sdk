@@ -298,7 +298,7 @@ const CloudApiAttestationEntries = {
   report_data: OptionalCloudApiStringSchema,
 };
 
-const CloudApiModelAttestationEntries = {
+export const CloudApiModelAttestationSchema = objectSchema({
   ...CloudApiAttestationEntries,
   intel_quote: v.optional(v.string()),
   event_log: v.optional(AttestationEventLogSchema),
@@ -307,35 +307,7 @@ const CloudApiModelAttestationEntries = {
   key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
   signing_public_key: OptionalCloudApiStringSchema,
-};
-
-export const CloudApiModelAttestationSchema = objectSchema({
-  ...CloudApiModelAttestationEntries,
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
-});
-
-const DirectApiModelAttestationEntries = {
-  ...CloudApiModelAttestationEntries,
-  model_name: v.pipe(v.string(), v.minLength(1)),
-  info: objectSchema({
-    vm_config: v.optional(v.unknown()),
-    tcb_info: v.union([CloudApiTcbInfoSchema, CloudApiTcbInfoJsonSchema]),
-    instance_id: OptionalCloudApiStringSchema,
-  }),
-};
-
-export const DirectApiModelAttestationSchema = objectSchema(
-  DirectApiModelAttestationEntries,
-);
-
-export const DirectApiAttestationReportSchema = objectSchema({
-  ...DirectApiModelAttestationEntries,
-  compose_manager_attestation: OptionalComposeManagerAttestationSchema,
-  all_attestations: v.pipe(
-    v.array(DirectApiModelAttestationSchema),
-    v.minLength(1),
-  ),
-  ohttp_attestation: OptionalOhttpAttestationSchema,
 });
 
 export const CloudApiGatewayAttestationSchema = objectSchema({
@@ -409,19 +381,6 @@ export const CloudApiCompletionSignatureResponseSchema = objectSchema({
 
 export const CloudApiCompletionSignatureResultSchema = v.union([
   CloudApiCompletionSignatureResponseSchema,
-  CloudApiUnavailableSignatureResponseSchema,
-]);
-
-export const DirectApiCompletionSignatureResultSchema = v.union([
-  objectSchema({
-    text: v.string(),
-    signature: v.string(),
-    signing_address: v.string(),
-    signing_algo: SigningAlgoSchema,
-    // Direct provider signatures do not carry a kind discriminator. An
-    // explicit Gateway discriminator must not be silently reinterpreted.
-    signature_kind: v.optional(v.literal('provider_tee')),
-  }),
   CloudApiUnavailableSignatureResponseSchema,
 ]);
 

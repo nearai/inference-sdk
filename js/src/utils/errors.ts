@@ -119,8 +119,7 @@ export type VerificationFailure =
           | 'wrong_length'
           | 'invalid_jwt'
           | 'invalid_url'
-          | 'invalid_collateral'
-          | 'not_in_attestation_set';
+          | 'invalid_collateral';
         expected?: string;
         expectedBytes?: number;
         actualBytes?: number;
@@ -700,7 +699,5 @@ function formatInputFailure(
       return `${subject} must be ${details.expected ?? 'an absolute HTTP(S) URL'}`;
     case 'invalid_collateral':
       return `${subject} is missing or invalid`;
-    case 'not_in_attestation_set':
-      return `${subject} must be one of the supplied attestations`;
   }
 }

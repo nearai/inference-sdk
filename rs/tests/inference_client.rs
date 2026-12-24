@@ -1,5 +1,3 @@
-#[path = "inference/direct.rs"]
-mod direct;
 #[path = "support/inference.rs"]
 mod fixture;
 #[path = "inference/legacy.rs"]
@@ -31,7 +29,7 @@ use std::{
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
-async fn clients_propagate_custom_amd_rejection_without_falling_back() {
+async fn client_propagates_custom_amd_rejection_without_falling_back() {
     struct RejectAmd;
     #[async_trait]
     impl AmdCpuVerifier for RejectAmd {
@@ -43,69 +41,43 @@ async fn clients_propagate_custom_amd_rejection_without_falling_back() {
             Err(VerificationError::DebugEnabled)
         }
     }
-    for direct in [false, true] {
-        let (_server, _, mut options) = setup(Fixture {
-            direct,
-            snp: true,
-            ..Default::default()
-        })
-        .await;
-        options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
-        let error = if direct {
-            DirectInferenceClient::with_options(options.into())
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap_err()
-        } else {
-            InferenceClient::with_options(options)
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap_err()
-        };
-        assert_eq!(error.code(), "policy.debug_enabled");
-    }
+    let (_server, _, mut options) = setup(Fixture {
+        snp: true,
+        ..Default::default()
+    })
+    .await;
+    options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
+    let error = InferenceClient::with_options(options)
+        .unwrap()
+        .verify("vendor/model")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "policy.debug_enabled");
 }
 
 #[tokio::test]
-async fn clients_use_the_configured_nvidia_verifier_for_each_model_report() {
-    for direct in [false, true] {
-        let (_server, _, mut options) = setup(Fixture {
-            direct,
-            nvidia: true,
-            extra_model: true,
-            ..Default::default()
-        })
-        .await;
-        options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
-        options.model_verification.policy = Some(ModelAttestationPolicy {
-            gpu_evidence: GpuEvidenceRequirement::Required,
-            ..Default::default()
-        });
-        let reports = if direct {
-            DirectInferenceClient::with_options(options.into())
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap()
-                .attestations
-                .into_iter()
-                .map(|report| report.attestation)
-                .collect()
-        } else {
-            InferenceClient::with_options(options)
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap()
-                .models
-        };
-        assert_eq!(reports.len(), 2);
-        assert!(reports
-            .iter()
-            .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
-    }
+async fn client_uses_the_configured_nvidia_verifier_for_each_model_report() {
+    let (_server, _, mut options) = setup(Fixture {
+        nvidia: true,
+        extra_model: true,
+        ..Default::default()
+    })
+    .await;
+    options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
+    options.model_verification.policy = Some(ModelAttestationPolicy {
+        gpu_evidence: GpuEvidenceRequirement::Required,
+        ..Default::default()
+    });
+    let reports = InferenceClient::with_options(options)
+        .unwrap()
+        .verify("vendor/model")
+        .await
+        .unwrap()
+        .models;
+    assert_eq!(reports.len(), 2);
+    assert!(reports
+        .iter()
+        .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
 }
 
 #[derive(serde::Deserialize)]

@@ -402,10 +402,10 @@ verifiers := nearai.VerificationOptions{
 }
 ```
 
-Set `ModelVerification` on either client or pass `verifiers` directly to
-`VerifyModelAttestation` or `VerifyDirectModelAttestation`. The model's
-`CPU.Intel` also verifies Compose Manager quotes. To configure the Gateway's
-own quote verification, set `GatewayVerification.CPU.Intel` separately.
+Set `InferenceOptions.ModelVerification` or pass `verifiers` to
+`VerifyModelAttestation`. The model's `CPU.Intel` also verifies Compose Manager
+quotes. To configure the Gateway's own quote verification, set
+`GatewayVerification.CPU.Intel` separately.
 
 ### AMD model reports
 
@@ -526,11 +526,8 @@ func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model strin
 }
 ```
 
-This preflight demonstrates transport setup; the bare examples include Chat,
-encryption, response signatures, and application deployment policies.
-
 Keep the exact encrypted request and response bytes for signature verification.
-See the [bare examples](../../examples/example-go/README.md) for the complete flow.
+See the [standalone Chat example](../../examples/example-go/internal/demo/demo.go) for the complete flow.
 
 `provider_tee` receipts verify a model signature; `gateway` receipts verify a
 Gateway signature over the request and response bytes.
@@ -542,15 +539,6 @@ Reuse the client across requests and close it when finished. Close each response
 Set `AttestationTTL` to control deployment verification reuse; a pointer to zero
 verifies every request. Verify responses before `ResponseTTL` expires.
 Both default to one hour.
-
-## Experimental direct endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-go/direct/chat-completions/main.go) · [Standalone verification example](../../examples/example-go/direct/chat-completions-bare/main.go)
 
 ## Signature lookup access and retries
 

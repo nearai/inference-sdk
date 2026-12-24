@@ -265,9 +265,9 @@ func TestSharedEphemeralVectors(t *testing.T) {
 		Vectors []struct {
 			Algorithm SigningAlgo
 			Model     string
-			Key       string  `json:"public_key"`
-			TLS       *string `json:"tls_fingerprint"`
-			Report    string  `json:"report_data"`
+			Key       string `json:"public_key"`
+			TLS       string `json:"tls_fingerprint"`
+			Report    string `json:"report_data"`
 		}
 	}
 	if err := json.Unmarshal(payload, &fixture); err != nil {
@@ -278,23 +278,28 @@ func TestSharedEphemeralVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var tls []byte
-		if vector.TLS != nil {
-			tls, err = hex.DecodeString(*vector.TLS)
-			if err != nil {
-				t.Fatal(err)
-			}
+		report, quote, _ := attestationFixture(t, vector.Algorithm)
+		report.KeyMode, report.ModelName, report.Nonce = "ephemeral", vector.Model, fixture.Nonce
+		report.SigningPublicKey = vector.Key
+		report.Signer.SigningAddress = vector.Key
+		if vector.Algorithm == ECDSA {
+			report.Signer.SigningAddress = hex.EncodeToString(keccak(key)[12:])
 		}
-
-		digest := ephemeralModelBinding(key, vector.Model, vector.Algorithm, tls)
-		if hex.EncodeToString(digest[:])+fixture.Nonce != vector.Report {
-			t.Fatal("shared binding mismatch")
+		report.SPKIFingerprint = vector.TLS
+		quote.ReportData, err = hex.DecodeString(vector.Report)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if digest == ephemeralModelBinding(key, "other-model", vector.Algorithm, tls) {
-			t.Fatal("model not bound")
-		}
-		if tls != nil && digest == ephemeralModelBinding(key, vector.Model, vector.Algorithm) {
-			t.Fatal("TLS not bound")
+		binding := ClientBinding{KeyMode: "ephemeral", Nonce: fixture.Nonce, ModelName: vector.Model, SigningAlgo: vector.Algorithm}
+		opts := VerificationOptions{CPU: CPUVerifiers{Intel: fixedQuote(quote)}}
+		_, err = VerifyModelAttestation(t.Context(), report, binding, opts)
+		if vector.TLS != "" {
+			requireCode(t, err, "input.invalid")
+			report.SPKIFingerprint = ""
+			_, err = VerifyModelAttestation(t.Context(), report, binding, opts)
+			requireCode(t, err, "binding.report_data_mismatch")
+		} else if err != nil {
+			t.Fatalf("verify %s report for %s: %v", vector.Algorithm, vector.Model, err)
 		}
 	}
 }
