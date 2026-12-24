@@ -1,8 +1,10 @@
 import {
+  type ChatCompletionOptions,
   createChatCompletion,
   createOhttpFetch,
   createPinnedTlsFetch,
   createResponseReceipt,
+  type VerifyResponseOptions,
   verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
@@ -39,14 +41,28 @@ async function main(): Promise<void> {
     throw new Error('Expected TLS-bound Gateway evidence');
   const pinned = createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint);
   const connection = { apiKey: API_KEY, baseUrl: BASE_URL, fetch: pinned };
-  const fetch = ohttpKeyConfig
-    ? createOhttpFetch({
-        keyConfig: ohttpKeyConfig,
-        baseUrl: BASE_URL,
-        fetch: pinned,
-      })
-    : pinned;
+  const options = {
+    ...connection,
+    fetch: ohttpKeyConfig
+      ? createOhttpFetch({
+          keyConfig: ohttpKeyConfig,
+          baseUrl: BASE_URL,
+          fetch: pinned,
+        })
+      : pinned,
+    modelKey,
+    e2ee: true,
+  };
+  const verification = { ...connection, gateway, models };
 
+  await runNonStreamingExample(options, verification);
+  await runStreamingExample(options, verification);
+}
+
+async function runNonStreamingExample(
+  options: ChatCompletionOptions,
+  verification: VerifyResponseOptions,
+): Promise<void> {
   const receipt = createResponseReceipt();
   const completion = await createChatCompletion(
     {
@@ -54,16 +70,36 @@ async function main(): Promise<void> {
       messages: [{ role: 'user', content: 'Reply with the word ok.' }],
       max_completion_tokens: 1024,
     },
-    { ...connection, fetch, modelKey, e2ee: true, receipt },
+    { ...options, receipt },
   );
 
-  const verified = await verifyResponse(receipt, {
-    ...connection,
-    gateway,
-    models,
-  });
+  const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} response.`);
   console.log(completion.choices[0]?.message.content ?? '');
+}
+
+async function runStreamingExample(
+  options: ChatCompletionOptions,
+  verification: VerifyResponseOptions,
+): Promise<void> {
+  const receipt = createResponseReceipt();
+  const stream = await createChatCompletion(
+    {
+      model: MODEL,
+      messages: [{ role: 'user', content: 'Reply with the word ok.' }],
+      max_completion_tokens: 1024,
+      stream: true,
+    },
+    { ...options, receipt },
+  );
+  // Streamed text is provisional until the stream ends and the receipt verifies.
+  for await (const chunk of stream) {
+    process.stdout.write(chunk.choices[0]?.delta.content ?? '');
+  }
+  process.stdout.write('\n');
+
+  const verified = await verifyResponse(receipt, verification);
+  console.log(`Verified ${verified.signatureKind} streaming response.`);
 }
 
 await main();

@@ -69,13 +69,11 @@ To require a model signature, check for `ProviderTee` before using the
 answer. The SDK checks the key selected for that request and returns every
 verified report sharing its signing address and algorithm.
 
-For standalone Chat, verify the deployment separately and decide when to
-refresh it. Pass a fresh `ResponseReceipt` for each call. A model signature
-must match the verified evidence and, if pinned, the key, algorithm and
+For [standalone inference](../../examples/example-rs/src/gateway/chat_completions_standalone.rs),
+verify the deployment separately and decide when to refresh it. Pass a
+fresh `ResponseReceipt` for each call. A model signature must match the
+supplied verified evidence and, if pinned, the model key, algorithm and
 key mode used for that request.
-
-[Standalone Chat (JSON)](../../examples/example-rs/src/gateway/chat_completions_standalone.rs) ·
-[Standalone Chat (streaming)](../../examples/example-rs/src/gateway/chat_completions_standalone_stream.rs)
 
 ### Streaming
 

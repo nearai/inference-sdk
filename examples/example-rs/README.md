@@ -25,8 +25,7 @@ for receipt and streaming behavior.
 | Example | Command |
 | --- | --- |
 | [Chat](src/gateway/chat_completions.rs) | `cargo run --locked --bin gateway-chat-completions` |
-| [Standalone Chat (JSON)](src/gateway/chat_completions_standalone.rs) | `cargo run --locked --bin gateway-chat-completions-standalone` |
-| [Standalone Chat (streaming)](src/gateway/chat_completions_standalone_stream.rs) | `cargo run --locked --bin gateway-chat-completions-standalone-stream` |
+| [Standalone Chat](src/gateway/chat_completions_standalone.rs) | `cargo run --locked --bin gateway-chat-completions-standalone` |
 | [Chat with reqwest](src/gateway/chat_http.rs) | `cargo run --locked --bin gateway-chat-http` |
 | [Embeddings](src/gateway/embeddings.rs) | `cargo run --locked --bin embeddings` |
 | [Responses](src/gateway/responses.rs) | `cargo run --locked --bin responses` |

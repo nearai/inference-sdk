@@ -81,14 +81,13 @@ await verifyResponse(receipt, { apiKey, gateway, models });
 console.log(reply.choices[0]?.message.content);
 ```
 
-Pass `fetch` explicitly for TLS pinning or OHTTP. Use a fresh receipt for
-each request. Read the full response or stream before calling `verifyResponse`.
+Pass `fetch` explicitly for TLS pinning or OHTTP. The [Standalone Chat
+example](../../examples/example-js/gateway/chat-completions-standalone.ts)
+uses the same verified key for JSON and streaming requests. Each request
+gets its own receipt. Read the full response before calling `verifyResponse`.
 Each call looks up the signature again using the supplied connection and
 checks it against the reports you provide. Retrying a lookup never resends
 the prompt.
-
-[Standalone Chat (JSON)](../../examples/example-js/gateway/chat-completions-standalone.ts) ·
-[Standalone Chat (streaming)](../../examples/example-js/gateway/chat-completions-standalone-stream.ts)
 
 ## Models
 
