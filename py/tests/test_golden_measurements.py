@@ -341,36 +341,21 @@ async def test_partial_download_stops_before_signature_verification(
     signature.assert_not_called()
 
 
-async def test_release_redirect_must_identify_one_production_tag(
+async def test_default_source_downloads_only_the_catalog_and_bundle(
     monkeypatch, verified_attestations, make_catalog
 ):
     gateway, model = verified_attestations
-    releases = 'https://github.com/nearai/golden-measurements/releases'
-    tag = 'prod-2025-02-01.2'
-    location = f'{releases}/tag/{tag}'
     material = AsyncMock(
         side_effect=[
-            FetchResponse(
-                status=302,
-                body=b'',
-                headers={'location': location.replace('/nearai/', '/other/')},
-            ),
-            FetchResponse(status=302, body=b'', headers={'location': location}),
             FetchResponse(status=200, body=DOCUMENT),
             FetchResponse(status=200, body=b'{}'),
         ]
     )
     monkeypatch.setattr(source, 'fetch_material', material)
-    with pytest.raises(VerificationError, match='unavailable'):
-        await golden.fetch_golden_measurements_materials(gateway, [model])
-    material.assert_awaited_once_with(
-        releases + '/latest', method='HEAD', allow_redirects=False
-    )
     archive = await golden.fetch_golden_measurements_materials(gateway, [model])
     assert archive.compose_files == []
-    document = f'{releases}/download/{tag}/golden-measurements.json'
-    assert [call.args[0] for call in material.await_args_list[1:]] == [
-        releases + '/latest',
+    document = source._PRODUCTION_CATALOG_URL
+    assert [call.args[0] for call in material.await_args_list] == [
         document,
         document + '.sigstore.json',
     ]

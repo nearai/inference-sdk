@@ -183,7 +183,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification` | Set CPU verifiers and attestation policy. `policy.deployment(deployment)` checks the Gateway before model lookup. |
 | `modelVerification` | Set CPU and GPU verifiers and attestation policy. `policy.deployment({ model, deployment })` checks each verified report against the requested model ID. |
-| `goldenMeasurements` | Off by default. Use `true` in Node.js for the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) or supply a [verifier](#golden-measurements). |
+| `goldenMeasurements` | Off by default. Use `true` for the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) or supply a [verifier](#golden-measurements). |
 
 Passing `maxRetries` to `create` or `client.fetch` overrides retries for
 that inference request. Deployment checks and signature lookups use the
@@ -256,9 +256,13 @@ Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
 ### Golden Measurements
 
 Pass a verified Gateway and at least one verified model to
-`verifyGoldenMeasurements`. Node.js downloads the latest signed catalog
-by default. For browser or offline use, collect the materials in Node.js
-and load them with `GoldenMeasurementsCatalog.fromSigned`.
+`verifyGoldenMeasurements`. By default, it downloads the latest signed
+catalog from GitHub. If CORS blocks the download in a browser or worker,
+pass `createDefaultGoldenMeasurementsVerifier({ url })` as `verifier`
+with the full catalog URL on a CORS-enabled mirror.
+
+For offline checks, collect the signed catalog and Compose files while
+online and load them with `GoldenMeasurementsCatalog.fromSigned`.
 
 ```ts
 const files = await fetchGoldenMeasurementsMaterials({ gateway, models });

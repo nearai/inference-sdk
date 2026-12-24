@@ -71,9 +71,9 @@ export async function fetchMaterial(
   url: string,
   signal: AbortSignal,
   options: {
-    method?: 'HEAD' | 'POST';
+    method?: 'POST';
     body?: string;
-    redirect?: RequestRedirect;
+    redirect?: 'error';
   } = {},
 ) {
   const response = await fetch(url, {
@@ -89,12 +89,8 @@ export async function fetchMaterial(
   if (!response.ok) {
     // A stalled error body must not hide a status or consume the retry budget.
     void response.body?.cancel().catch(() => undefined);
-    if (options.redirect !== 'manual' || status < 300 || status >= 400)
-      throw new VerificationHttpError(status, headers);
+    throw new VerificationHttpError(status, headers);
   }
-  const body =
-    options.method === 'HEAD'
-      ? new Uint8Array()
-      : new Uint8Array(await response.arrayBuffer());
+  const body = new Uint8Array(await response.arrayBuffer());
   return { status, headers, body };
 }

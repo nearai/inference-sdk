@@ -313,29 +313,6 @@ fn rejects_invalid_catalog_urls_at_construction() {
     }
 }
 
-#[test]
-fn production_redirect_pins_the_catalog_to_a_release_tag() {
-    let releases = "https://github.com/nearai/golden-measurements/releases";
-    let location = format!("{releases}/tag/prod-2025-02-01.2");
-    assert_eq!(
-        source::release_catalog_url(302, &location)
-            .unwrap()
-            .as_str(),
-        format!("{releases}/download/prod-2025-02-01.2/golden-measurements.json")
-    );
-    for (status, target) in [
-        (200, location.clone()),
-        (302, location.replace("/nearai/", "/other/")),
-        (302, location.replace("prod-", "test-")),
-        (302, format!("{location}/extra")),
-    ] {
-        assert_eq!(
-            reason(source::release_catalog_url(status, &target).unwrap_err()),
-            "unavailable"
-        );
-    }
-}
-
 #[tokio::test]
 async fn zero_catalog_ttl_fetches_the_custom_catalog_on_each_check() {
     let cache = DefaultGoldenMeasurementsVerifier::from_url(

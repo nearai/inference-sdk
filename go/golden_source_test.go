@@ -84,32 +84,17 @@ func TestVerifyGoldenMeasurementsOnline(t *testing.T) {
 	defer func() { http.DefaultTransport = old }()
 	var requests []string
 	var mu sync.Mutex
-	const release = "https://github.com/nearai/golden-measurements/releases"
-	location := "https://github.com/other/golden-measurements/releases/tag/prod-2025-01-01"
 	http.DefaultTransport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
 		mu.Lock()
 		requests = append(requests, req.Method+" "+req.URL.String())
 		mu.Unlock()
-		res := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}
-		if req.Method == http.MethodHead {
-			res.StatusCode = http.StatusFound
-			res.Header = http.Header{"Location": {location}}
-		}
-		return res, nil
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 	})
 	gateway, models := goldenGatewayReport(t, "ab"), []VerifiedAttestation{goldenModelReport(t)}
 	_, err := VerifyGoldenMeasurements(t.Context(), gateway, models, nil)
-	requireGoldenReason(t, err, "unavailable")
-	if !slices.Equal(requests, []string{"HEAD " + release + "/latest"}) {
-		t.Fatalf("followed external redirect: %v", requests)
-	}
-	requests = nil
-	location = release + "/tag/prod-2025-01-01.2"
-	_, err = VerifyGoldenMeasurements(t.Context(), gateway, models, nil)
 	requireGoldenReason(t, err, "signature")
-	const document = release + "/download/prod-2025-01-01.2/golden-measurements.json"
-	want := []string{"HEAD " + release + "/latest", "GET " + document, "GET " + document + ".sigstore.json"}
-	slices.Sort(requests[1:])
+	want := []string{"GET " + productionGoldenCatalogURL, "GET " + productionGoldenCatalogURL + ".sigstore.json"}
+	slices.Sort(requests)
 	if !reflect.DeepEqual(requests, want) {
 		t.Fatalf("got %v, want %v", requests, want)
 	}

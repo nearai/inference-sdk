@@ -7,10 +7,8 @@ use crate::{
     utils::errors::input, ApiError, VerificationError, VerifiedGatewayAttestation,
     VerifiedModelAttestation,
 };
-use regex::Regex;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use std::sync::LazyLock;
 
 /// Optional location and trusted publisher for online collection.
 /// Overriding the location alone retains the production signing identity.
@@ -102,50 +100,10 @@ pub(super) async fn download(
     Ok(response.body)
 }
 
-async fn production_release() -> Result<Url, VerificationError> {
-    let request = reqwest::Client::builder()
-        .retry(reqwest::retry::never())
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|_| error("unavailable"))?
-        .head("https://github.com/nearai/golden-measurements/releases/latest");
-    let response = fetch_material(request, None)
-        .await
-        .map_err(|_| error("unavailable"))?;
-    let location = response
-        .headers
-        .get(reqwest::header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| error("unavailable"))?;
-    release_catalog_url(response.status.as_u16(), location)
-}
-
-pub(super) fn release_catalog_url(status: u16, location: &str) -> Result<Url, VerificationError> {
-    static TAG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)$").unwrap()
-    });
-    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-        return Err(error("unavailable"));
-    }
-    let tag = TAG
-        .captures(location)
-        .and_then(|m| m.get(1))
-        .ok_or_else(|| error("unavailable"))?
-        .as_str();
-    Url::parse(&PRODUCTION_CATALOG_URL.replace("/latest/download/", &format!("/download/{tag}/")))
-        .map_err(|_| error("unavailable"))
-}
-
 pub(super) async fn fetch_catalog(
     url: Url,
     certificate_identity: String,
 ) -> Result<(GoldenMeasurementsCatalog, GoldenMeasurementsMaterials), VerificationError> {
-    // Resolve "latest" once so the document and the signature come from the same release.
-    let url = if url.as_str() == PRODUCTION_CATALOG_URL {
-        production_release().await?
-    } else {
-        url
-    };
     let mut bundle_url = url.clone();
     bundle_url.set_path(&format!("{}.sigstore.json", url.path()));
     let (catalog_json, signature_bundle) =

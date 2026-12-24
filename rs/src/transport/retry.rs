@@ -229,7 +229,6 @@ async fn material_attempt(
             delay,
         ));
     }
-    // A manual redirect is handled from its headers alone.
     let body = if status.is_success() {
         response.bytes().await.map_err(network)?
     } else {

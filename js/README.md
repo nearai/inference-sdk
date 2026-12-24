@@ -51,7 +51,8 @@ Keep your API key on the server with an
 [application proxy](./docs/verification-guide.md#connect-through-an-application-proxy).
 If a verification service blocks cross-origin requests,
 [configure its URL](./docs/verification-guide.md#configure-attestation-service-urls)
-to use a proxy.
+to use a proxy. For Golden Measurements, you can use a
+[mirror or local catalog](../GOLDEN_MEASUREMENTS.md#choose-a-catalog-source).
 
 ## Configuration
 

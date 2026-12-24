@@ -74,9 +74,9 @@ console.log(evidence.goldenMeasurements?.digest);
 ```
 
 To share the online catalog and its Compose files across calls, pass the
-same verifier from `createDefaultGoldenMeasurementsVerifier()`. In browsers,
-supply a [fixed signed catalog](./api-reference.md#golden-measurements) or
-a compatible mirror. The default download requires Node.js.
+same verifier from `createDefaultGoldenMeasurementsVerifier()`. If CORS
+blocks the download, [use a mirror or local catalog](./api-reference.md#golden-measurements).
+
 [Golden example](../../examples/example-js/gateway/verify-golden-measurements.ts)
 
 ### Set deployment policy

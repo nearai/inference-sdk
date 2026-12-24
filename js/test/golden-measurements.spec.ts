@@ -73,6 +73,8 @@ const snpMeasurements = {
 const mixed = readFileSync(
   resolve(__dirname, '../../test-fixtures/golden-mixed-images.yaml'),
 );
+const defaultCatalog =
+  'https://github.com/nearai/golden-measurements/releases/latest/download/golden-measurements.json';
 const customCatalog = 'http://localhost:8080/releases/a%20b/catalog.json';
 const query = '?version=one%2Btwo&channel=test';
 
@@ -282,30 +284,6 @@ describe('Golden Measurements catalog', () => {
     },
   );
 
-  test('browser clients verify supplied catalog bytes without requesting a GitHub release', async () => {
-    const browser: { window?: unknown } = globalThis;
-    browser.window = globalThis;
-    const fetch = blockFetch();
-    try {
-      await expect(verifyGoldenMeasurements(evidence)).rejects.toMatchObject(
-        goldenFailure('browser_requires_fixed_catalog'),
-      );
-      const verify = mockSignature();
-      const fixed = await GoldenMeasurementsCatalog.fromSigned(snapshot, '{}');
-      const verifier = createDefaultGoldenMeasurementsVerifier({
-        catalog: fixed,
-      });
-      const summary = await verifier(evidence);
-      expect(summary.digest).toBe(
-        createHash('sha256').update(snapshot).digest('hex'),
-      );
-      expect(verify).toHaveBeenCalledTimes(1);
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      delete browser.window;
-    }
-  });
-
   test.each(['', ...invalidUrls])(
     'rejects invalid Golden source %s instead of disabling checks',
     (url) => {
@@ -401,20 +379,6 @@ describe('Golden Measurements catalog', () => {
     ).rejects.toMatchObject(goldenFailure('unavailable'));
     expect(signature).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(2);
-  });
-
-  test('latest release rejects a redirect outside the production repository', async () => {
-    const fetch = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        Response.redirect(
-          'https://github.com/other/golden-measurements/releases/tag/prod-2025-01-01',
-        ),
-      );
-    await expect(verifyGoldenMeasurements(evidence)).rejects.toMatchObject(
-      goldenFailure('unavailable'),
-    );
-    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1277,22 +1241,16 @@ describe('Standalone Golden Measurements verification', () => {
     ]);
   });
 
-  test('downloads one pinned release and no Compose files for unmanaged deployments', async () => {
-    const releases = 'https://github.com/nearai/golden-measurements/releases';
-    const url = `${releases}/download/prod-2025-02-01/golden-measurements.json`;
+  test('downloads only the catalog and signature for unmanaged deployments', async () => {
     mockSignature();
     const fetch = blockFetch()
-      .mockResolvedValueOnce(
-        Response.redirect(`${releases}/tag/prod-2025-02-01`),
-      )
       .mockResolvedValueOnce(new Response(new Uint8Array(snapshot)))
       .mockResolvedValueOnce(new Response('{}'));
     const files = await fetchGoldenMeasurementsMaterials(evidence);
     expect(files.composeFiles).toEqual([]);
     expect(fetch.mock.calls.map(([input]) => input)).toEqual([
-      `${releases}/latest`,
-      url,
-      `${url}.sigstore.json`,
+      defaultCatalog,
+      `${defaultCatalog}.sigstore.json`,
     ]);
     for (const [, init] of fetch.mock.calls) {
       expect(init?.credentials).toBe('omit');
@@ -1779,22 +1737,11 @@ describe('Golden Measurements verifier and client', () => {
     source?: string,
     gateway = createTestGateway(),
   ) {
-    const requests = { releases: 0, catalogs: 0, bundles: 0 };
-    const releases = 'https://github.com/nearai/golden-measurements/releases';
+    const requests = { catalogs: 0, bundles: 0 };
+    const url = source === undefined ? defaultCatalog : customCatalog;
+    const suffix = source === undefined ? '' : query;
     const signature = mockSignature();
     jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-      if (source === undefined && input === `${releases}/latest`) {
-        expect(init?.redirect).toBe('manual');
-        expect(init?.method).toBe('HEAD');
-        return Response.redirect(
-          `${releases}/tag/prod-2025-01-01.${++requests.releases}`,
-        );
-      }
-      const url =
-        source === undefined
-          ? `${releases}/download/prod-2025-01-01.${requests.releases}/golden-measurements.json`
-          : customCatalog;
-      const suffix = source === undefined ? '' : query;
       if (input === url + suffix || input === `${url}.sigstore.json${suffix}`) {
         expect(init?.credentials).toBe('omit');
         expect(init?.headers).toBeUndefined();
@@ -1845,6 +1792,33 @@ describe('Golden Measurements verifier and client', () => {
     });
     return { client, reports, requests, gateway, signature };
   }
+
+  test.each(['window', 'worker'])(
+    'downloads the signed catalog in a %s and reuses a supplied catalog offline',
+    async (context) => {
+      const scope: { self?: unknown; window?: unknown } = globalThis;
+      scope.self = globalThis;
+      if (context === 'window') scope.window = globalThis;
+      try {
+        const { client, reports, requests, signature } = refreshClient();
+        const result = await client.verifyDeployment(model);
+        expect(result.goldenMeasurements?.gateway.boot).toBe('verified');
+        expect(requests).toEqual({ catalogs: 1, bundles: 1 });
+        expect(signature).toHaveBeenCalledTimes(1);
+
+        const catalog = await GoldenMeasurementsCatalog.fromSigned(
+          snapshot,
+          '{}',
+        );
+        const offline = await verifyGoldenMeasurements({ ...reports, catalog });
+        expect(offline.digest).toBe(result.goldenMeasurements?.digest);
+        expect(requests).toEqual({ catalogs: 1, bundles: 1 });
+      } finally {
+        delete scope.window;
+        delete scope.self;
+      }
+    },
+  );
 
   async function failedEvidence(client: InferenceClient, reason: string) {
     const error = await client
@@ -1924,7 +1898,6 @@ describe('Golden Measurements verifier and client', () => {
         expect(requests).toEqual({
           catalogs: step.catalogs,
           bundles: step.catalogs,
-          releases: source === undefined ? step.catalogs : 0,
         });
         expect(gateway.state.gatewayAttestationRequests).toBe(
           step.attestations,

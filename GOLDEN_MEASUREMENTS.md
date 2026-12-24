@@ -27,7 +27,8 @@ const result = await client.verifyDeployment(model);
 console.log(result.goldenMeasurements);
 ```
 
-In a browser, use a [local catalog or a CORS-enabled mirror](#choose-a-catalog-source).
+If CORS blocks GitHub downloads in a browser, use a
+[CORS-enabled mirror or a local catalog](#choose-a-catalog-source).
 The SDK verifies the signature in either case.
 
 ### [Python](examples/example-py/gateway/verify_golden_measurements.py)

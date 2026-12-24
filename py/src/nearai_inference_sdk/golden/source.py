@@ -50,25 +50,6 @@ def _catalog_urls(url: str) -> tuple[str, str]:
 
 
 async def _latest(document_url: str, bundle_url: str, certificate_identity: str):
-    if document_url == _PRODUCTION_CATALOG_URL:
-        try:
-            response = await fetch_material(
-                'https://github.com/nearai/golden-measurements/releases/latest',
-                method='HEAD',
-                allow_redirects=False,
-            )
-        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
-            raise golden_error('unavailable') from exc
-        match = re.fullmatch(
-            r'https://github\.com/nearai/golden-measurements/releases/tag/(prod-[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\.[0-9]+)?)',
-            response.headers.get('location', ''),
-        )
-        if response.status not in (301, 302, 303, 307, 308) or not match:
-            raise golden_error('unavailable')
-        tag = match[1]
-        document_url, bundle_url = _catalog_urls(
-            _PRODUCTION_CATALOG_URL.replace('/latest/download/', f'/download/{tag}/')
-        )
     raw, bundle = await asyncio.gather(_download(document_url), _download(bundle_url))
     return await asyncio.to_thread(
         GoldenMeasurementsCatalog.from_signed,
