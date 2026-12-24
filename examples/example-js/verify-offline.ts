@@ -1,4 +1,7 @@
 import {
+  createChatCompletion,
+  createResponseReceipt,
+  fetchCompletionSignature,
   fetchGatewayAttestation,
   fetchGatewayCollateral,
   fetchGoldenMeasurementsMaterials,
@@ -11,6 +14,7 @@ import {
   verifyGatewayAttestation,
   verifyGoldenMeasurements,
   verifyModelAttestation,
+  verifyResponse,
 } from '@nearai/inference-sdk';
 
 const BASE_URL = process.env.NEARAI_BASE_URL;
@@ -18,6 +22,10 @@ const MODEL =
   process.env.NEARAI_MODEL ?? 'deepseek-ai/DeepSeek-V4.1-Flash-1017';
 
 async function main(): Promise<void> {
+  const chat = process.argv.includes('--chat');
+  const apiKey = chat ? process.env.NEARAI_API_KEY : undefined;
+  if (chat && !apiKey) throw new Error('NEARAI_API_KEY is required for Chat');
+
   const materials = await fetchAttestationMaterials();
   const { gateway, models } = await verifyAttestationsOffline(materials);
 
@@ -25,6 +33,15 @@ async function main(): Promise<void> {
   const files = await fetchGoldenMeasurementsMaterials({ gateway, models });
   const result = await verifyGoldenMeasurementsOffline(gateway, models, files);
   console.log(result);
+  if (!apiKey) return;
+
+  const { receipt, signature } = await fetchResponseMaterials(apiKey, gateway);
+  const verified = await verifyResponse(receipt, {
+    signature,
+    gateway,
+    models,
+  });
+  console.log(`Verified ${verified.signatureKind} response offline.`);
 }
 
 async function fetchAttestationMaterials() {
@@ -68,6 +85,28 @@ async function verifyGoldenMeasurementsOffline(
     files.composeFiles,
   );
   return verifyGoldenMeasurements({ gateway, models, catalog });
+}
+
+async function fetchResponseMaterials(
+  apiKey: string,
+  gateway: VerifiedGatewayAttestation,
+) {
+  const connection = { apiKey, baseUrl: BASE_URL };
+  const receipt = createResponseReceipt();
+  await createChatCompletion(
+    {
+      model: MODEL,
+      messages: [{ role: 'user', content: 'Reply with the word ok.' }],
+      max_completion_tokens: 1024,
+    },
+    { ...connection, receipt },
+  );
+  const signature = await fetchCompletionSignature({
+    ...connection,
+    completionId: receipt.id,
+    signingAlgo: gateway.signer.signingAlgo,
+  });
+  return { receipt, signature };
 }
 
 await main();

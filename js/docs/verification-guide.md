@@ -304,9 +304,9 @@ in plaintext.
 
 ## Verify a response
 
-For [standalone calls](./api-reference.md#standalone-inference), keep the
-receipt until you finish reading the response. Pass credentials to
-`verifyResponse` for a signature lookup or a saved `signature` to verify offline.
+For [standalone calls](./api-reference.md#standalone-inference), finish reading
+the response, then pass the receipt and verified reports to `verifyResponse`
+with the same connection settings.
 
 Call `client.verifyResponse(id)` on the client that sent the request.
 For `signatureKind === 'provider_tee'`, `attestations` lists all verified

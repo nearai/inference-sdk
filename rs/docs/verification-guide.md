@@ -76,9 +76,9 @@ For [standalone inference](../../examples/example-rs/src/bin/chat-completions-st
 verify the deployment separately and pass a fresh `ResponseReceipt` for
 each call. For both JSON and streaming responses, use
 [`SignatureSource::Online(&connection)`](api-reference.md#standalone-inference)
-to fetch the signature during verification or `SignatureSource::Offline(&signature)`
-to supply it yourself. A model signature must match the verified evidence
-and, if pinned, the model key, algorithm and key mode used for that request.
+to fetch the signature during verification. A model signature must match
+the verified evidence and, if pinned, the model key, algorithm and key mode
+used for that request.
 
 ### Streaming
 
@@ -112,12 +112,8 @@ while let Some(event) = events.try_next().await? {
         answer.push_str(text);
     }
 }
-let signature = fetch_completion_signature(&connection, CompletionSignatureQuery {
-    completion_id: receipt.id()?,
-    signing_algo: Some(deployment.gateway.evidence.signer.signing_algo),
-}).await?;
 verify_response(&receipt, VerifyResponseOptions {
-    signature: SignatureSource::Offline(&signature),
+    signature: SignatureSource::Online(&connection),
     gateway: &deployment.gateway,
     models: &deployment.models,
 }).await?;
@@ -129,7 +125,7 @@ The returned stream owns its connection and can move to another task.
 until the first valid ID is recorded. From then on, `receipt.id()` returns
 immediately and verification can wait for the reader in a separate task.
 Dropping an unfinished stream or encountering a body error fails the pending
-receipt before either mode checks the signature.
+receipt before the SDK checks the signature.
 
 | Stream | What completes it |
 | --- | --- |

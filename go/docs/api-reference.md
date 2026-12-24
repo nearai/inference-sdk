@@ -271,8 +271,9 @@ Both JSON and streaming receipts support two modes.
 - **Offline** verification takes a `*CompletionSignature` in `Signature`. It ignores
   connection and retry settings and never falls back to a lookup on failure.
 
-To fetch the signature separately, call `receipt.ID()` after consuming the
-response. It returns `api.completion_not_found` until the SDK records an ID.
+For [offline verification](../../examples/example-go/cmd/verify-offline/main.go),
+call `receipt.ID()` after consuming the response and fetch the signature separately.
+`receipt.ID()` returns `api.completion_not_found` until the SDK records an ID.
 For streams, the ID may be available before the last event. Finish reading
 and check `stream.Err()` before fetching the signature.
 

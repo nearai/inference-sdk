@@ -97,20 +97,6 @@ before calling `verifyResponse`. By default, it looks up the signature by
 `receipt.id` and checks the recorded bytes. Retrying the lookup never
 resends the prompt.
 
-To verify offline, pass a signature from an earlier verification or fetch
-it separately. An invalid signature fails locally without a network request.
-
-```ts
-import { fetchCompletionSignature } from '@nearai/inference-sdk';
-
-const signature = await fetchCompletionSignature({
-  apiKey,
-  completionId: receipt.id,
-  signingAlgo: gateway.signer.signingAlgo,
-});
-await verifyResponse(receipt, { signature, gateway, models });
-```
-
 Reading `receipt.id` before the SDK captures an ID raises
 `api.completion_not_found`. The [Standalone Chat example](../../examples/example-js/chat-completions-standalone.ts)
 shares a TLS-pinned `fetch` between inference and signature lookup.
@@ -261,6 +247,21 @@ signed request and response bytes. Both return `id`, `signature` and
   If a standalone call pinned a key, the reports must also match that key and its mode.
 
 Use `client.clearResponseCache()` to discard retained responses.
+
+For [offline verification](../../examples/example-js/verify-offline.ts), pass
+a saved signature or fetch it separately. With `signature` set, `verifyResponse`
+never makes a network request.
+
+```ts
+import { fetchCompletionSignature } from '@nearai/inference-sdk';
+
+const signature = await fetchCompletionSignature({
+  apiKey,
+  completionId: receipt.id,
+  signingAlgo: gateway.signer.signingAlgo,
+});
+await verifyResponse(receipt, { signature, gateway, models });
+```
 
 ## Manual verification
 

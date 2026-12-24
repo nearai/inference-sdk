@@ -77,9 +77,8 @@ System One example. Unset it for text questions.
   receipt passes verification.
 - **Chat** and **Standalone Chat** use E2EE v4. **Standalone Chat** verifies
   the Gateway and model reports against Golden Measurements once. It reuses
-  the pinned Gateway connection and selected model key. The JSON example lets
-  the verifier fetch the signature. The streaming example fetches it separately
-  and verifies the receipt offline. Both approaches work with either format.
+  the pinned Gateway connection and selected model key. For both JSON and
+  streaming responses, the verifier fetches the signature by receipt ID.
 - The **Embeddings** example encrypts two inputs with E2EE v4 and prints
   the vector dimensions. It verifies the receipt only if the response
   includes an ID.
@@ -88,12 +87,15 @@ System One example. Unset it for text questions.
 
 ## Offline verification
 
-The example runs two checks in memory. Each check starts with an online download.
+Each step collects its inputs online, then verifies them locally.
 
 1. Fetch the Gateway and model reports and their hardware collateral. Verify
    each report offline with its original client binding.
 2. Use the verified reports to download the signed Golden catalog and the
    required Compose files. Check the same reports against that catalog offline.
+3. Optionally, add `--chat` (`-- --chat` with Cargo) and set `NEARAI_API_KEY`.
+   The example sends one Chat request without E2EE, fetches its signature,
+   then verifies the receipt offline using the reports from step 1.
 
 If you save the materials for later, protect the original client bindings
 and trusted NVIDIA public keys. Verification uses the current time, and a

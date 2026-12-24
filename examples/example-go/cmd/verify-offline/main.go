@@ -2,17 +2,33 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"log"
 	"os"
 
 	nearai "github.com/nearai/inference-sdk/go"
+	"github.com/openai/openai-go/v3"
 )
 
 func main() {
+	chat := flag.Bool("chat", false, "send a Chat request and verify the response offline")
+	flag.Parse()
+	var apiKey string
+	if *chat {
+		apiKey = os.Getenv("NEARAI_API_KEY")
+		if apiKey == "" {
+			log.Fatal("NEARAI_API_KEY is required for Chat")
+		}
+	}
+	model := os.Getenv("NEARAI_MODEL")
+	if model == "" {
+		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+	}
 	ctx := context.Background()
+	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
 
-	materials, err := fetchAttestationMaterials(ctx)
+	materials, err := fetchAttestationMaterials(ctx, model, options)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -31,6 +47,24 @@ func main() {
 		log.Fatal(err)
 	}
 	fmt.Printf("%+v\n", result)
+	if !*chat {
+		return
+	}
+
+	options.APIKey = apiKey
+	receipt, signature, err := fetchResponseMaterials(ctx, model, options, gateway.Signer.SigningAlgo)
+	if err != nil {
+		log.Fatal(err)
+	}
+	verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
+		Signature: signature,
+		Gateway:   &gateway,
+		Models:    models,
+	})
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("Verified %s response offline.\n", verified.SignatureKind)
 }
 
 type modelInput struct {
@@ -45,12 +79,9 @@ type attestationMaterials struct {
 	modelBinding      nearai.ClientBinding
 }
 
-func fetchAttestationMaterials(ctx context.Context) (*attestationMaterials, error) {
-	model := os.Getenv("NEARAI_MODEL")
-	if model == "" {
-		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-	}
-	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
+func fetchAttestationMaterials(
+	ctx context.Context, model string, options nearai.ClientOptions,
+) (*attestationMaterials, error) {
 	report, err := nearai.FetchGatewayAttestation(ctx, options, nearai.GatewayAttestationFetchOptions{})
 	if err != nil {
 		return nil, err
@@ -118,4 +149,27 @@ func verifyGoldenMeasurementsOffline(
 		return nil, err
 	}
 	return nearai.VerifyGoldenMeasurements(ctx, gateway, models, catalog)
+}
+
+func fetchResponseMaterials(
+	ctx context.Context, model string, options nearai.ClientOptions, algo nearai.SigningAlgo,
+) (*nearai.ResponseReceipt, *nearai.CompletionSignature, error) {
+	receipt := nearai.NewResponseReceipt()
+	_, err := nearai.NewChatCompletion(ctx, nearai.ChatCompletionsNewParams{
+		Model:               model,
+		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
+		MaxCompletionTokens: openai.Int(1024),
+	}, nearai.ChatCompletionOptions{ClientOptions: options, Receipt: receipt})
+	if err != nil {
+		return nil, nil, err
+	}
+	id, err := receipt.ID()
+	if err != nil {
+		return nil, nil, err
+	}
+	signature, err := nearai.FetchCompletionSignature(ctx, id, options, algo)
+	if err != nil {
+		return nil, nil, err
+	}
+	return receipt, &signature, nil
 }

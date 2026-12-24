@@ -119,19 +119,10 @@ func runStreamingExample(
 	}
 	fmt.Println()
 
-	// Fetch the signature separately so VerifyResponse can run offline.
-	id, err := receipt.ID()
-	if err != nil {
-		return err
-	}
-	signature, err := nearai.FetchCompletionSignature(ctx, id, connection, deployment.Gateway.Signer.SigningAlgo)
-	if err != nil {
-		return err
-	}
 	verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
-		Signature: &signature,
-		Gateway:   deployment.Gateway,
-		Models:    deployment.Models,
+		ClientOptions: connection,
+		Gateway:       deployment.Gateway,
+		Models:        deployment.Models,
 	})
 	if err != nil {
 		return err

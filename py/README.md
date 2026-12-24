@@ -46,8 +46,7 @@ before leaving the `async with` block. Outside a context manager, call
 send directly without checking the deployment. For manual verification, call
 `verify_deployment` first and send each request with a fresh receipt, the
 selected key and the verified transport. After reading the response, call
-`verify_response` with the receipt and verified reports. It fetches the
-signature online unless you supply `signature` for offline verification.
+`verify_response` with the receipt and verified reports to check the signature.
 
 ## Client configuration
 

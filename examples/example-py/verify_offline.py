@@ -1,9 +1,12 @@
 import asyncio
 import os
+import sys
 from dataclasses import dataclass
 
 from nearai_inference_sdk import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
+    ChatCompletionOptions,
+    CompletionSignature,
     FetchedGatewayAttestation,
     GatewayCollateral,
     GoldenMeasurementsCatalog,
@@ -12,8 +15,12 @@ from nearai_inference_sdk import (
     ModelAttestation,
     ModelClientBinding,
     ModelCollateral,
+    ResponseReceipt,
     VerifiedGatewayAttestation,
     VerifiedModelAttestation,
+    create_chat_completion,
+    create_response_receipt,
+    fetch_completion_signature,
     fetch_gateway_attestation,
     fetch_gateway_collateral,
     fetch_golden_measurements_materials,
@@ -22,13 +29,17 @@ from nearai_inference_sdk import (
     verify_gateway_attestation,
     verify_golden_measurements,
     verify_model_attestation,
+    verify_response,
 )
+
+from utils.config import required
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
+    api_key = required('NEARAI_API_KEY') if '--chat' in sys.argv[1:] else None
     materials = await fetch_attestation_materials()
     gateway, models = await verify_attestations_offline(materials)
 
@@ -36,6 +47,14 @@ async def main() -> None:
     files = await fetch_golden_measurements_materials(gateway, models)
     result = await verify_golden_measurements_offline(gateway, models, files)
     print(result)
+    if api_key is None:
+        return
+
+    receipt, signature = await fetch_response_materials(api_key, gateway)
+    verified = await verify_response(
+        receipt, gateway=gateway, models=models, signature=signature
+    )
+    print(f'Verified {verified.signature_kind} response offline.')
 
 
 @dataclass
@@ -93,6 +112,28 @@ async def verify_golden_measurements_offline(
         files.catalog_json, files.signature_bundle, compose_files=files.compose_files
     )
     return await verify_golden_measurements(gateway, models, catalog)
+
+
+async def fetch_response_materials(
+    api_key: str,
+    gateway: VerifiedGatewayAttestation,
+) -> tuple[ResponseReceipt, CompletionSignature]:
+    receipt = create_response_receipt()
+    await create_chat_completion(
+        model=MODEL,
+        messages=[{'role': 'user', 'content': 'Reply with the word ok.'}],
+        max_completion_tokens=1024,
+        options=ChatCompletionOptions(
+            api_key=api_key, base_url=BASE_URL, receipt=receipt
+        ),
+    )
+    signature = await fetch_completion_signature(
+        receipt.id,
+        signing_algo=gateway.signer.signing_algo,
+        api_key=api_key,
+        base_url=BASE_URL,
+    )
+    return receipt, signature
 
 
 if __name__ == '__main__':

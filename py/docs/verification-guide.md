@@ -2,9 +2,10 @@
 
 `InferenceClient` checks deployments before sending inference data.
 After reading the response, call `client.verify_response(id)` to authenticate it.
-[Standalone inference](./api-reference.md#standalone-inference) sends directly
-and supports online or offline verification with a receipt. These examples
-run inside an async function with `api_key` set to your NEAR AI Cloud key.
+[Standalone inference](./api-reference.md#standalone-inference) sends directly.
+Pass a fresh receipt for each request you want to verify.
+
+These examples run inside an async function with `api_key` set to your NEAR AI Cloud key.
 See the [quickstart](../README.md) for a complete program and the
 [API reference](./api-reference.md) for request types and options.
 

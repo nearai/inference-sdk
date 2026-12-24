@@ -63,8 +63,8 @@ for inference.
 
 For explicit checks, call `verify_deployment` once and supply its selected
 `model_key` and the transport you build from its Gateway evidence.
-Use a fresh receipt for each request. After reading the response, choose
-how to obtain its signature. Both modes work for JSON and streaming replies.
+Use a fresh receipt for each request. Call `verify_response` after reading
+the full response or stream.
 
 ```rust
 let verified = verify_response(&receipt, VerifyResponseOptions {
@@ -74,17 +74,12 @@ let verified = verify_response(&receipt, VerifyResponseOptions {
 }).await?;
 ```
 
-`SignatureSource::Online(&cloud)` fetches the signature on each call using
-the Gateway signing algorithm. Use `SignatureSource::Offline(&signature)`
-with a `CompletionSignature` from `fetch_completion_signature` or
-`verified.signature` to verify locally without a network fallback.
 Pass `models: &[]` to accept only Gateway signatures where the endpoint
 permits them.
 
 `receipt.id()` returns `Result<&str, ApiError>`. It returns
 `ApiError::CompletionNotFound` until a response ID is recorded.
 For streams the ID can appear before the full response is ready.
-[Fetch a signature and verify offline](verification-guide.md#streaming)
 
 [Standalone JSON and streaming example](../../examples/example-rs/src/bin/chat-completions-standalone.rs)
 
@@ -212,6 +207,22 @@ For `CompletionSignatureKind::Gateway`, `attestation` contains
 `attestations` lists verified reports matching the signer and any standalone
 model key pin.
 [Receipt lifecycle](verification-guide.md#verify-a-response)
+
+`SignatureSource::Online(&cloud)` fetches the signature on each call using
+the Gateway signing algorithm. For [offline verification](../../examples/example-rs/src/bin/verify-offline.rs),
+pass a saved signature or fetch it separately.
+
+```rust
+let signature = fetch_completion_signature(&cloud, CompletionSignatureQuery {
+    completion_id: receipt.id()?,
+    signing_algo: Some(deployment.gateway.evidence.signer.signing_algo),
+}).await?;
+verify_response(&receipt, VerifyResponseOptions {
+    signature: SignatureSource::Offline(&signature),
+    gateway: &deployment.gateway,
+    models: &deployment.models,
+}).await?;
+```
 
 ## Manual verification
 

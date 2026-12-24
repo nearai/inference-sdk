@@ -64,7 +64,6 @@ from nearai_inference_sdk import (
     create_chat_completion,
     create_pinned_tls_client,
     create_response_receipt,
-    fetch_completion_signature,
     verify_deployment,
     verify_response,
 )
@@ -87,19 +86,13 @@ async with create_pinned_tls_client(pin) as http:
             receipt=receipt,
         ),
     )
-    signature = await fetch_completion_signature(
-        receipt.id,
-        signing_algo=deployment.gateway.signer.signing_algo,
+    await verify_response(
+        receipt,
+        gateway=deployment.gateway,
+        models=deployment.models,
         api_key=api_key,
         http_client=http,
     )
-
-await verify_response(
-    receipt,
-    gateway=deployment.gateway,
-    models=deployment.models,
-    signature=signature,
-)
 print(completion.choices[0].message.content)
 ```
 
@@ -107,12 +100,6 @@ For JSON and streaming responses, finish reading the body before verifying.
 `receipt.id` raises `api.completion_not_found` until the SDK captures an ID.
 If the stream later fails, the ID remains available and `verify_response`
 raises the stream error.
-
-- **Online** — Omit `signature` and pass `api_key`, `http_client` and any other
-  Cloud API options to `verify_response`. Each call looks up the signature.
-- **Offline** — Supply a `CompletionSignature` as shown above. Each call checks
-  the captured bytes against the supplied signature and verified reports.
-  A failed check never triggers a lookup.
 
 The receipt keeps the signed bytes, ID and routing information. It holds no
 credentials or deployment reports. Release it when finished.
@@ -286,6 +273,20 @@ signature.
 
 `client.clear_response_cache()` discards retained responses. An unrecorded,
 cleared or expired ID raises `api.completion_not_found`.
+
+By default, `verify_response(receipt, ...)` looks up the signature on each call. For
+[offline verification](../../examples/example-py/verify_offline.py), pass
+a saved signature or fetch it separately. With `signature` set, `verify_response`
+never makes a network request.
+
+```python
+from nearai_inference_sdk import fetch_completion_signature
+
+signature = await fetch_completion_signature(
+    receipt.id, signing_algo=gateway.signer.signing_algo, api_key=api_key
+)
+await verify_response(receipt, gateway=gateway, models=models, signature=signature)
+```
 
 ## Manual verification
 

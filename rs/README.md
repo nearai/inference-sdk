@@ -47,8 +47,8 @@ Reuse the client to cache verified deployments. For streaming, read the entire
 directly, without deployment checks. For explicit verification, call
 `verify_deployment`, then supply the verified key, transport and a fresh
 `ResponseReceipt` to inference. Call `verify_response(&receipt, options)`
-with the verified reports and either `SignatureSource::Online(&connection)`
-to fetch the signature or `SignatureSource::Offline(&signature)` to reuse one.
+with the verified reports and `SignatureSource::Online(&connection)`
+to fetch the signature and check the receipt.
 [JSON and streaming example](../examples/example-rs/src/bin/chat-completions-standalone.rs)
 
 ## Client configuration

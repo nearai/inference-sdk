@@ -1,4 +1,4 @@
-"""Verify one deployment, then verify Chat responses online and offline."""
+"""Verify one deployment, then verify both Chat responses online."""
 
 import asyncio
 import os
@@ -12,7 +12,6 @@ from nearai_inference_sdk import (
     create_chat_completion,
     create_pinned_tls_client,
     create_response_receipt,
-    fetch_completion_signature,
     verify_deployment,
     verify_response,
 )
@@ -66,19 +65,13 @@ async def run_streaming_example(
                 print(chunk.choices[0].delta.content or '', end='', flush=True)
     print()
 
-    # Fetch the signature once so verification can run offline.
-    signature = await fetch_completion_signature(
-        receipt.id,
-        signing_algo=deployment.gateway.signer.signing_algo,
-        api_key=options.api_key,
-        base_url=options.base_url,
-        http_client=options.http_client,
-    )
     verified = await verify_response(
         receipt,
         gateway=deployment.gateway,
         models=deployment.models,
-        signature=signature,
+        api_key=options.api_key,
+        base_url=options.base_url,
+        http_client=options.http_client,
     )
     print(f'Verified {verified.signature_kind} streaming response.')
 

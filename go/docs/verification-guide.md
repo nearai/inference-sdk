@@ -42,12 +42,9 @@ For [standalone inference](./api-reference.md#standalone-inference), call
 `Gateway.SPKIFingerprint` for TLS pinning and its `ModelKey` for routing or
 E2EE. Set `ChatCompletionOptions.Receipt` to a fresh receipt for each
 call. After reading the reply, pass the verified Gateway and model reports
-to `nearai.VerifyResponse(ctx, receipt, verifyOptions)`. By default it fetches
-the signature. For an offline check, pass a signature from
-`nearai.FetchCompletionSignature` or an earlier verification in
-`verifyOptions.Signature`. Both modes work with JSON and streams.
+to `nearai.VerifyResponse(ctx, receipt, verifyOptions)`.
 The [standalone example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
-shows online verification for JSON and a separate lookup for the stream.
+uses the same signature lookup for JSON and streaming responses.
 
 ## Verify a deployment before Chat
 

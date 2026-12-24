@@ -79,7 +79,7 @@ request directly. An API key is enough for plaintext Chat. For E2EE, call
 The [standalone example](../examples/example-go/cmd/chat-completions-standalone/main.go)
 reuses the verified deployment for JSON and streaming, with a separate
 `ResponseReceipt` for each call. `nearai.VerifyResponse` fetches the signature
-by default. Set `VerifyResponseOptions.Signature` to verify offline.
+and checks the receipt.
 
 ## Client configuration
 

@@ -87,19 +87,10 @@ async fn run_streaming_example(
     let stream = create_chat_completion_stream(chat_params_for(model), options).await?;
     // Streamed text is provisional until the stream ends and the receipt verifies.
     display_chat_stream(stream).await?;
-    // Fetch the signature once, then verify the receipt offline.
-    let signature = fetch_completion_signature(
-        connection,
-        CompletionSignatureQuery {
-            completion_id: receipt.id()?,
-            signing_algo: Some(deployment.gateway.evidence.signer.signing_algo),
-        },
-    )
-    .await?;
     let verified = verify_response(
         &receipt,
         VerifyResponseOptions {
-            signature: SignatureSource::Offline(&signature),
+            signature: SignatureSource::Online(connection),
             gateway: &deployment.gateway,
             models: &deployment.models,
         },

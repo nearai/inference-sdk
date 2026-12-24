@@ -1,9 +1,16 @@
-use example_rs::utils::{gateway, golden_model, Result};
+use example_rs::utils::{api_key, chat_params_for, gateway, golden_model, Result};
 use nearai_inference_sdk::*;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let materials = fetch_attestation_materials().await?;
+    let chat = std::env::args().any(|arg| arg == "--chat");
+    let chat_key = if chat { Some(api_key()?) } else { None };
+    let cloud = CloudApiOptions {
+        base_url: gateway(),
+        ..Default::default()
+    };
+    let model = golden_model();
+    let materials = fetch_attestation_materials(&model, &cloud).await?;
     let (gateway, models) = verify_attestations_offline(materials).await?;
 
     // The verified reports determine which Compose files to download.
@@ -15,6 +22,26 @@ async fn main() -> Result<()> {
     .await?;
     let result = verify_golden_measurements_offline(&gateway, &models, files).await?;
     println!("{result:#?}");
+
+    if let Some(key) = chat_key {
+        let connection = CloudApiOptions {
+            api_key: Some(key),
+            ..cloud
+        };
+        let (receipt, signature) =
+            fetch_response_materials(&model, &connection, gateway.evidence.signer.signing_algo)
+                .await?;
+        let verified = verify_response(
+            &receipt,
+            VerifyResponseOptions {
+                signature: SignatureSource::Offline(&signature),
+                gateway: &gateway,
+                models: &models,
+            },
+        )
+        .await?;
+        println!("Verified {:?} response offline.", verified.signature_kind());
+    }
     Ok(())
 }
 
@@ -25,17 +52,14 @@ struct AttestationMaterials {
     model_binding: ModelClientBinding,
 }
 
-async fn fetch_attestation_materials() -> Result<AttestationMaterials> {
-    let cloud = CloudApiOptions {
-        base_url: gateway(),
-        ..Default::default()
-    };
+async fn fetch_attestation_materials(
+    model: &str,
+    cloud: &CloudApiOptions,
+) -> Result<AttestationMaterials> {
     let sources = HardwareSources::default();
     let gateway =
-        fetch_gateway_attestation(&cloud, GatewayAttestationFetchOptions::default()).await?;
-    let fetched =
-        fetch_model_attestations(&cloud, ModelAttestationFetchOptions::new(&golden_model()))
-            .await?;
+        fetch_gateway_attestation(cloud, GatewayAttestationFetchOptions::default()).await?;
+    let fetched = fetch_model_attestations(cloud, ModelAttestationFetchOptions::new(model)).await?;
     if fetched.attestations.is_empty() {
         return Err("No model attestation returned".into());
     }
@@ -91,4 +115,27 @@ async fn verify_golden_measurements_offline(
         files.compose_files,
     )?;
     Ok(verify_golden_measurements(gateway, models, Some(&catalog)).await?)
+}
+
+async fn fetch_response_materials(
+    model: &str,
+    cloud: &CloudApiOptions,
+    signing_algo: SigningAlgo,
+) -> Result<(ResponseReceipt, CompletionSignature)> {
+    let receipt = ResponseReceipt::new();
+    let options = ChatCompletionOptions {
+        connection: cloud.clone(),
+        receipt: Some(&receipt),
+        ..Default::default()
+    };
+    create_chat_completion(chat_params_for(model), options).await?;
+    let signature = fetch_completion_signature(
+        cloud,
+        CompletionSignatureQuery {
+            completion_id: receipt.id()?,
+            signing_algo: Some(signing_algo),
+        },
+    )
+    .await?;
+    Ok((receipt, signature))
 }

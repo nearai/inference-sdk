@@ -41,7 +41,7 @@ response before calling `verifyResponse`.
 [Standalone functions](./docs/api-reference.md#standalone-inference) send
 requests directly. Call `verifyDeployment` to obtain the model key and evidence.
 Pass a fresh receipt to each request. After reading the response, call
-`verifyResponse` to fetch its signature or supply `signature` to verify offline.
+`verifyResponse` to fetch the signature and check the receipt.
 
 ## Browsers
 

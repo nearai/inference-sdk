@@ -3,7 +3,6 @@ import {
   createChatCompletion,
   createPinnedTlsFetch,
   createResponseReceipt,
-  fetchCompletionSignature,
   verifyDeployment,
   verifyResponse,
 } from '@nearai/inference-sdk';
@@ -88,14 +87,8 @@ async function runStreamingExample(
   }
   process.stdout.write('\n');
 
-  // Fetch the signature separately so verification can run offline.
-  const signature = await fetchCompletionSignature({
-    ...connection,
-    completionId: receipt.id,
-    signingAlgo: gateway.signer.signingAlgo,
-  });
   const verified = await verifyResponse(receipt, {
-    signature,
+    ...connection,
     gateway,
     models,
   });
