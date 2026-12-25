@@ -47,13 +47,20 @@ export type E2eeEncryptionKey = ModelKey & {
   readonly associatedData?: Uint8Array;
 };
 
+export function canonicalReplyKey(replyKey: ModelKey) {
+  return {
+    suiteId: replyKey.signingAlgo === 'ecdsa' ? 1 : 2,
+    publicKey: canonicalPublicKeyBytes(replyKey),
+  };
+}
+
 /** Build the canonical reply-key prefix for v3 field AAD. */
 export function buildE2eeRequestAad(replyKey: ModelKey): Uint8Array {
-  const publicKey = canonicalPublicKeyBytes(replyKey);
+  const { suiteId, publicKey } = canonicalReplyKey(replyKey);
   return Buffer.concat([
     Buffer.from('nearai-e2ee-request-v3', 'utf8'),
-    Buffer.from([replyKey.signingAlgo === 'ecdsa' ? 1 : 2]),
-    Buffer.from(publicKey),
+    Buffer.from([suiteId]),
+    publicKey,
   ]);
 }
 

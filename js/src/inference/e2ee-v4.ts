@@ -13,6 +13,7 @@ import {
 } from '../utils/errors';
 import { drainSseRecords, parseSseFields, sseRecordRanges } from '../utils/sse';
 import {
+  canonicalReplyKey,
   decryptE2eeSymmetric,
   deriveHkdfSha256,
   type E2eeClientKeyPair,
@@ -26,7 +27,7 @@ import {
   encodeE2eeV4RequestFrame,
   encodeE2eeV4ResponseFrame,
 } from './e2ee-v4-frames';
-import { canonicalPublicKeyBytes, type ModelKey } from './model-key';
+import type { ModelKey } from './model-key';
 
 export const E2EE_V4_REQUEST_DOMAIN = 'nearai-e2ee-request-v4';
 export const E2EE_V4_RESPONSE_KEY_DOMAIN = 'nearai-e2ee-response-key-v4';
@@ -142,12 +143,11 @@ export function buildE2eeV4RequestAad({
   outerModel,
   outerStream,
 }: BuildE2eeV4RequestAadParams): Uint8Array {
-  const canonicalKey = canonicalPublicKeyBytes(replyKey);
-  const suiteId = replyKey.signingAlgo === 'ecdsa' ? 1 : 2;
+  const { suiteId, publicKey } = canonicalReplyKey(replyKey);
   return Buffer.concat([
     utf8(E2EE_V4_REQUEST_DOMAIN),
     Buffer.from([suiteId]),
-    Buffer.from(canonicalKey),
+    publicKey,
     Buffer.from([0]),
     utf8(endpointPath),
     Buffer.from([0]),
@@ -177,12 +177,11 @@ export function deriveE2eeV4ResponseKey({
   ) {
     throw decryptionFailed('response_key');
   }
-  const canonicalKey = canonicalPublicKeyBytes(replyKey);
-  const suiteId = replyKey.signingAlgo === 'ecdsa' ? 1 : 2;
+  const { suiteId, publicKey } = canonicalReplyKey(replyKey);
   const info = Buffer.concat([
     utf8(E2EE_V4_RESPONSE_KEY_DOMAIN),
     Buffer.from([suiteId]),
-    Buffer.from(canonicalKey),
+    publicKey,
     Buffer.from([0]),
     Buffer.from(requestNonce),
   ]);
@@ -222,14 +221,13 @@ export function buildE2eeV4ResponseAad({
   ) {
     throw decryptionFailed('response_aad');
   }
-  const canonicalKey = canonicalPublicKeyBytes(replyKey);
-  const suiteId = replyKey.signingAlgo === 'ecdsa' ? 1 : 2;
+  const { suiteId, publicKey } = canonicalReplyKey(replyKey);
   const seqBuf = Buffer.alloc(8);
   seqBuf.writeBigUInt64BE(BigInt(chunkSeq), 0);
   return Buffer.concat([
     utf8(E2EE_V4_RESPONSE_DOMAIN),
     Buffer.from([suiteId]),
-    Buffer.from(canonicalKey),
+    publicKey,
     Buffer.from([0]),
     Buffer.from(requestNonce),
     Buffer.from([0]),
