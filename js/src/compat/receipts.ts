@@ -1,4 +1,4 @@
-import { findModelAttestationsForSignature } from '../receipts/signers';
+import { findModelAttestationsForSignature } from '../response/signers';
 import type { FindModelAttestationsForSignatureParams } from '../types/cloud-api';
 import type { VerifiedModelAttestation } from '../types/verification';
 

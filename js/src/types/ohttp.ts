@@ -1,5 +1,5 @@
 import type * as v from 'valibot';
-import type { OhttpAttestationSchema } from '../schemas';
+import type { OhttpAttestationSchema } from '../schemas/attestation';
 import type { SigningIdentity } from './attestation-common';
 
 /** Wire-format OHTTP proof in Gateway attestation reports. */

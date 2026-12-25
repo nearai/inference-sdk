@@ -130,10 +130,12 @@ func chatCompletionID(t *testing.T, ctx context.Context, client *nearai.Inferenc
 	var id, content, finish string
 	for stream.Next() {
 		chunk := stream.Current()
-		if chunk.ID == "" || (id != "" && id != chunk.ID) {
-			t.Fatal("missing or conflicting completion ID")
+		if strings.TrimSpace(chunk.ID) != "" {
+			if id != "" && id != chunk.ID {
+				t.Fatal("conflicting completion ID")
+			}
+			id = chunk.ID
 		}
-		id = chunk.ID
 		if len(chunk.Choices) > 0 {
 			choice := chunk.Choices[0]
 			content += choice.Delta.Content

@@ -1,17 +1,21 @@
 # Go SDK API reference
 
 Use `InferenceClient` to reuse verified deployments and retain receipts by ID.
-For a single request, use a [package function](#standalone-inference).
+Use [package functions](#standalone-inference) to control when verification runs.
 
-| Client method | Package function | Result before `error` |
+| Client method | Package function | Result |
 | --- | --- | --- |
 | `client.VerifyDeployment` | `VerifyDeployment` | `AttestationVerificationResult` |
 | `client.Chat.Completions.New` | `NewChatCompletion` | `*ChatCompletion` |
+| `client.Chat.Completions.NewStreaming` | `NewChatCompletionStreaming` | `ChatCompletionsStream` |
 | `client.Embeddings.New` | `NewEmbedding` | `*CreateEmbeddingResponse` |
 | `client.Responses.New` | `NewResponse` | `*Response` |
+| `client.Responses.NewStreaming` | `NewResponseStreaming` | `ResponsesStream` |
 | `client.Messages.New` | `NewMessage` | `*Message` |
+| `client.Messages.NewStreaming` | `NewMessageStreaming` | `MessagesStream` |
 | `client.SystemOne` | `SystemOne` | `SystemOneDecision` |
 | `client.VerifyResponse` | `VerifyResponse` | `VerifiedCompletionResult` |
+| `client.HTTPClient()` | — | `*http.Client` |
 
 [Setup](#client-setup) · [Standalone calls](#standalone-inference) · [Inference](#inference-endpoints) · [Options](#client-options) · [Verification](#deployments-and-receipts)
 
@@ -44,9 +48,9 @@ endpoints below. [Provider setup](./verification-guide.md#use-the-official-opena
 
 ## Standalone inference
 
-The five inference functions send requests directly. They skip deployment
-attestation, model metadata and Golden Measurements. The following examples
-use the same connection settings and Chat parameters.
+Package functions send requests without fetching model metadata or checking
+attestations and Golden Measurements. Both examples use the same connection
+settings and Chat parameters.
 
 ```go
 connection := nearai.ClientOptions{APIKey: apiKey}

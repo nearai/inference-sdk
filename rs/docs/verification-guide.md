@@ -477,6 +477,9 @@ A bearer credential must have access to the completion's workspace. An HTTP
 lookup failure or `api.completion_signature_unavailable`, retry verification
 of the same ID or receipt. Resending the prompt creates another inference.
 
+Encrypted ML-DSA receipts have a separate budget of up to three signature
+lookups per verification. A rejected ML-DSA key ends the current call.
+
 `max_retries` defaults to zero extra attempts per Cloud request. To change
 only inference attempts, use `client.with_max_retries(n)` or set
 `options.request.max_retries` for a standalone call. A retry after a network

@@ -2,7 +2,7 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
-import { verifyEphemeralModelReportData } from '../src/attestation/model';
+import { verifyEphemeralModelReportData } from '../src/attestation/model-key';
 import { decodeEphemeralCandidates } from '../src/boundaries/cloud-api';
 import {
   createChatCompletion,
@@ -12,11 +12,12 @@ import {
   verifyDeployment,
 } from '../src/browser';
 import { createGatewayTransport } from '../src/browser/gateway';
-import { prepareE2eeV4Request } from '../src/inference/e2ee-request';
-import { resolveClientOptions } from '../src/inference/options';
-import { bindReceipt, verifyReceipt } from '../src/receipts/verify';
-import { Sessions } from '../src/session/deployment';
-import { nextCandidate } from '../src/session/gateway';
+import { Deployments } from '../src/client/deployments';
+import { resolveClientOptions } from '../src/client/options';
+import { bindReceipt } from '../src/client/target';
+import { nextCandidate } from '../src/deployment/session';
+import { prepareE2eeV4Request } from '../src/encryption/request';
+import { verifyReceipt } from '../src/response/verify';
 import {
   createTestGateway,
   inferenceClientOptions,
@@ -337,7 +338,7 @@ test.each(
   },
 );
 
-test('an interrupted key refusal retries by status without rotating', async () => {
+test('client.fetch retries an interrupted key refusal by status without rotating', async () => {
   const { status, body, next_body, max_retries, sends } =
     fixture.interrupted_rejection;
   const { client, request, gateway, pins, fetch } = await ephemeralChat(
@@ -359,9 +360,16 @@ test('an interrupted key refusal retries by status without rotating', async () =
     },
   );
   try {
-    await expect(
-      client.chat.completions.create(request, { maxRetries: max_retries }),
-    ).rejects.toMatchObject({ status });
+    const response = await client.fetch(
+      new URL('chat/completions', client.getBaseUrl()),
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(request),
+        maxRetries: max_retries,
+      },
+    );
+    expect(response.status).toBe(status);
     expect(pins).toHaveLength(sends);
     expect(pins[1]).toBe(pins[0]);
     expect(gateway.state.modelAttestationRequests).toBe(1);
@@ -371,7 +379,7 @@ test('an interrupted key refusal retries by status without rotating', async () =
 });
 
 function testSessions(options: InferenceClientOptions) {
-  return new Sessions(
+  return new Deployments(
     resolveClientOptions(options),
     createGatewayTransport(options.gatewayVerification),
   );
@@ -394,7 +402,7 @@ test('reports the first error after checking every failed ephemeral replica', as
       modelKeyMode: 'ephemeral',
       modelVerification: { verifiers: { cpu: { intel } } },
     });
-    await expect(sessions.verifyDeployment(model)).rejects.toMatchObject({
+    await expect(sessions.verify(model)).rejects.toMatchObject({
       failure: { code: 'quote.verification_failed' },
       cause: first,
       partialResult: { models: [] },
@@ -529,7 +537,7 @@ test.each([0, 1])(
           ).toString('hex'),
         };
         const verify = () =>
-          verifyReceipt(bindReceipt(session, 'gatewayOrModel'), {
+          verifyReceipt(bindReceipt(session, 'modelOnly'), {
             id: 'receipt',
             requestBody,
             responseBody,

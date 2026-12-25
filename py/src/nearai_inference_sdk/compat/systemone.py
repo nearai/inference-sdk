@@ -39,8 +39,6 @@ class InferenceSystemOne:
         """Pass result.decision_id to client.verify_response()."""
 
         client = self._client
-        if client._e2ee or client._ohttp:
-            raise _invalid_input('System One requires e2ee=False and ohttp=False')
         if 'stream' in request:
             raise _invalid_input('System One does not support streaming')
         try:

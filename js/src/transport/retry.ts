@@ -3,7 +3,7 @@ import {
   type ApiFailure,
   type SdkErrorOptions,
 } from '../utils/errors';
-import { backoff, retryAfter, wait } from './backoff';
+import { backoff, isNetworkFailure, retryAfter, wait } from './backoff';
 
 export function retryCount(value: number): number {
   if (!Number.isSafeInteger(value) || value < 0)
@@ -48,11 +48,17 @@ export class SendError extends ApiError {
   }
 }
 
-export function getRetryDelay(error: unknown) {
-  return error instanceof SendError ? error.delay : undefined;
+function getRetryDelay(error: unknown) {
+  if (!(error instanceof SendError)) return;
+  if (
+    error.failure.code === 'api.transport_failed' &&
+    !isNetworkFailure(error.cause)
+  )
+    return;
+  return error.delay;
 }
 
-export type RequestResult = { response: Response };
+export type RequestResult = { response: Response; retryable?: boolean };
 type RequestAttempt<T> = (attempt: number) => Promise<T>;
 type RequestRetryOptions = {
   failureDelay?: typeof getRetryDelay;
@@ -67,7 +73,8 @@ export function retryRequest<T extends RequestResult>(
 ): Promise<T> {
   return withRetries(maxRetries, signal, send, {
     failureDelay,
-    resultDelay({ response }) {
+    resultDelay({ response, retryable }) {
+      if (retryable === false) return;
       const delay = responseDelay(response, extraStatuses);
       if (delay !== undefined)
         void response.body?.cancel().catch(() => undefined);

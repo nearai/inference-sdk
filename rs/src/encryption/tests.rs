@@ -1,0 +1,579 @@
+use super::*;
+use serde_json::json;
+fn fixed_key(algo: SigningAlgo) -> (ResponseKey, ModelKey) {
+    let seed = [7; 32];
+    match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
+        SigningAlgo::Ed25519 => {
+            let hash = Sha512::digest(seed);
+            let scalar: [u8; 32] = hash[..32].try_into().unwrap();
+            (
+                ResponseKey::Ed25519(x25519_dalek::StaticSecret::from(scalar)),
+                ModelKey {
+                    xwing: None,
+                    key_mode: None,
+                    signing_algo: algo,
+                    public_key: hex::encode(
+                        ed25519_dalek::SigningKey::from_bytes(&seed)
+                            .verifying_key()
+                            .as_bytes(),
+                    ),
+                },
+            )
+        }
+        SigningAlgo::Ecdsa => {
+            let secret = k256::SecretKey::from_slice(&seed).unwrap();
+            let public_key = hex::encode(&secret.public_key().to_sec1_point(false).as_bytes()[1..]);
+            (
+                ResponseKey::Ecdsa(secret),
+                ModelKey {
+                    xwing: None,
+                    key_mode: None,
+                    signing_algo: algo,
+                    public_key,
+                },
+            )
+        }
+    }
+}
+#[test]
+fn decrypts_python_wire_vectors_and_rejects_tampering() {
+    let fixtures: Value =
+        serde_json::from_str(include_str!("../../test-fixtures/e2ee-python.json")).unwrap();
+    for case in fixtures["cases"].as_array().unwrap() {
+        let algo = if case["algorithm"] == "ed25519" {
+            SigningAlgo::Ed25519
+        } else {
+            SigningAlgo::Ecdsa
+        };
+        let (key, model) = fixed_key(algo);
+        assert_eq!(model.public_key, case["public_key"]);
+        let ciphertext = case["ciphertext"].as_str().unwrap();
+        assert_eq!(key.decrypt(ciphertext).unwrap(), case["plaintext"]);
+        let mut bytes = hex::decode(ciphertext).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            key.decrypt(&hex::encode(bytes)).unwrap_err().code(),
+            "e2ee.decryption_failed"
+        );
+        assert_eq!(
+            key.decrypt(&encrypt("Rust → Python-compatible wire", &model).unwrap())
+                .unwrap(),
+            "Rust → Python-compatible wire"
+        );
+    }
+}
+#[test]
+fn e2ee_request_encoding_and_field_errors() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../../test-fixtures/e2ee-requests.json")).unwrap();
+    let (_, key) = fixed_key(SigningAlgo::Ed25519);
+    for version in [E2eeVersion::V3, E2eeVersion::V4] {
+        let prepare = |body: Vec<u8>| {
+            let mut request = reqwest::Request::new(
+                reqwest::Method::POST,
+                "https://gateway.test/v1/chat/completions".parse().unwrap(),
+            );
+            *request.body_mut() = Some(body.into());
+            prepare_e2ee_chat_request_with_version(request, &key, version)
+        };
+        for case in cases["invalidJSON"].as_array().unwrap() {
+            let bytes = match case["hex"].as_str() {
+                Some(raw) => hex::decode(raw).unwrap(),
+                None => case["body"].as_str().unwrap().as_bytes().to_vec(),
+            };
+            let Err(InferenceError::Api(ApiError::InvalidInput { reason, .. })) = prepare(bytes)
+            else {
+                panic!("expected invalid input for {}", case["name"]);
+            };
+            assert_eq!(reason, case["reason"], "{}", case["name"]);
+        }
+        let prepared =
+            prepare(b"\xef\xbb\xbf{\"model\":\"test-model\",\"messages\":[]}".to_vec()).unwrap();
+        let error = prepared
+            .decrypt_json(b"{\"choices\":[],\"value\":\"\xff\"}")
+            .unwrap_err();
+        assert_eq!(error.code(), "api.invalid_response");
+        if version == E2eeVersion::V3 {
+            for case in cases["invalidV3Fields"].as_array().unwrap() {
+                let mut request = case["body"].clone();
+                request["model"] = json!("test-model");
+                let Err(InferenceError::Api(ApiError::InvalidInput { field, reason, .. })) =
+                    prepare(serde_json::to_vec(&request).unwrap())
+                else {
+                    panic!("expected invalid field {}", case["field"]);
+                };
+                assert_eq!(field, case["field"]);
+                assert_eq!(reason, "unsupported_value");
+            }
+        }
+    }
+}
+
+#[test]
+fn encrypts_supported_fields_without_changing_routing_or_unknown_fields() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        let (key, model_key) = fixed_key(algo);
+        let original = json!({
+            "model": "vendor/model",
+            "messages": [{
+                "role": "user", "name": "Alice", "content": [{"type": "text", "text": "secret"}],
+                "reasoning_content": "analysis", "reasoning": "thought", "refusal": "no",
+                "audio": {"data": "audio", "format": "wav"},
+                "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "run", "arguments": "{}"}}],
+                "function_call": {"name": "legacy", "arguments": "[]"}, "unknown": "preserved"
+            }, {"role": "assistant", "content": "answer"}],
+            "tools": [{"type": "function", "function": {"name": "run", "description": "desc", "parameters": {"type": "object"}}}],
+            "tool_choice": {"type": "function", "function": {"name": "run"}},
+            "function_call": {"name": "legacy"}, "temperature": 0.5, "metadata": {"tag": "public"}
+        });
+        let mut request = reqwest::Request::new(
+            reqwest::Method::POST,
+            "https://example.com/v1/chat/completions".parse().unwrap(),
+        );
+        *request.body_mut() = Some(original.to_string().into());
+        let prepared =
+            prepare_e2ee_chat_request_with_version(request, &model_key, E2eeVersion::V3).unwrap();
+        let aad = request_aad(
+            algo,
+            prepared.request.headers()["x-client-pub-key"]
+                .to_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let mut encrypted: Value =
+            serde_json::from_slice(prepared.request.body().unwrap().as_bytes().unwrap()).unwrap();
+        // Every protected field must independently decrypt to its original
+        // value. Comparing the complete object also protects routing and
+        // extension fields from accidental transformation.
+        for (path, field) in [
+            ("/messages/0/name", "messages[].name"),
+            (
+                "/messages/0/reasoning_content",
+                "messages[].reasoning_content",
+            ),
+            ("/messages/0/reasoning", "messages[].reasoning"),
+            ("/messages/0/refusal", "messages[].refusal"),
+            ("/messages/0/audio/data", "messages[].audio.data"),
+            (
+                "/messages/0/tool_calls/0/function/name",
+                "messages[].tool_calls[].function.name",
+            ),
+            (
+                "/messages/0/tool_calls/0/function/arguments",
+                "messages[].tool_calls[].function.arguments",
+            ),
+            (
+                "/messages/0/function_call/name",
+                "messages[].function_call.name",
+            ),
+            (
+                "/messages/0/function_call/arguments",
+                "messages[].function_call.arguments",
+            ),
+            ("/messages/1/content", "messages[].content"),
+            ("/tools/0/function/name", "tools[].function.name"),
+            (
+                "/tools/0/function/description",
+                "tools[].function.description",
+            ),
+            ("/tool_choice/function/name", "tool_choice.function.name"),
+            ("/function_call/name", "function_call.name"),
+        ] {
+            let value = encrypted.pointer_mut(path).unwrap();
+            assert_ne!(value, original.pointer(path).unwrap(), "{algo}: {path}");
+            *value = Value::String(
+                key.decrypt_with_aad(value.as_str().unwrap(), &field_aad(&aad, field))
+                    .unwrap(),
+            );
+        }
+        for (path, field) in [
+            ("/messages/0/content", "messages[].content"),
+            (
+                "/tools/0/function/parameters",
+                "tools[].function.parameters",
+            ),
+        ] {
+            let value = encrypted.pointer_mut(path).unwrap();
+            *value = serde_json::from_str(
+                &key.decrypt_with_aad(value.as_str().unwrap(), &field_aad(&aad, field))
+                    .unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(encrypted, original, "{algo}");
+    }
+}
+#[test]
+fn decrypts_tools_reasoning_audio_and_logprobs() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        for streaming in [false, true] {
+            let (key, model_key) = fixed_key(algo);
+            let message_field = if streaming { "delta" } else { "message" };
+            let mut message = json!({
+                "role": "assistant", "content": "answer", "reasoning_content": "analysis",
+                "reasoning": "thought", "refusal": "no", "audio": {"data": "audio", "id": "audio-1"},
+                "tool_calls": [{"id": "call-1", "type": "function", "function": {"name": "run", "arguments": "{}"}}],
+                "function_call": {"name": "legacy", "arguments": "[]"}, "unknown": "preserved"
+            });
+            if streaming {
+                message["nearai_tool_result"] = json!({"output": "output", "id": "result-1"});
+            }
+            let original = json!({"id": "chat-1", "choices": [{
+                "index": 0, message_field: message, "finish_reason": "stop",
+                "logprobs": {
+                    "content": [{"token": "word", "bytes": [1, 2, 3], "logprob": -0.1,
+                        "top_logprobs": [{"token": "other", "bytes": [4], "logprob": -0.2}]}],
+                    "refusal": [{"token": "no", "bytes": [5], "logprob": -0.3}]
+                }
+            }, {"index": 1, message_field: {"content": [{"type": "text", "text": "part"}]}}]});
+            let mut encrypted = original.clone();
+            for suffix in [
+                "content",
+                "reasoning_content",
+                "reasoning",
+                "refusal",
+                "audio/data",
+                "tool_calls/0/function/name",
+                "tool_calls/0/function/arguments",
+                "function_call/name",
+                "function_call/arguments",
+            ] {
+                let path = format!("/choices/0/{message_field}/{suffix}");
+                let value = encrypted.pointer_mut(&path).unwrap();
+                *value = Value::String(encrypt(value.as_str().unwrap(), &model_key).unwrap());
+            }
+            let path = format!("/choices/1/{message_field}/content/0/text");
+            encrypted
+                .pointer_mut(&path)
+                .unwrap()
+                .clone_from(&json!(encrypt("part", &model_key).unwrap()));
+            if streaming {
+                encrypted["choices"][0][message_field]["nearai_tool_result"]["output"] =
+                    json!(encrypt("output", &model_key).unwrap());
+            }
+            for path in [
+                "/choices/0/logprobs/content/0",
+                "/choices/0/logprobs/content/0/top_logprobs/0",
+                "/choices/0/logprobs/refusal/0",
+            ] {
+                let entry = encrypted.pointer_mut(path).unwrap();
+                entry["token"] =
+                    json!(encrypt(entry["token"].as_str().unwrap(), &model_key).unwrap());
+                entry["bytes"] = json!(encrypt(&entry["bytes"].to_string(), &model_key).unwrap());
+            }
+            decrypt_response(&mut encrypted, &key, streaming).unwrap();
+            assert_eq!(encrypted, original, "{algo}, streaming={streaming}");
+        }
+    }
+}
+#[test]
+fn each_prepared_request_has_fresh_key_and_replaces_encryption_headers() {
+    for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
+        let (_, model) = fixed_key(algo);
+        let request = || {
+            let mut r = reqwest::Request::new(
+                reqwest::Method::POST,
+                "https://example.com/v1/chat/completions".parse().unwrap(),
+            );
+            *r.body_mut() = Some(
+                json!({"model":"vendor/model","messages":[{"content":"private"}]})
+                    .to_string()
+                    .into(),
+            );
+            for (n, v) in [
+                ("content-length", "1"),
+                ("x-client-pub-key", "attacker"),
+                ("x-encryption-version", "99"),
+                ("digest", "stale"),
+            ] {
+                r.headers_mut().insert(n, v.parse().unwrap());
+            }
+            r
+        };
+        let a = prepare_e2ee_chat_request_with_version(request(), &model, E2eeVersion::V3).unwrap();
+        let b = prepare_e2ee_chat_request_with_version(request(), &model, E2eeVersion::V3).unwrap();
+        assert_ne!(
+            a.request.headers()["x-client-pub-key"],
+            b.request.headers()["x-client-pub-key"]
+        );
+        assert!(!a.request.headers().contains_key("digest"));
+        assert!(!a.request.headers().contains_key("content-length"));
+        assert_eq!(a.request.headers()["x-encryption-version"], "3");
+        let response_key = ModelKey {
+            xwing: None,
+            key_mode: None,
+            signing_algo: algo,
+            public_key: a.request.headers()["x-client-pub-key"]
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        };
+        let response = json!({"id": "chat-1", "choices": [{"message": {
+            "content": encrypt("only request A can read this", &response_key).unwrap()
+        }}]})
+        .to_string();
+        assert_eq!(
+            a.decrypt_json(response.as_bytes()).unwrap()["choices"][0]["message"]["content"],
+            "only request A can read this"
+        );
+        assert_eq!(
+            b.decrypt_json(response.as_bytes()).unwrap_err().code(),
+            "e2ee.decryption_failed"
+        );
+    }
+}
+#[tokio::test]
+async fn decrypted_sse_propagates_source_and_decoding_errors() {
+    use futures_util::StreamExt;
+
+    for (chunk, expected) in [
+        (
+            Err(protocol("test.source", "source failed").into()),
+            "test.source",
+        ),
+        (
+            Ok(bytes::Bytes::from_static(b"data: \xff\n\n")),
+            "api.invalid_response",
+        ),
+        (
+            Ok(bytes::Bytes::from_static(b"data: {\n\n")),
+            "api.invalid_response",
+        ),
+        (
+            Ok(bytes::Bytes::from_static(
+                b"data: {\"id\":\"chat-1\",\"choices\":[{\"delta\":{\"content\":\"bad\"}}]}\n\n",
+            )),
+            "e2ee.decryption_failed",
+        ),
+    ] {
+        let (key, _) = fixed_key(SigningAlgo::Ed25519);
+        let prepared = PreparedE2eeRequest {
+            request: reqwest::Request::new(
+                reqwest::Method::POST,
+                "https://example.com".parse().unwrap(),
+            ),
+            ctx: ResponseContext::V3(key),
+        };
+        let source = Box::pin(futures_util::stream::iter([chunk]));
+        let mut output = prepared.decrypt_sse(source);
+        assert_eq!(output.next().await.unwrap().unwrap_err().code(), expected);
+        assert!(output.next().await.is_none());
+    }
+}
+
+#[tokio::test]
+async fn incomplete_record_rejects_invalid_utf8_but_preserves_interruptions_mid_character() {
+    use futures_util::StreamExt;
+
+    let (_, model) = fixed_key(SigningAlgo::Ed25519);
+    for version in [E2eeVersion::V3, E2eeVersion::V4] {
+        for (part, expected) in [
+            (&b"data: \xff"[..], "api.invalid_response"),
+            (&b"data: \xe2"[..], "test.interrupted"),
+        ] {
+            let mut request = reqwest::Request::new(
+                reqwest::Method::POST,
+                "https://example.test/v1/chat/completions".parse().unwrap(),
+            );
+            *request.body_mut() = Some(r#"{"model":"test","stream":true}"#.into());
+            let prepared =
+                prepare_e2ee_chat_request_with_version(request, &model, version).unwrap();
+            let source = futures_util::stream::iter([
+                Ok(bytes::Bytes::from_static(part)),
+                Err(protocol("test.interrupted", "source failed").into()),
+            ]);
+            let mut output = prepared.decrypt_sse(Box::pin(source));
+            assert_eq!(output.next().await.unwrap().unwrap_err().code(), expected);
+        }
+    }
+}
+#[tokio::test]
+async fn decrypts_fragmented_sse_and_preserves_controls_and_newlines() {
+    use futures_util::StreamExt;
+    let (_, model) = fixed_key(SigningAlgo::Ed25519);
+    let ciphertext = encrypt("🌍", &model).unwrap();
+    let source=format!("\u{feff}: heartbeat\r\nid: event-1\r\nevent: error\r\nevent: message\r\ndata: {{\"id\":\"chat-1\",\r\ndata: \"choices\":[{{\"delta\":{{\"content\":\"{ciphertext}\"}}}}]}}\r\n\r\ndata: [DONE]\n\ndata: ignored after [DONE]\n\n");
+    let raw = [source.as_bytes(), &[0xff, 0xfe]].concat();
+    for chunk_size in [1, raw.len()] {
+        let prepared = PreparedE2eeRequest {
+            request: reqwest::Request::new(
+                reqwest::Method::POST,
+                "https://example.com".parse().unwrap(),
+            ),
+            ctx: ResponseContext::V3(fixed_key(SigningAlgo::Ed25519).0),
+        };
+        let chunks: Vec<_> = raw
+            .chunks(chunk_size)
+            .map(|chunk| Ok(bytes::Bytes::copy_from_slice(chunk)))
+            .collect();
+        let input = Box::pin(futures_util::stream::iter(chunks));
+        let mut output = prepared.decrypt_sse(input);
+        let mut bytes = Vec::new();
+        while let Some(chunk) = output.next().await {
+            bytes.extend_from_slice(&chunk.unwrap());
+        }
+        assert!(bytes.ends_with(&[0xff, 0xfe]));
+        let output = std::str::from_utf8(&bytes[..bytes.len() - 2]).unwrap();
+        assert!(output
+            .starts_with(": heartbeat\r\nid: event-1\r\nevent: error\r\nevent: message\r\ndata: "));
+        assert!(output.contains("🌍"));
+        assert!(output.ends_with("\r\n\r\ndata: [DONE]\n\ndata: ignored after [DONE]\n\n"));
+    }
+}
+#[test]
+fn v3_vectors_and_strict_responses() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../test-fixtures/e2ee-v3.json")).unwrap();
+    for vector in fixture["vectors"].as_array().unwrap() {
+        let algo = if vector["signing_algo"] == "ecdsa" {
+            SigningAlgo::Ecdsa
+        } else {
+            SigningAlgo::Ed25519
+        };
+        let seed = hex::decode(vector["model_secret"].as_str().unwrap()).unwrap();
+        let key = match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
+            SigningAlgo::Ecdsa => ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap()),
+            SigningAlgo::Ed25519 => {
+                let hash = Sha512::digest(&seed);
+                ResponseKey::Ed25519(x25519_dalek::StaticSecret::from(
+                    <[u8; 32]>::try_from(&hash[..32]).unwrap(),
+                ))
+            }
+        };
+        let public = vector["reply_public"].as_str().unwrap();
+        let aad = field_aad(
+            &request_aad(algo, public).unwrap(),
+            vector["field"].as_str().unwrap(),
+        );
+        assert_eq!(hex::encode(&aad), vector["aad"]);
+        let cipher = vector["ciphertext"].as_str().unwrap();
+        assert_eq!(
+            key.decrypt_with_aad(cipher, &aad).unwrap(),
+            vector["plaintext"]
+        );
+        if algo == SigningAlgo::Ecdsa {
+            assert_eq!(
+                field_aad(
+                    &request_aad(algo, &public[2..]).unwrap(),
+                    vector["field"].as_str().unwrap()
+                ),
+                aad
+            );
+        }
+        let model = ModelKey {
+            xwing: None,
+            key_mode: None,
+            signing_algo: algo,
+            public_key: vector["model_public"].as_str().unwrap().into(),
+        };
+        let encrypted =
+            encrypt_with_aad(vector["plaintext"].as_str().unwrap(), &model, &aad).unwrap();
+        assert_eq!(
+            key.decrypt_with_aad(&encrypted, &aad).unwrap(),
+            vector["plaintext"]
+        );
+        let mut suite = aad.clone();
+        suite[22] = 255;
+        for wrong in [
+            vec![],
+            suite,
+            field_aad(
+                &request_aad(algo, &model.public_key).unwrap(),
+                "messages[].content",
+            ),
+            field_aad(
+                &request_aad(algo, public).unwrap(),
+                "tool_choice.function.name",
+            ),
+        ] {
+            assert!(key.decrypt_with_aad(cipher, &wrong).is_err());
+        }
+        for mut body in [
+            json!({"choices":[{"message":{},"logprobs":{"content":[{"bytes":[115]}]}}]}),
+            json!({"choices":[{"message":{"tool_calls":[{"function":{"arguments":"{}"}}]}}]}),
+            json!({"choices":[{"message":{"tool_calls":[{"function":{"arguments":{"secret":true}}}]}}]}),
+        ] {
+            assert!(decrypt_response(&mut body, &key, false).is_err());
+        }
+    }
+}
+
+#[test]
+fn v3_validates_rich_content_parts() {
+    for algo in [SigningAlgo::Ecdsa, SigningAlgo::Ed25519] {
+        let (key, model) = fixed_key(algo);
+        let part = json!({"type": "text", "text": encrypt("answer", &model).unwrap()});
+        for streaming in [false, true] {
+            let field = if streaming { "delta" } else { "message" };
+            let mut body = json!({"choices": [{field: {"content": [part]}}]});
+            decrypt_response(&mut body, &key, streaming).unwrap();
+            assert_eq!(
+                body["choices"][0][field]["content"],
+                json!([{"type":"text","text":"answer"}])
+            );
+            let mut empty = json!({"choices": [{field: {"content": []}}]});
+            decrypt_response(&mut empty, &key, streaming).unwrap();
+            assert_eq!(empty["choices"][0][field]["content"], json!([]));
+            for invalid in [
+                json!("plaintext"),
+                json!(0),
+                json!(true),
+                Value::Null,
+                json!(["nested"]),
+            ] {
+                let mut body = json!({"choices": [{field: {"content": [part, invalid]}}]});
+                assert_eq!(
+                    decrypt_response(&mut body, &key, streaming)
+                        .unwrap_err()
+                        .code(),
+                    "e2ee.decryption_failed"
+                );
+            }
+        }
+    }
+}
+#[tokio::test]
+async fn v3_rejects_malformed_response_containers_in_json_and_sse() {
+    use futures_util::StreamExt;
+    for algo in [SigningAlgo::Ecdsa, SigningAlgo::Ed25519] {
+        for mut choice in [
+            json!({"message":{"tool_calls":{"function":{"arguments":"plaintext"}}}}),
+            json!({"message":{"tool_calls":[null]}}),
+            json!({"message":{"tool_calls":[{"function":["plaintext"]}]}}),
+            json!({"message":{"audio":[{"data":"plaintext"}]}}),
+            json!({"message":{"function_call":["plaintext"]}}),
+            json!({"logprobs":[]}),
+            json!({"logprobs":{"content":{"token":"plaintext"}}}),
+            json!({"logprobs":{"content":[null]}}),
+            json!({"logprobs":{"content":[{"top_logprobs":{"token":"plaintext"}}]}}),
+        ] {
+            let (key, _) = fixed_key(algo);
+            let prepared = PreparedE2eeRequest {
+                request: reqwest::Request::new(
+                    reqwest::Method::POST,
+                    "https://example.test".parse().unwrap(),
+                ),
+                ctx: ResponseContext::V3(key),
+            };
+            let body = json!({"id":"chat-containers","choices":[choice.clone()]});
+            assert!(
+                prepared.decrypt_json(body.to_string().as_bytes()).is_err(),
+                "accepted malformed container: {body}"
+            );
+            if let Some(message) = choice.as_object_mut().unwrap().remove("message") {
+                choice["delta"] = message;
+            }
+            let chunk = json!({"id":"chat-containers","choices":[choice]});
+            let input = Box::pin(futures_util::stream::iter([Ok(bytes::Bytes::from(
+                format!("data: {chunk}\n\n"),
+            ))]));
+            let mut output = prepared.decrypt_sse(input);
+            assert!(output.next().await.unwrap().is_err());
+        }
+        let (key, _) = fixed_key(algo);
+        let mut valid = json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call-1"}],"audio":null},"logprobs":null}]});
+        decrypt_response(&mut valid, &key, true).unwrap();
+    }
+}

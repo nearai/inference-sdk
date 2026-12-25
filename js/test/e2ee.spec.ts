@@ -6,8 +6,8 @@ import {
   createE2eeClientKeyPair,
   decryptE2eeText,
   encryptE2eeText,
-} from '../src/inference/e2ee';
-import { createE2eeChatSseTransform } from '../src/inference/e2ee-chat';
+} from '../src/encryption/classical';
+import { createE2eeChatSseTransform } from '../src/encryption/v3/chat';
 
 const serverCiphertext =
   '07a37cbc142093c8b755dc1b10e86cb426374ad16aa853ed0bdfc0b2b86d1c7ca0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b743d22a6968fbbdf88cd066c79b3dacd53a6991f06ce8c564e03b7eb60e2376';

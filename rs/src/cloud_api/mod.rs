@@ -8,6 +8,7 @@ pub use metadata::*;
 pub use signature::*;
 
 use crate::{
+    transport::retry::{Attempt, RetryDelay},
     utils::errors::{invalid_api_input, ApiError, ApiResource, ApiTransportReason},
     utils::sha256,
 };
@@ -168,7 +169,7 @@ async fn get_cloud_api_response(
     };
     let mut index = 0;
     loop {
-        let mut attempt = crate::transport::retry::Attempt::default();
+        let mut attempt = Attempt::default();
         let request = http_client.get(url.clone()).headers(headers.clone());
         let result = read_response(
             request,
@@ -194,7 +195,7 @@ async fn read_response(
     request: reqwest::RequestBuilder,
     resource: ApiResource,
     capture_peer: bool,
-    attempt: &mut crate::transport::retry::Attempt,
+    attempt: &mut Attempt,
     bounded: bool,
 ) -> Result<CloudApiResponse, ApiError> {
     let response = request
@@ -218,14 +219,14 @@ async fn read_response(
     let peer_spki_fingerprint = capture_peer
         .then(|| peer_spki_fingerprint(&response))
         .flatten();
-    let allow_retry = response
-        .headers()
-        .get("x-should-retry")
-        .is_none_or(|v| v != "false");
+    let mut retry_delay = RetryDelay::from_headers(response.headers());
     let mut response = response;
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|err| {
         attempt.transport(err, resource);
+        if attempt.delay.is_some() {
+            attempt.delay = retry_delay.take();
+        }
         ApiError::Transport {
             resource,
             reason: ApiTransportReason::ResponseBody,
@@ -242,7 +243,7 @@ async fn read_response(
         .to_owned();
     Ok(CloudApiResponse {
         body,
-        allow_retry,
+        retry_delay,
         peer_spki_fingerprint,
     })
 }
@@ -294,7 +295,7 @@ fn peer_spki_fingerprint(response: &reqwest::Response) -> Option<String> {
 }
 
 pub(crate) struct CloudApiResponse {
-    allow_retry: bool,
+    retry_delay: Option<RetryDelay>,
     pub body: String,
     pub peer_spki_fingerprint: Option<String>,
 }

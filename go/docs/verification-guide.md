@@ -479,16 +479,17 @@ existing receipt. Never resend the prompt just to obtain a signature.
 `MaxRetries` defaults to zero extra attempts. Standalone deployment checks,
 inference and signature lookups each take their own retry budget. Use
 `nearai.WithMaxRetries(ctx, n)` for a standalone Cloud API fetch or
-inference request. The OpenAI and Anthropic
-`option.WithMaxRetries(n)` settings also work on their corresponding native
-resource calls.
+inference request. OpenAI and Anthropic apply their own retry and timeout
+policies to their inference methods. Override the count for one call with
+the provider’s `option.WithMaxRetries(n)`.
 
 Encrypted ML-DSA verification makes up to three signature lookup attempts
 in total. This budget is independent of `MaxRetries`. An explicit
 `x-should-retry: false` stops the lookup early.
 
-Cloud requests can retry transient network errors and HTTP 408, 409, 429
-and 5xx. Model metadata, reports and signature lookups also retry 425.
+`client.HTTPClient()`, System One, deployment checks and signature lookups
+retry transient network errors and HTTP 408, 409, 429 and 5xx. Model metadata,
+reports and signature lookups also retry 425.
 Signature lookups can retry 404. `x-should-retry` overrides the status
 decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
 stop retries. Retrying inference can duplicate a request the server already

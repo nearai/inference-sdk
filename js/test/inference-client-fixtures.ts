@@ -3,25 +3,27 @@ import { createHash } from 'node:crypto';
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
 import type { TdxQuoteVerificationResult } from '../src/browser';
+import type { InferenceClientBaseOptions } from '../src/client/inference-client';
 import {
   buildE2eeFieldAad,
   buildE2eeRequestAad,
   decryptE2eeBytesWithSharedSecret,
   decryptE2eeText as decryptE2eeValue,
   encryptE2eeText as encryptE2eeValue,
-} from '../src/inference/e2ee';
+} from '../src/encryption/classical';
 import {
   buildE2eeV4RequestAad,
+  encryptE2eeV4Blob,
+} from '../src/encryption/v4/classical';
+import { decodeE2eeV4RequestFrame } from '../src/encryption/v4/frames';
+import {
   E2EE_V4_FRAME_KIND_STREAM_END,
   E2EE_V4_FRAME_KIND_STREAM_EVENT,
-  encryptE2eeV4Blob,
-} from '../src/inference/e2ee-v4';
-import { decodeE2eeV4RequestFrame } from '../src/inference/e2ee-v4-frames';
+} from '../src/encryption/v4/protocol';
 import {
   InferenceClient as NodeInferenceClient,
   type InferenceClientOptions as NodeInferenceClientOptions,
 } from '../src/node';
-import type { InferenceClientBaseOptions } from '../src/inference-client';
 import * as nodeHttps from '../src/node/https';
 import type { JsonObject } from '../src/types/shared';
 import {
@@ -601,6 +603,56 @@ export function chatRequest(body: Record<string, unknown>): RequestInit {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, ...body }),
   };
+}
+
+type ChatResponseBuilder = (request: Request, body: Uint8Array) => Uint8Array;
+
+export function signedChatResponse(
+  responseBytes: Uint8Array | ChatResponseBuilder,
+  contentType = 'text/event-stream',
+  stream?: ReadableStream<Uint8Array>,
+) {
+  const gateway = createTestGateway();
+  let signature: Record<string, string>;
+  let signatureCalls = 0;
+  let sends = 0;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === '/v1/chat/completions') {
+      sends++;
+      const body = new Uint8Array(await request.arrayBuffer());
+      const wire =
+        typeof responseBytes === 'function'
+          ? responseBytes(request, body)
+          : responseBytes;
+      signature = gateway.createProviderSignature(body, wire);
+      return new Response(stream ?? Buffer.from(wire), {
+        headers: { 'content-type': contentType },
+      });
+    }
+    if (path.startsWith('/v1/signature/')) {
+      signatureCalls++;
+      return jsonResponse(signature);
+    }
+    return gateway.fetch(request);
+  });
+  return {
+    gateway,
+    sends: () => sends,
+    signatureCalls: () => signatureCalls,
+  };
+}
+
+export function mockProviderSignatures(gateway: TestGateway): void {
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(createSignatureFetch(gateway));
+}
+
+export function isChatCompletionRequest(input: RequestInfo | URL): boolean {
+  const url = input instanceof Request ? input.url : input.toString();
+  return new URL(url).pathname === '/v1/chat/completions';
 }
 
 export function createSignatureFetch(

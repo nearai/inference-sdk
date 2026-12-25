@@ -136,8 +136,8 @@ func (c *inference) sendSystemOne(ctx context.Context, model string, body []byte
 	req.Header = headers.Clone()
 	res, err := c.execute(&inferenceRequest{
 		original: req, endpoint: systemOneEndpoint, model: model, body: body,
-		generation: c.responseCacheGeneration(), validateDecision: validate,
-	})
+		selectTarget: c.startRequest(), validateDecision: validate,
+	}, c.retryInference)
 	if err != nil {
 		return "", err
 	}

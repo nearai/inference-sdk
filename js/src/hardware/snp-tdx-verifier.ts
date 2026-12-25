@@ -4,9 +4,12 @@ import { VerificationError, wrapVerificationError } from '../utils/errors';
 let compiled: Promise<WebAssembly.Module> | undefined;
 export async function evaluate<T>(request: object): Promise<T> {
   try {
-    compiled ??= import('../wasm/snp-tdx-verifier.wasm').then(
-      ({ default: bytes }) => WebAssembly.compile(bytes),
-    );
+    compiled ??= import('../wasm/snp-tdx-verifier.wasm')
+      .then(({ default: bytes }) => WebAssembly.compile(bytes))
+      .catch((cause) => {
+        compiled = undefined;
+        throw cause;
+      });
     const { exports } = await WebAssembly.instantiate(await compiled);
     const { memory, alloc, run } = exports as {
       memory: WebAssembly.Memory;

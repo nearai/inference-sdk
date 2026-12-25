@@ -1,42 +1,29 @@
-import type { PendingReceipt } from '../receipts/capture';
-import type { E2eeV4EndpointPath, PreparedE2eeRequest } from '../types/e2ee';
+import type { ModelKey } from '../encryption/model-key';
+import type { Reply } from '../response/capture';
+import type { PreparedE2eeRequest } from '../types/e2ee';
 import type { Awaitable } from '../types/shared';
 import type { ModelResponseContext } from '../types/verification';
-import type { ModelKey } from './model-key';
 import type { InferenceConfig } from './options';
-
-export type RequestConfig = Pick<
-  InferenceConfig,
-  'cloud' | 'e2ee' | 'ohttp'
-> & { signingAlgo?: InferenceConfig['signingAlgo'] };
+import type { InferencePlan } from './plan';
 
 export type RequestContext = {
+  config: InferenceConfig;
+  plan: InferencePlan;
+  source: 'fetch' | 'provider';
   request: Request;
-  config: RequestConfig;
-  source: 'provider' | 'fetch';
   headers: Headers;
-  encryptedPath?: E2eeV4EndpointPath;
 };
 
-export type Reply = {
-  response: Response;
-  signal: AbortSignal;
-  decryptResponse?: PreparedE2eeRequest['decryptResponse'];
-  receipt?: PendingReceipt;
-};
-
-// Parse once per call. Prepare a fresh wire request for each attempt.
-// Only the final response is passed to the protocol's reader.
 export type PreparedRequest = {
   request: Request;
   requestBody: Uint8Array;
-  context?: ModelResponseContext;
   decryptResponse?: PreparedE2eeRequest['decryptResponse'];
+  context?: ModelResponseContext;
 };
 
 export type Operation = {
   model: string;
   resource: 'completion' | 'systemone';
-  prepare: (modelKey?: ModelKey) => Awaitable<PreparedRequest>;
-  receive: (reply: Reply) => Promise<Response>;
+  prepare(modelKey?: ModelKey): Awaitable<PreparedRequest>;
+  receive(reply: Reply): Promise<Response>;
 };

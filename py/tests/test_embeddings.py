@@ -16,13 +16,15 @@ from nearai_inference_sdk import (
     ModelKey,
     VerificationError,
 )
-from nearai_inference_sdk.inference.e2ee import decrypt_e2ee_bytes_with_shared_secret
-from nearai_inference_sdk.inference.e2ee_v4 import (
+from nearai_inference_sdk.encryption.classical import (
+    decrypt_e2ee_bytes_with_shared_secret,
+)
+from nearai_inference_sdk.encryption.v4.classical import (
     E2EE_V4_FRAME_KIND_RESPONSE,
     build_e2ee_v4_request_aad,
     encrypt_e2ee_v4_blob,
 )
-from nearai_inference_sdk.inference.e2ee_v4_frames import decode_e2ee_v4_request_frame
+from nearai_inference_sdk.encryption.v4.frames import decode_e2ee_v4_request_frame
 
 from .support.gateway import BASE_URL, MODEL, Gateway
 from .support.gateway_ohttp import ObliviousGateway

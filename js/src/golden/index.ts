@@ -1,8 +1,10 @@
 export {
   GoldenMeasurementsCatalog,
   type GoldenMeasurementsMaterials,
-  type GoldenMeasurementsReport,
-  type GoldenMeasurementsResult,
+} from './catalog';
+export type {
+  GoldenMeasurementsReport,
+  GoldenMeasurementsResult,
 } from './match';
 export {
   type CreateDefaultGoldenMeasurementsVerifierParams,

@@ -77,3 +77,4 @@ and model policies require verified model evidence.
 - [Runnable examples](../examples/README.md#javascript-setup)
 - [Offline verification](../examples/README.md#offline-verification)
 - [Live E2E tests](../e2e/README.md)
+- [TypeScript source guide](./docs/source-guide.md)

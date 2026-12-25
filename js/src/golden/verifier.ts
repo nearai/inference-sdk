@@ -1,10 +1,8 @@
-import type { VerifyOptions } from '../types/inference-client';
+import type { VerifyOptions } from '../types/deployment';
 import type { Awaitable } from '../types/shared';
 import { VerificationError } from '../utils/errors';
-import type {
-  GoldenMeasurementsCatalog,
-  GoldenMeasurementsResult,
-} from './match';
+import type { GoldenMeasurementsCatalog } from './catalog';
+import type { GoldenMeasurementsResult } from './match';
 import { fail, type GoldenEvidence, requireEvidence } from './policy';
 import {
   type CreateDefaultGoldenMeasurementsVerifierParams,

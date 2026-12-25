@@ -1,5 +1,5 @@
 import type { SigningAlgo } from '../types/attestation-common';
-import type { DeploymentEvidence } from '../types/inference-client';
+import type { DeploymentEvidence } from '../types/deployment';
 import type { TcbStatus } from '../types/verification';
 
 export type ApiResource =

@@ -50,11 +50,11 @@ The default signing algorithm is Ed25519. For [post-quantum inference](./docs/po
 select ML-DSA-65 or ML-DSA-87. Add E2EE v4 to encrypt requests for the
 model with X-Wing and verify its signature.
 
-`InferenceClient` caches verified deployments and lets you verify responses
-by ID. Standalone functions send inference requests directly. To verify a
-deployment yourself, check it once and pass the selected key and transport
-to your requests. The [Standalone Chat examples](./examples/README.md)
-show how to verify each receipt against the same evidence.
+The [client and standalone functions](./ARCHITECTURE.md#client-and-standalone-functions)
+share the same inference path. The client reuses verified deployments and
+saves receipts by ID. With [standalone Chat](./examples/README.md#what-gets-verified),
+you decide when to verify the deployment and pass a fresh receipt for each
+response you want to check.
 
 ## Documentation
 

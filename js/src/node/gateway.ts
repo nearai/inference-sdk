@@ -3,13 +3,13 @@ import {
   type CloudApiConnection,
   resolveCloudApiOptions,
 } from '../cloud-api/connection';
-import type { GatewayTransport } from '../session/transport';
+import type { GatewayTransport } from '../deployment/gateway';
 import type {
   FetchedGatewayAttestation,
   GatewayAttestationQuery,
   GatewayRequestOptions,
 } from '../types/cloud-api';
-import type { GatewaySettings } from '../types/inference-client';
+import type { GatewaySettings } from '../types/deployment';
 import { VerificationError } from '../utils/errors';
 import { createPinnedTlsFetch, requestGatewayAttestation } from './https';
 

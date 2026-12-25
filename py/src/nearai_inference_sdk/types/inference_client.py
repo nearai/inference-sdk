@@ -10,7 +10,7 @@ import anthropic as ant
 import openai.types.chat
 import openai.types.responses
 
-from ..inference.model_key import RoutingKey
+from ..encryption.model_key import RoutingKey
 from .chat import CompletionSignature
 from .golden_measurements import GoldenMeasurementsResult
 from .verification import (

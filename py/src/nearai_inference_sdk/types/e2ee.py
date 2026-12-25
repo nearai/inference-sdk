@@ -8,7 +8,7 @@ from typing import Literal
 
 import httpx
 
-from ..inference.model_key import ModelKey
+from ..encryption.model_key import ModelKey
 
 type E2eeVersion = Literal[3, 4]
 type E2eeV4EndpointPath = Literal[

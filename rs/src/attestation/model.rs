@@ -144,14 +144,14 @@ fn verify_model_binding(
             return Err(model_key_mismatch());
         }
         if let Some(profile) = algo.pq_profile() {
-            let keys = profile.verify_model_keys(
+            let pin = super::pq_model::verify_model_keys(
+                profile,
                 attestation,
                 name,
                 &client_binding.nonce,
-                None,
                 report_data,
             )?;
-            return Ok((verified_key, Some(keys.pin())));
+            return Ok((verified_key, Some(pin)));
         }
         verify_ephemeral_model_binding(
             report_data,

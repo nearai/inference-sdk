@@ -58,12 +58,7 @@ impl Attempt {
         if !retryable_status(status, headers, extra) {
             return false;
         }
-        let seconds = retry_after(headers);
-        self.delay = match seconds {
-            Some(s) if s > 120.0 => None,
-            Some(s) => Some(RetryDelay::After(Duration::from_secs_f64(s))),
-            None => Some(RetryDelay::Backoff),
-        };
+        self.delay = RetryDelay::from_headers(headers);
         true
     }
 }
@@ -106,6 +101,17 @@ fn retry_after(headers: &HeaderMap) -> Option<f64> {
 }
 
 impl RetryDelay {
+    pub(crate) fn from_headers(headers: &HeaderMap) -> Option<Self> {
+        if headers.get("x-should-retry").is_some_and(|v| v == "false") {
+            return None;
+        }
+        match retry_after(headers) {
+            Some(s) if s > 120.0 => None,
+            Some(s) => Some(Self::After(Duration::from_secs_f64(s))),
+            None => Some(Self::Backoff),
+        }
+    }
+
     fn duration(self, index: u32) -> Duration {
         match self {
             Self::After(delay) => delay,

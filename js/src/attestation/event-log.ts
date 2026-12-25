@@ -4,11 +4,11 @@ import {
   type DstackEventLogEntrySchema,
   DstackEventLogSchema,
   SerializedDstackEventLogSchema,
-} from '../schemas';
+} from '../schemas/hardware';
 import type { AttestationEventLog } from '../types/attestation-common';
 import type { RuntimeMeasurements } from '../types/verification';
-import { VerificationError } from '../utils/errors';
 import { sha384, trimHexPrefix, utf8 } from '../utils/common';
+import { VerificationError } from '../utils/errors';
 
 // dstack reserves this event type for runtime payloads, whose digest must be
 // recomputed from the payload rather than trusted from the event log.

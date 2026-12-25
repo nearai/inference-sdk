@@ -164,7 +164,7 @@ async with InferenceClient(api_key, e2ee=True) as client:
     parts = []
     async with stream:
         async for chunk in stream:
-            completion_id = chunk.id
+            completion_id = chunk.id or completion_id
             if chunk.choices:
                 parts.append(chunk.choices[0].delta.content or '')
     if not completion_id:
@@ -448,13 +448,15 @@ or standalone `verify_response` with the same receipt to repeat only the lookup.
 If you fetch the signature separately, retry `fetch_completion_signature` with
 `receipt.id`. Passing `signature` to `verify_response` skips the lookup entirely.
 
-`max_retries` defaults to zero extra attempts per Cloud request.
-Cloud requests can retry transient network errors and HTTP 408, 409, 429
-and 5xx. Model metadata, attestation reports and signature lookups also retry 425.
-Signature lookups can retry 404. `x-should-retry` overrides the status
-decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
-stop retries. Retrying inference can duplicate a request the server already
-accepted. The SDK never restarts a partially read stream.
+`max_retries` defaults to zero. OpenAI, Anthropic and TypeSafe apply their
+own retry and timeout policies to inference methods. A retry can repeat a
+request the server already accepted. A partially read stream never restarts.
+
+`client.send`, the HTTPX adapters, deployment checks and signature lookups
+retry transient network errors and HTTP 408, 409, 429 and 5xx. Model metadata,
+attestation reports and signature lookups also retry 425. Signature lookups
+can retry 404. `x-should-retry` overrides the status decision. Delays above
+120 seconds in `retry-after-ms` or `Retry-After` stop these retries.
 
 Hardware and Golden downloads have a separate 30-second budget including
 waits and reads. Intel requests for one quote share that budget. Each

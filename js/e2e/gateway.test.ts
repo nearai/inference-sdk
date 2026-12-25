@@ -199,7 +199,7 @@ async function verifyClientCompletions({
   let content = '';
   let finishReason: string | undefined;
   for await (const chunk of stream) {
-    if (chunk.id) {
+    if (chunk.id?.trim()) {
       if (completionId !== undefined) assert.equal(chunk.id, completionId);
       completionId = chunk.id;
     }

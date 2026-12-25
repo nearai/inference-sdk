@@ -1,5 +1,5 @@
-import { InferenceClientBase } from '../inference-client';
-import type { InferenceConfigInput } from '../types/inference-client';
+import { InferenceClientBase } from '../client/inference-client';
+import type { InferenceConfigInput } from '../types/client';
 import {
   createGatewayTransport,
   type GatewayVerificationOptions,

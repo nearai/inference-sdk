@@ -16,6 +16,11 @@ from .support.systemone import (
     systemone_fixture,
 )
 
+# The first test checks the migration warning. The remaining cases exercise the legacy protocol.
+pytestmark = pytest.mark.filterwarnings(
+    r'ignore:^Use client\.system_one\(\) instead\.$:DeprecationWarning'
+)
+
 INVALID_RESPONSES = json.loads(
     systemone_fixture('systemone-legacy-invalid-responses.json')
 )

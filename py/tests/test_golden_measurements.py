@@ -27,11 +27,11 @@ from nearai_inference_sdk import (
     verify_deployment,
     verify_golden_measurements,
 )
+from nearai_inference_sdk.deployment import models as candidates
+from nearai_inference_sdk.deployment import session
 from nearai_inference_sdk.golden import compose, match, policy, signed_catalog, source
 from nearai_inference_sdk.golden import verifier as golden
 from nearai_inference_sdk.golden.source import _compose_url
-from nearai_inference_sdk.session import candidates
-from nearai_inference_sdk.session import gateway as session
 from nearai_inference_sdk.transport.verification import FetchResponse
 
 from .support.attestation import (

@@ -26,7 +26,7 @@ from nearai_inference_sdk import (
     VerifyDeploymentOptions,
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
-from nearai_inference_sdk.inference.e2ee import (
+from nearai_inference_sdk.encryption.classical import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     build_e2ee_request_aad,

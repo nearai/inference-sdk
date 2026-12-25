@@ -4,13 +4,13 @@ import {
   NrasResponseSchema,
   NvidiaJwksSchema,
   NvidiaPayloadNonceSchema,
-} from '../schemas';
+} from '../schemas/hardware';
 import type {
   NrasOverallAttestationJwtClaims,
   NvidiaJwks,
 } from '../types/nvidia';
-import { VerificationError } from '../utils/errors';
 import { requireByteLength } from '../utils/common';
+import { VerificationError } from '../utils/errors';
 
 /** Decode the nonce shared by the model binding check and the NRAS request. */
 export function decodeNvidiaPayloadNonce(nvidiaPayload: string): string {

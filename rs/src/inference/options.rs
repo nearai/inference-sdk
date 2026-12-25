@@ -108,7 +108,7 @@ impl InferenceClientOptions {
         self.resolve_for_deployment()
     }
 
-    pub(super) fn resolve_for_deployment(mut self) -> Result<Self, InferenceError> {
+    pub(crate) fn resolve_for_deployment(mut self) -> Result<Self, InferenceError> {
         self.base_url = crate::cloud_api::parse_base_url(&self.base_url)?.to_string();
         if self.ohttp && self.signing_algo != SigningAlgo::Ed25519 {
             return Err(invalid_api_input(

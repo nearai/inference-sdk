@@ -1,69 +1,5 @@
 // Shared by the browser and Node entry points. Each binds its own transport.
 
-// Model attestation capabilities
-export { supportsNearModelAttestation } from './cloud-api/metadata';
-export type { ModelAttestationCapabilities } from './types/cloud-api';
-
-// Standalone inference
-export type { ModelKey } from './inference/model-key';
-export type { InferenceOptions } from './types/standalone';
-
-// Chat Completions
-export {
-  createChatCompletion,
-  type CreateChatCompletion,
-} from './inference/standalone';
-export type { ChatCompletionOptions } from './types/standalone';
-export type {
-  InferenceChat,
-  InferenceChatCompletions,
-  ChatCompletionsCreateParams,
-  ChatCompletion,
-  ChatCompletionChunk,
-} from './types/inference-client';
-export type { ChatCompletionsStream } from './types/streams';
-
-// Embeddings
-export { createEmbedding, type CreateEmbedding } from './inference/standalone';
-export type { EmbeddingOptions } from './types/standalone';
-export type {
-  InferenceEmbeddings,
-  EmbeddingCreateParams,
-  CreateEmbeddingResponse,
-} from './types/inference-client';
-
-// Responses
-export { createResponse, type CreateResponse } from './inference/standalone';
-export type { ResponseOptions } from './types/standalone';
-export type {
-  InferenceResponses,
-  ResponsesCreateParams,
-  Response,
-  ResponseStreamEvent,
-} from './types/inference-client';
-export type { ResponsesStream } from './types/streams';
-
-// Messages
-export { createMessage, type CreateMessage } from './inference/standalone';
-export type { MessageOptions } from './types/standalone';
-export type {
-  InferenceMessages,
-  MessagesCreateParams,
-  Message,
-  RawMessageStreamEvent,
-} from './types/inference-client';
-export type { MessagesStream } from './types/streams';
-
-// System One
-export { systemOne, type SystemOne } from './inference/standalone';
-export type { SystemOneOptions } from './types/standalone';
-export type { SystemOneParams, SystemOneDecision } from './types/systemone';
-
-// Provider SDKs
-export * as openai from './openai.js';
-export * as anthropic from './anthropic.js';
-export * as typesafe from './typesafe.js';
-
 // Deployment verification
 export type {
   VerifyOptions,
@@ -75,24 +11,11 @@ export type {
   DeploymentPolicyParams,
   AttestationVerificationResult,
   DeploymentEvidence,
-} from './types/inference-client';
+} from './types/deployment';
 export type {
   MeasuredDeployment,
   RuntimeMeasurements,
 } from './types/verification';
-
-// Response receipts
-export {
-  createResponseReceipt,
-  verifyResponse,
-  type ResponseReceipt,
-  type VerifyResponseOptions,
-} from './receipts/receipt';
-export type {
-  VerifiedCompletionResult,
-  VerifiedGatewayCompletionResult,
-  VerifiedModelCompletionResult,
-} from './types/inference-client';
 
 // Attestation reports
 export { fetchModelAttestations } from './cloud-api/attestation';
@@ -194,13 +117,103 @@ export {
   type GoldenMeasurementsResult,
 } from './golden';
 
+// Standalone inference
+export type { ModelKey } from './encryption/model-key';
+export type { InferenceOptions } from './types/inference';
+export type {
+  OpenAIRequestOptions,
+  OpenAIPromise,
+  AnthropicRequestOptions,
+  AnthropicPromise,
+  TypeSafeRequestOptions,
+  TypeSafePromise,
+} from './types/providers';
+
+// Chat Completions
+export {
+  createChatCompletion,
+  type CreateChatCompletion,
+} from './inference/api';
+export type {
+  ChatCompletionOptions,
+  InferenceChat,
+  InferenceChatCompletions,
+  ChatCompletionsCreateParams,
+  ChatCompletionsCreateParamsNonStreaming,
+  ChatCompletionsCreateParamsStreaming,
+  ChatCompletion,
+  ChatCompletionChunk,
+  ChatCompletionsStream,
+} from './types/inference';
+
+// Embeddings
+export { createEmbedding, type CreateEmbedding } from './inference/api';
+export type {
+  EmbeddingOptions,
+  InferenceEmbeddings,
+  EmbeddingCreateParams,
+  EmbeddingCreateParamsFloat,
+  EmbeddingCreateParamsBase64,
+  CreateEmbeddingResponse,
+  Base64EmbeddingResponse,
+} from './types/inference';
+
+// Responses
+export { createResponse, type CreateResponse } from './inference/api';
+export type {
+  ResponseOptions,
+  InferenceResponses,
+  ResponsesCreateParams,
+  ResponsesCreateParamsNonStreaming,
+  ResponsesCreateParamsStreaming,
+  Response,
+  ResponseStreamEvent,
+  ResponsesStream,
+} from './types/inference';
+
+// Messages
+export { createMessage, type CreateMessage } from './inference/api';
+export type {
+  MessageOptions,
+  InferenceMessages,
+  MessagesCreateParams,
+  MessagesCreateParamsNonStreaming,
+  MessagesCreateParamsStreaming,
+  Message,
+  RawMessageStreamEvent,
+  MessagesStream,
+} from './types/inference';
+
+// System One
+export { systemOne, type SystemOne } from './inference/api';
+export type {
+  SystemOneOptions,
+  SystemOneMethod,
+  SystemOneQuestions,
+  SystemOneParams,
+  SystemOneDecision,
+} from './types/inference';
+
+// Response receipts
+export {
+  createResponseReceipt,
+  verifyResponse,
+  type ResponseReceipt,
+  type VerifyResponseOptions,
+} from './response/receipt';
+export type {
+  VerifiedCompletionResult,
+  VerifiedGatewayCompletionResult,
+  VerifiedModelCompletionResult,
+} from './types/response';
+
 // Response signatures
 export { fetchCompletionSignature } from './cloud-api/signature';
-export { findModelAttestationsForSignature } from './receipts/signers';
+export { findModelAttestationsForSignature } from './response/signers';
 export {
   verifyGatewayResponse,
   verifyModelResponse,
-} from './receipts/signatures';
+} from './response/signatures';
 export type {
   CompletionSignature,
   CompletionSignatureKind,
@@ -220,7 +233,7 @@ export type {
 export {
   prepareE2eeChatRequest,
   prepareE2eeV4Request,
-} from './inference/e2ee-request';
+} from './encryption/request';
 export type {
   E2eeVersion,
   E2eeV4EndpointPath,
@@ -237,6 +250,10 @@ export type {
   VerifyOhttpKeyConfigParams,
   CreateOhttpFetchParams,
 } from './types/ohttp';
+
+// Model attestation capabilities
+export { supportsNearModelAttestation } from './cloud-api/metadata';
+export type { ModelAttestationCapabilities } from './types/cloud-api';
 
 // Shared configuration and utilities
 export {
@@ -260,6 +277,11 @@ export {
   type VerificationErrorJson,
   type VerificationFailure,
 } from './utils/errors';
+
+// Provider SDKs
+export * as openai from './openai.js';
+export * as anthropic from './anthropic.js';
+export * as typesafe from './typesafe.js';
 
 // Deprecated exports
 /** @deprecated Use anthropic instead. */

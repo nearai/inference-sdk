@@ -1,12 +1,12 @@
 import { Buffer } from 'buffer';
 import * as v from 'valibot';
 import { NO_ALIASING_HEADER } from '../cloud-api/connection';
-import { fillReceipt } from '../receipts/capture';
+import { fillReceipt } from '../response/capture';
+import { InferenceRequestSchema } from '../schemas/inference';
 import {
   hasSystemOneDecisionFields,
-  InferenceRequestSchema,
   SystemOneResponseSchema,
-} from '../schemas';
+} from '../schemas/systemone';
 import {
   mediaTypeEssence,
   removeE2eeHeaders,
@@ -34,8 +34,6 @@ export async function parseSystemOne({
   config,
   source,
 }: RequestContext): Promise<Operation> {
-  if (config.e2ee || config.ohttp)
-    throw invalidInput('System One requires e2ee: false and ohttp: false');
   request.signal.throwIfAborted();
   const apiKey = config.cloud.request.defaultHeaders.get('api-key');
   if (apiKey === null) headers.delete('api-key');
@@ -59,6 +57,7 @@ export async function parseSystemOne({
       return { request: wire, requestBody };
     },
     async receive({ response, signal, receipt }) {
+      if (source === 'provider' && !response.ok) return response;
       const { decisionId, responseBody } = await readDecision(response, signal);
       if (questions) verifyAnswers(responseBody, questions);
       if (receipt)
@@ -159,6 +158,15 @@ function validateDecision(value: unknown, source: RequestContext['source']) {
   return { model: output.model, questions: output.questions };
 }
 
+export function readDecisionId(response: Response): string {
+  const decisionId = response.headers.get('x-generation-id');
+  if (!decisionId) {
+    void response.body?.cancel().catch(() => undefined);
+    throw invalidResponse('System One X-Generation-Id');
+  }
+  return decisionId;
+}
+
 async function readDecision(response: Response, signal: AbortSignal) {
   if (!response.ok) {
     // Error bodies may contain private state; do not retain them.
@@ -172,11 +180,7 @@ async function readDecision(response: Response, signal: AbortSignal) {
       responseDelay(response),
     );
   }
-  const decisionId = response.headers.get('x-generation-id');
-  if (!decisionId) {
-    void response.body?.cancel().catch(() => undefined);
-    throw invalidResponse('System One X-Generation-Id');
-  }
+  const decisionId = readDecisionId(response);
   let responseBody: Uint8Array<ArrayBuffer>;
   try {
     responseBody = new Uint8Array(await response.arrayBuffer());

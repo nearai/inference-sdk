@@ -263,7 +263,8 @@ async def test_system_one_preserves_preflight_status_and_evidence(monkeypatch):
     assert gateway.signature_requests == 0
 
 
-async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
+@pytest.mark.parametrize('statuses,sends', [({503}, 2), (set(), 1)])
+async def test_system_one_respects_typesafe_retry_policy(monkeypatch, statuses, sends):
     gateway = DecisionGateway()
     gateway.response_fault = 'status'
     gateway.install(monkeypatch)
@@ -271,10 +272,10 @@ async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
         with pytest.raises(upstream.TypeSafeInternalServerError) as failed:
             await client.system_one(
                 **REQUEST,
-                retry=typesafe.RetryPolicy(max_retries=1, http_statuses=set()),
+                retry=typesafe.RetryPolicy(max_retries=1, http_statuses=statuses),
             )
         assert failed.value.status == 503
-    assert len(gateway.requests) == 2
+    assert len(gateway.requests) == sends
 
 
 async def test_system_one_rechecks_golden_before_retry(monkeypatch):
@@ -421,7 +422,8 @@ async def test_cancelled_waiter_does_not_stick_a_retryable_receipt_failure(monke
 
 
 @pytest.mark.parametrize('reason', ['request', 'response_body'])
-async def test_decision_transport_failure_is_not_retryable(monkeypatch, reason):
+@pytest.mark.parametrize('native', [False, True])
+async def test_decision_transport_failure_is_not_replayed(monkeypatch, reason, native):
     gateway = DecisionGateway()
     original = gateway.handle
 
@@ -441,14 +443,22 @@ async def test_decision_transport_failure_is_not_retryable(monkeypatch, reason):
     monkeypatch.setattr(gateway, 'handle', respond)
     gateway.install(monkeypatch)
     async with gateway.client(e2ee=False) as client:
-        with pytest.raises(ApiError) as raised:
-            await client.system_one(**REQUEST)
-        assert raised.value.failure.code == 'api.transport_failed'
-        assert raised.value.failure.details == {
-            'resource': 'systemone',
-            'reason': reason,
-        }
-        assert not raised.value.retryable
+        if native and reason == 'request':
+            with pytest.raises(upstream.TypeSafeAPIConnectionError):
+                await client.system_one(**REQUEST)
+        else:
+            with pytest.raises(ApiError) as raised:
+                if native:
+                    await client.system_one(**REQUEST)
+                else:
+                    async with client.http_client as http:
+                        await http.post(client.base_url + 'systemone', json=REQUEST)
+            assert raised.value.failure.code == 'api.transport_failed'
+            assert raised.value.failure.details == {
+                'resource': 'systemone',
+                'reason': reason,
+            }
+            assert not raised.value.retryable
     assert len(gateway.requests) == 1
 
 

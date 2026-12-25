@@ -1,8 +1,22 @@
 # Rust SDK API reference
 
 Import from `nearai_inference_sdk`. Use `InferenceClient` to reuse verified
-deployments and retain receipts by ID. For a single request, use a
-[standalone function](#standalone-inference). Tables show successful results.
+deployments and retain receipts by ID. Use [standalone functions](#standalone-inference)
+to control when verification runs.
+
+| Client method | Standalone function | Success value after `.await` |
+| --- | --- | --- |
+| `client.verify_deployment` | `verify_deployment` | `AttestationVerificationResult` |
+| `client.create_chat_completion` | `create_chat_completion` | `ChatCompletion` |
+| `client.create_chat_completion_stream` | `create_chat_completion_stream` | `ChatCompletionsStream` |
+| `client.create_embedding` | `create_embedding` | `CreateEmbeddingResponse` |
+| `client.create_response` | `create_response` | `Response` |
+| `client.create_response_stream` | `create_response_stream` | `ResponsesStream` |
+| `client.create_message` | `create_message` | `Message` |
+| `client.create_message_stream` | `create_message_stream` | `MessagesStream` |
+| `client.system_one` | `system_one` | `SystemOneDecision` |
+| `client.verify_response` | `verify_response` | `VerifiedCompletionResult` |
+| `client.send` | — | `InferenceResponse` |
 
 [Quickstart](../README.md) · [Verification guide](verification-guide.md) · [Runnable examples](../../examples/example-rs/README.md) · [Migration](#migration)
 
@@ -87,21 +101,20 @@ For streams the ID can appear before the full response is ready.
 
 ## Inference endpoints
 
-Each name below works both as a client method and a standalone function.
-The four `Create*Params` types are aliases for `serde_json::Value`. Supply
-a JSON object with `model` and the endpoint's inputs. A JSON method rejects
-`"stream": true`. A stream method sets it for you.
+Chat, Embeddings, Responses and Messages use SDK aliases for
+`serde_json::Value`. Pass an object with `model` and the endpoint inputs.
+A non-streaming method rejects `"stream": true`. A stream method sets it for you.
 
-| Endpoint | Input | Single response | Streaming |
-| --- | --- | --- | --- |
-| [Chat Completions](../../examples/example-rs/src/bin/chat-completions.rs) | `CreateChatCompletionParams` with `messages` | `create_chat_completion` → `Value` | `create_chat_completion_stream` → `ChatCompletionsStream` |
-| [Embeddings](../../examples/example-rs/src/bin/embeddings.rs) | `CreateEmbeddingParams` with `input` | `create_embedding` → `Value` | — |
-| [Responses](../../examples/example-rs/src/bin/responses.rs) | `CreateResponseParams` with `input` | `create_response` → `Value` | `create_response_stream` → `ResponsesStream` |
-| [Messages](../../examples/example-rs/src/bin/messages.rs) | `CreateMessageParams` with `messages` and `max_tokens` | `create_message` → `Value` | `create_message_stream` → `MessagesStream` |
-| [System One](../../examples/example-rs/src/bin/systemone.rs) | `&SystemOneParams` | `system_one` → `SystemOneDecision` | — |
+| Endpoint | Input |
+| --- | --- |
+| [Chat Completions](../../examples/example-rs/src/bin/chat-completions.rs) | `CreateChatCompletionParams` with `messages` |
+| [Embeddings](../../examples/example-rs/src/bin/embeddings.rs) | `CreateEmbeddingParams` with `input` |
+| [Responses](../../examples/example-rs/src/bin/responses.rs) | `CreateResponseParams` with `input` |
+| [Messages](../../examples/example-rs/src/bin/messages.rs) | `CreateMessageParams` with `messages` and `max_tokens` |
+| [System One](../../examples/example-rs/src/bin/systemone.rs) | `&SystemOneParams` |
 
-The three event streams implement
-`Stream<Item = Result<Value, InferenceError>> + Send + 'static`. Consume
+The streams yield `ChatCompletionChunk`, `ResponseStreamEvent` or
+`RawMessageStreamEvent` wrapped in `Result<_, InferenceError>`. Consume
 them with `futures_util::StreamExt` or `TryStreamExt`.
 [Stream completion rules](verification-guide.md#streaming)
 

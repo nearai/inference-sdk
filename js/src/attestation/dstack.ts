@@ -40,6 +40,7 @@ export async function verifyDstack(
     const quote = await verifyIntelCpu(proof.quote, checks);
     return {
       ...quote,
+      platform: 'tdx',
       verifyDeployment: (appCompose) =>
         verifyEnvelope(attestation, tdxClaims(quote), appCompose),
     };
@@ -49,6 +50,7 @@ export async function verifyDstack(
   requireTcbStatus(tcbStatus, [], checks.policy);
   const claims = await verifySnpReport(proof, amdVerifier(checks));
   return {
+    platform: 'snp',
     reportData: Buffer.from(claims.report_data, 'hex'),
     tcbStatus,
     advisoryIds: [],

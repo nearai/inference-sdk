@@ -1,51 +1,40 @@
 # SDK architecture
 
-The client checks the deployment before inference and keeps the evidence
-you need to verify the response. You can also combine standalone functions
-to run each step yourself.
+Use the client to manage verified sessions and verify responses by ID.
+Use standalone functions to choose when to verify a deployment and which
+requests to record. The diagrams use TypeScript names throughout.
 
 ## Client and standalone functions
 
-Each branch maps a client operation to the standalone functions you can
-use in its place. Follow a verification branch to see which materials
-you can fetch separately and check locally.
+Both entry points share the same inference path. For each HTTP attempt,
+the client obtains a verified session for the model. A standalone call
+uses the connection and optional model key you supply. It sends the
+request without fetching attestations.
 
 ```mermaid
 flowchart LR
-    Client["InferenceClient"]
-    Client --> Deployment["verifyDeployment"]
-    Client --> Inference["Standalone inference"]
-    Client --> Response["verifyResponse"]
+    Client("client.chat.completions.create"):::entry -->|verified session| Prepare("Prepare request"):::fn
+    Standalone("createChatCompletion"):::entry -->|caller options| Prepare
+    Prepare --> Send("Send request"):::fn
+    Send --> Read("Read response"):::fn
+    Read -->|if recording| Receipt["Receipt"]:::data
 
-    Deployment --> Gateway["verifyGatewayAttestation"]
-    Deployment --> Model["verifyModelAttestation"]
-    Deployment -. optional .-> Golden["verifyGoldenMeasurements"]
-
-    Gateway --> GFetch["fetchGatewayAttestation<br/>fetchGatewayCollateral"]
-    Gateway --> GVerify["Local verification"]
-
-    Model --> MFetch["fetchModelAttestations<br/>fetchModelCollateral"]
-    Model --> MVerify["Local verification"]
-
-    Golden --> GoldenFetch["fetchGoldenMeasurementsCatalog"]
-    Golden --> GoldenVerify["Local verification"]
-
-    Response --> Signature["fetchCompletionSignature"]
-    Response --> RVerify["Local verification"]
-
-    classDef default fill:#E7F4FF,stroke:#70A9DE,color:#155A9F
-    style Client fill:#3657AA,stroke:#294898,color:#FFFFFF
-    style GVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
-    style MVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
-    style GoldenVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
-    style RVerify fill:#F3F1FC,stroke:#B8ABDE,color:#58408C
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
+    classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
+    classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
 ```
+
+The SDK uses the endpoint, signing algorithm and encryption mode to decide
+whether to pin a model key, whose signature to accept and where to read the
+response ID. It prepares each retry separately. The receipt records the
+exchange that produced the response.
 
 ## One Chat request
 
-The model key pins the route for inference. To verify the response, the
-SDK uses the receipt to check what was signed and the attestations to
-check who signed it.
+In this [standalone Chat example](./examples/example-js/chat-completions-standalone.ts),
+the selected model key pins the request to a verified replica. Keep the
+attestations to check who signed the response and the receipt to check
+what they signed.
 
 ```mermaid
 flowchart LR
@@ -56,20 +45,14 @@ flowchart LR
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
-The client saves the receipt, so you can verify a response by ID. With
-[standalone Chat](./examples/example-js/chat-completions-standalone.ts),
-you verify the deployment separately and supply a fresh receipt for each
-request.
-
-The next three diagrams expand each step for a model that supports
-attestation. Solid arrows show data flow. Dashed arrows show how an
-operation breaks down into standalone functions.
+The next three diagrams expand this example. Solid arrows show data flow.
+Dashed arrows show the operations behind a public function.
 
 ### Deployment
 
-Deployment verification checks the Gateway and each model attestation,
-then selects a model key for routing. With Golden Measurements enabled,
-the attestations must also match the signed catalog.
+The SDK verifies the Gateway first. For a model that supports attestation,
+it then verifies model reports and selects a routing key. Golden Measurements
+requires both Gateway and model evidence to match the signed catalog.
 
 ```mermaid
 flowchart TB
@@ -83,12 +66,9 @@ flowchart TB
     MV --> M["VerifiedModelAttestation[]"]:::data
     G --> E["DeploymentEvidence"]:::data
     M --> E
-    E -->|Golden enabled| F("fetchGoldenMeasurementsCatalog"):::fn
-    F --> C["GoldenMeasurementsCatalog"]:::data
-    C --> V("verifyGoldenMeasurements"):::fn
-    V --> A["AttestationVerificationResult"]:::data
-    E --> A
-    M -->|model key| A
+    E -->|Golden enabled| V("verifyGoldenMeasurements"):::fn
+    V -->|catalog match| A["AttestationVerificationResult"]:::data
+    E -->|select model key| A
 
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
     classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
@@ -97,9 +77,9 @@ flowchart TB
 
 ### Inference
 
-The SDK fills the receipt you supply with the response ID and the exact
-request and response bytes. Read a stream to the end before verification,
-even if the ID appears in the first chunk.
+To verify a standalone request later, pass a fresh receipt. The SDK fills
+it with the response ID and the exact request and response bytes. Read
+a stream to the end before verification, even if the ID arrives earlier.
 
 ```mermaid
 flowchart TB
@@ -118,10 +98,10 @@ flowchart TB
 
 ### Response
 
-Use the same receipt to verify the response. The SDK fetches the signature
-by receipt ID unless you supply one. It checks the signature against the
-recorded bytes using the attested signing key. The result identifies the
-signer as the Gateway or the model.
+Pass the receipt and the verified attestations to the standalone verifier.
+It fetches the signature by ID unless you supply one, checks that the
+endpoint allows that signer, and verifies the recorded bytes with the
+attested key. Only one signature branch runs.
 
 ```mermaid
 flowchart TB
@@ -156,37 +136,81 @@ SDK accepts. Responses can pin a model key and still require a Gateway signature
 
 A model signature requires a matching verified report. Chat with an
 ephemeral key requires v4 and a signature from the selected model.
-If the service rejects the key, a client can select another verified key
-on retry. Standalone calls keep the key you supplied.
+In this mode the SDK skips replicas with invalid reports. At least one
+replica must qualify. If the service rejects the key, a client can select
+another verified key on retry. Standalone calls keep the supplied key.
 
-With [ML-DSA](./docs/post-quantum.md), the Gateway signs plaintext requests.
-For E2EE v4, the client pins the selected replica’s signing and encryption
-keys together. Only that replica can sign the encrypted exchange. A rejected
-key is replaced on the next call.
+### ML-DSA and X-Wing
+
+With ML-DSA-65 or ML-DSA-87, the encryption mode determines whose signature
+is required. Plaintext requests verify only the Gateway. E2EE v4 uses the
+X-Wing encryption key and ML-DSA signing key from the same model report.
+
+```mermaid
+flowchart LR
+    D("verifyDeployment"):::entry -->|plaintext| G["Verified Gateway"]:::data
+    D -->|E2EE v4| M["Verified Gateway<br/>and model replica"]:::data
+    G --> P("Send without a<br/>model pin"):::fn
+    M --> E("Pin the replica and<br/>encrypt with X-Wing"):::fn
+    P -->|Gateway signature| V("verifyResponse"):::entry
+    E -->|model signature| V
+
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
+    classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
+    classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
+```
+
+Golden Measurements requires the encrypted path because it checks both
+reports. If the service rejects a replica key, the call ends without
+replaying the prompt. The client selects a new key on the next call.
+
+[Supported endpoints and receipt IDs](./docs/post-quantum.md#verify-the-response) ·
+[Post-quantum Chat examples](./examples/README.md#post-quantum-chat)
 
 ## Online and offline verification
 
-The built-in verifiers fetch the materials they need during deployment
-verification. For [offline verification](./examples/README.md#offline-verification),
-collect the inputs for each check separately.
+`verifyDeployment` runs online. For [offline verification](./examples/README.md#offline-verification),
+collect the attestation reports, client bindings and hardware collateral.
+Verify the reports before fetching the Golden catalog. The SDK uses those
+reports to include the matching Compose files in `GoldenMeasurementsCatalog`.
 
-| Check | Collect online | Verify locally |
-| --- | --- | --- |
-| Attestation | Gateway and model reports with their client bindings and hardware collateral | Check each report against its original binding and collateral. |
-| [Golden Measurements](./GOLDEN_MEASUREMENTS.md) (optional) | Authenticated catalog and required Compose files | Check the Gateway and model reports against the catalog. |
-| Response | Signature for the receipt ID | Verify the recorded bytes against the signature and the attested signer. |
+```mermaid
+flowchart LR
+    Deployment("verifyDeployment"):::entry -.-> Gateway("verifyGatewayAttestation"):::fn
+    Deployment -.-> Model("verifyModelAttestation"):::fn
+    Deployment -. optional .-> Golden("verifyGoldenMeasurements"):::fn
+    Gateway -.-> GFetch("fetchGatewayAttestation<br/>fetchGatewayCollateral"):::fn
+    Gateway -.-> GVerify["Local verification"]:::local
+    Model -.-> MFetch("fetchModelAttestations<br/>fetchModelCollateral"):::fn
+    Model -.-> MVerify["Local verification"]:::local
+    Golden -.-> GoldenFetch("fetchGoldenMeasurementsCatalog"):::fn
+    Golden -.-> GoldenVerify["Local verification"]:::local
+    Response("verifyResponse"):::entry -.-> Signature("fetchCompletionSignature"):::fn
+    Response -.-> RVerify["Local verification"]:::local
 
-Repeating a signature lookup never resends the prompt.
+    classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
+    classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
+    classDef local fill:#F3F1FC,stroke:#B8ABDE,color:#58408C,stroke-width:1.5px
+```
+
+For a local response check, pass the signature alongside the receipt and
+verified attestations. Retrying a signature lookup never resends the prompt.
 
 ## State and caching
 
 | Owner | What it keeps |
 | --- | --- |
-| Client | A verified session per model and receipts indexed by response ID. |
+| Client | A verified session per model and, for each response ID, the receipt and evidence from that request. |
 | Built-in hardware verifier | Reusable Intel, AMD or NVIDIA verification material. |
 | Built-in Golden verifier | The signed catalog and its Compose files. Refreshing the catalog clears those files. |
 
 [Sharing verifier instances](./examples/example-js/cache-reuse.ts) lets
 independent clients and standalone calls reuse materials. Each client keeps
-its own sessions and receipts. With Golden enabled, the client checks the
-reports against the catalog on every request, even when it reuses a session.
+its own sessions and receipts. The receipt lifetime starts when the response
+body finishes or fails. With Golden enabled, the client checks the
+reports against the catalog on each attempt, even when it reuses a session.
+
+## Follow a request in the source
+
+[TypeScript](./js/docs/source-guide.md) · [Python](./py/docs/source-guide.md) ·
+[Go](./go/docs/source-guide.md) · [Rust](./rs/docs/source-guide.md)

@@ -1,10 +1,15 @@
 import type * as v from 'valibot';
 import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
-import type { Inference } from '../inference/client';
+import type { Deployments } from '../client/deployments';
+import { clientTarget } from '../client/target';
+import { sendInference } from '../inference/execute';
 import type { InferenceConfig } from '../inference/options';
-import type { CapturedResponse } from '../receipts/verify';
-import type { Receipts } from '../receipts/records';
-import { systemOneResponseSchema, TokenCountSchema } from '../schemas';
+import type { CapturedResponse } from '../response/verify';
+import type { Receipts } from '../client/receipts';
+import {
+  systemOneResponseSchema,
+  TokenCountSchema,
+} from '../schemas/systemone';
 import { setJsonBodyHeaders } from '../transport/headers';
 import { retryCount } from '../transport/retry';
 import { invalidInput, parseSystemOneResponse } from '../inference/systemone';
@@ -13,10 +18,10 @@ const LegacySystemOneResponseSchema =
   /* @__PURE__ */ systemOneResponseSchema(TokenCountSchema);
 
 export async function sendLegacySystemOne<
-  Questions extends object & SystemOneQuestions<Questions>,
+  Questions extends object & LegacySystemOneQuestions<Questions>,
 >(
   config: InferenceConfig,
-  inference: Inference,
+  deployments: Deployments,
   receipts: Receipts,
   request: SystemOneRequest<Questions>,
   options?: SystemOneRequestOptions,
@@ -39,13 +44,13 @@ export async function sendLegacySystemOne<
   });
   // Validate the legacy result before publishing its receipt to the client.
   let captured!: CapturedResponse;
-  await inference.send(httpRequest, {
+  await sendInference(config, httpRequest, {
     source: 'fetch',
     maxRetries,
     headers,
-    saveReceipt(record) {
+    select: clientTarget(deployments, (record) => {
       captured = record;
-    },
+    }),
   });
   const data = parseSystemOneResponse(
     await captured.responseBody,
@@ -113,7 +118,7 @@ type CheckedSystemOneQuestion<Question> = Question extends {
  * Validate the named questions without requiring a string index signature.
  * @deprecated Use the System One decision API and TypeSafe question and image types.
  */
-export type SystemOneQuestions<Questions> = {
+type LegacySystemOneQuestions<Questions> = {
   readonly [Name in keyof Questions as Name]: CheckedSystemOneQuestion<
     Questions[Name]
   >;
@@ -121,7 +126,7 @@ export type SystemOneQuestions<Questions> = {
 
 /** @deprecated Use SystemOneParams with client.systemOne(). */
 export type SystemOneRequest<
-  Questions extends object & SystemOneQuestions<Questions> = Readonly<
+  Questions extends object & LegacySystemOneQuestions<Questions> = Readonly<
     Record<string, SystemOneQuestion>
   >,
 > = {
@@ -143,7 +148,7 @@ export type SystemOneBoxCoordinates = Extract<
   { type: 'box' }
 >['box'];
 
-/** @deprecated Use typesafe.RequestOptions. */
+/** @deprecated Use TypeSafeRequestOptions. */
 export type SystemOneRequestOptions = {
   readonly maxRetries?: number;
   readonly headers?: HeadersInit;
@@ -164,7 +169,7 @@ export type SystemOneResult = {
 export type InferenceSystemOne = {
   /** @deprecated Use `client.systemOne()` instead. */
   readonly create: <
-    const Questions extends object & SystemOneQuestions<Questions>,
+    const Questions extends object & LegacySystemOneQuestions<Questions>,
   >(
     request: SystemOneRequest<Questions>,
     options?: SystemOneRequestOptions,

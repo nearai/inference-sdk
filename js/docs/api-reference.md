@@ -7,7 +7,7 @@ Use [standalone functions](#standalone-inference) to control when verification r
 | --- | --- | --- |
 | [`client.verifyDeployment(model)`](#deployments-and-receipts) | `verifyDeployment(model)` | `AttestationVerificationResult` |
 | [`client.chat.completions.create(body)`](#chat-completions) | `createChatCompletion(body)` | `ChatCompletion` or `ChatCompletionsStream` |
-| [`client.embeddings.create(body)`](#embeddings) | `createEmbedding(body)` | `CreateEmbeddingResponse` by default |
+| [`client.embeddings.create(body)`](#embeddings) | `createEmbedding(body)` | `CreateEmbeddingResponse` or `Base64EmbeddingResponse` |
 | [`client.responses.create(body)`](#responses) | `createResponse(body)` | `Response` or `ResponsesStream` |
 | [`client.messages.create(body)`](#messages) | `createMessage(body)` | `Message` or `MessagesStream` |
 | [`client.systemOne(body)`](#system-one) | `systemOne(body)` | `SystemOneDecision` |
@@ -21,7 +21,8 @@ Use [standalone functions](#standalone-inference) to control when verification r
 `@nearai/inference-sdk` automatically selects the Node.js or browser implementation.
 To choose manually, import from `@nearai/inference-sdk/node` or `@nearai/inference-sdk/browser`.
 
-For nested types, use a provider namespace or import directly from its subpath.
+Client and standalone calls share the SDK request and result types.
+Use a provider namespace or subpath for nested types.
 
 | API | SDK request type | Provider namespace | Provider subpath |
 | --- | --- | --- | --- |
@@ -125,8 +126,8 @@ const vector = result.data[0].embedding;
 ```
 
 Each `embedding` is a numeric vector by default. Set `encoding_format: 'base64'`
-for strings. For plaintext ML-DSA, use `.withResponse()` and read the
-`Inference-Id` header from `response.headers`. Other modes use the body `id`.
+for strings. Both result types expose an optional `id`. For plaintext ML-DSA,
+use `.withResponse()` to read the `Inference-Id` header instead.
 [Embeddings example](../../examples/example-js/embeddings.ts) ·
 [OpenAI SDK example](../../examples/example-js/embeddings-with-openai-sdk.ts)
 
@@ -139,7 +140,8 @@ const response = await client.responses.create({ model, input, store: false });
 await client.verifyResponse(response.id);
 ```
 
-The result is a stateless OpenAI Response with a Gateway receipt. For streaming,
+`ResponsesCreateParams` requires `model`. The result is a stateless OpenAI
+Response with a Gateway receipt. For streaming,
 use `event.response.id` from a lifecycle event. Leave `e2ee` off.
 OHTTP is available. [Responses example](../../examples/example-js/responses.ts)
 
@@ -173,9 +175,9 @@ Disable E2EE and OHTTP. Streaming is unsupported. Read answers from
 `instructions` (a string, object or array). Score questions require at least two criteria.
 Use `assets` for PNG or JPEG images.
 
-Use `headers`, `timeout` and `signal` for per-call settings. The transport
-reads only `maxRetries` from the TypeSafe retry policy.
-[Request and answer types](../src/types/systemone.ts) · [System One example](../../examples/example-js/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
+Pass TypeSafe request options such as `headers`, `timeout`, `signal` and `retry`
+as the second argument to `client.systemOne`.
+[Request and answer types](../src/types/inference.ts) · [System One example](../../examples/example-js/systemone.ts) · [TypeSafe SDK integration](./verification-guide.md#use-the-official-typesafe-sdk)
 
 ## Client options
 
@@ -186,7 +188,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | `ed25519` by default, `ecdsa`, [`ml-dsa-65` or `ml-dsa-87`](./verification-guide.md#post-quantum-signatures-and-encryption). |
 | `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full Chat or Embeddings payload. Only Chat supports v3 field encryption (`e2eeVersion: 3`). |
-| `modelKeyMode` | Leave unset for the default model key. For E2EE v4 Chat, `'ephemeral'` selects a verified replica key and requires a model-signed receipt. |
+| `modelKeyMode` | Encrypted ML-DSA requests select a replica key automatically. For Ed25519 or ECDSA Chat with E2EE v4, set `'ephemeral'` to require a replica key and a model-signed receipt. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
@@ -194,15 +196,18 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `modelVerification` | Set CPU and GPU verifiers and attestation policy. `policy.deployment({ model, deployment })` checks each verified report against the requested model ID. |
 | `goldenMeasurements` | Off by default. Use `true` for the [signed production catalog](../../GOLDEN_MEASUREMENTS.md) or supply a [verifier](#golden-measurements). |
 
-Passing `maxRetries` to `create` or `client.fetch` overrides retries for
-that inference request. Deployment checks and signature lookups use the
-client setting. `timeout` applies per attempt. An `AbortSignal` cancels
-the request or a pending retry.
+OpenAI and Anthropic include headers from `OPENAI_CUSTOM_HEADERS` and
+`ANTHROPIC_CUSTOM_HEADERS` in requests to the Gateway. Set Gateway credentials
+with `apiKey` or client `headers`.
+
+Override `maxRetries` per call on `create` or `client.fetch`. For System One,
+use `retry.maxRetries`. Deployment checks and signature lookups keep the
+client setting.
 
 The Node.js client pins the Gateway TLS key by default. Setting
 `gatewayVerification.includeSpkiFingerprint` to `false` disables pinning
 for a TLS-terminating proxy. Browsers only support the unpinned transport.
-[Client option types](../src/types/inference-client.ts) · [Verification guide](./verification-guide.md)
+[Client option types](../src/types/client.ts) · [Verification guide](./verification-guide.md)
 
 ## Deployments and receipts
 

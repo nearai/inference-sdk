@@ -251,6 +251,14 @@ fn encrypted_receipts_require_the_original_request_context() {
         let nonce: &[u8; 16] = frame[9..25].try_into().unwrap();
 
         verify_model_response(request, response, (&signature, path, nonce), &attestation).unwrap();
+        let mut prefixed = signature.clone();
+        prefixed.signature = format!("0x{}", signature.signature);
+        let mut alternate = attestation.clone();
+        alternate.evidence.signer.signing_address = format!(
+            "0X{}",
+            signature.signer.signing_address.to_ascii_uppercase()
+        );
+        verify_model_response(request, response, (&prefixed, path, nonce), &alternate).unwrap();
 
         assert!(verify_model_response(request, response, &signature, &attestation).is_err());
         for context in [

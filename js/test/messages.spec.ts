@@ -13,7 +13,7 @@ import {
   verifyResponse,
 } from '../src/browser';
 import { resolveCloudApiOptions } from '../src/cloud-api/connection';
-import { createAnthropicMessages } from '../src/cloud-api/inference/anthropic';
+import { createAnthropicResources } from '../src/providers/anthropic';
 import { createEcdsaGateway } from './ecdsa-gateway-fixtures';
 import { tlsFingerprint } from './fixtures';
 import {
@@ -678,7 +678,7 @@ describe('Messages API', () => {
     const send = jest.fn(async (_request: Request) =>
       jsonResponse({ id: 'msg_custom', type: 'message', content: [] }),
     );
-    const messages = createAnthropicMessages({
+    const { messages } = createAnthropicResources({
       cloud,
       startRequest: () => send,
     });

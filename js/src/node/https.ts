@@ -18,8 +18,8 @@ import { VerificationError } from '../utils/errors';
 
 type RequestHttpsParams = {
   readonly request: Request;
+  readonly agent: https.Agent | false;
   readonly capturePeerSpkiFingerprint?: boolean;
-  readonly expectedSpkiFingerprints?: readonly Uint8Array[];
 };
 
 type VerifyPinnedPeerParams = {
@@ -34,7 +34,7 @@ export function requestGatewayAttestation(
 ): Promise<GatewayAttestationHttpResponse> {
   if (new URL(request.url).protocol !== 'https:')
     return standardRequest(request);
-  return requestHttps({ request, capturePeerSpkiFingerprint });
+  return requestHttps({ request, agent: false, capturePeerSpkiFingerprint });
 }
 
 /**
@@ -42,9 +42,8 @@ export function requestGatewayAttestation(
  * present one of the supplied SPKI fingerprints. Pinning checks peer identity;
  * it does not verify attestation or establish trust in that identity by itself.
  *
- * Standard certificate-chain and hostname verification still run first. The
- * transport creates a new native HTTPS request for each call, so it does not
- * require reuse of the connection that returned the attestation.
+ * Each fetch instance pools its own connections. New connections must pass
+ * certificate-chain, hostname and SPKI verification.
  */
 export function createPinnedTlsFetch(
   spkiFingerprints: string | readonly string[],
@@ -59,20 +58,29 @@ export function createPinnedTlsFetch(
   const expectedSpkiFingerprints = fingerprints.map((value) =>
     requireByteLength({ value, byteLength: 32, label: 'spkiFingerprint' }),
   );
+  // Node isolates requests with a per-request identity check. Bind it to the pool.
+  const agent = new https.Agent({
+    keepAlive: true,
+    timeout: 5_000,
+    // Reuse open sockets, but check the certificate again on every new socket.
+    maxCachedSessions: 0,
+    checkServerIdentity: (hostname, certificate) =>
+      verifyPinnedPeer({ hostname, certificate, expectedSpkiFingerprints }),
+  });
 
   return async (input, init) => {
     const request = new Request(input, init);
     if (new URL(request.url).protocol !== 'https:') {
       throw new TypeError('TLS-pinned fetch requires an HTTPS URL');
     }
-    return (await requestHttps({ request, expectedSpkiFingerprints })).response;
+    return (await requestHttps({ request, agent })).response;
   };
 }
 
 function requestHttps({
   request,
+  agent,
   capturePeerSpkiFingerprint = false,
-  expectedSpkiFingerprints,
 }: RequestHttpsParams): Promise<GatewayAttestationHttpResponse> {
   const headers = new Headers(request.headers);
   headers.set('accept-encoding', 'identity');
@@ -81,24 +89,11 @@ function requestHttps({
     const nativeRequest = https.request(
       request.url,
       {
-        agent: false,
+        agent,
         method: request.method,
         headers: Object.fromEntries(headers),
         rejectUnauthorized: true,
         signal: request.signal,
-        ...(expectedSpkiFingerprints === undefined
-          ? {}
-          : {
-              checkServerIdentity: (
-                hostname: string,
-                certificate: PeerCertificate,
-              ) =>
-                verifyPinnedPeer({
-                  hostname,
-                  certificate,
-                  expectedSpkiFingerprints,
-                }),
-            }),
       },
       (incoming) => {
         try {

@@ -1,6 +1,6 @@
 import * as browser from '../src/browser';
 import * as node from '../src/node';
-import { appCompose } from './fixtures';
+import { acceptReports, appCompose } from './fixtures';
 import {
   baseUrl,
   chatRequest,
@@ -54,6 +54,20 @@ test.each([
   },
 );
 
+test('standalone verification honors a deployment policy in reused client settings', async () => {
+  const gateway = createTestGateway();
+  jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+  const options: browser.InferenceClientOptions = {
+    ...inferenceClientOptions(gateway),
+    deploymentPolicy: () => {
+      throw new Error('unapproved deployment');
+    },
+  };
+  await expect(browser.verifyDeployment(model, options)).rejects.toMatchObject({
+    failure: { code: 'policy.deployment_rejected' },
+  });
+});
+
 test('deprecated verify shares the deployment cache and forwards forceRefresh', async () => {
   const gateway = createTestGateway();
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
@@ -93,13 +107,7 @@ test.each(['provider_tee', 'gateway'] as const)(
     const options = inferenceClientOptions(gateway);
     const client = new browser.InferenceClient({
       ...options,
-      goldenMeasurements: ({ models }) => ({
-        schemaVersion: 1,
-        digest: 'ab'.repeat(32),
-        publishedAt: '2025-02-01T00:00:00Z',
-        gateway: { boot: 'verified', mrKms: 'verified' },
-        models: models.map(() => ({ boot: 'verified', mrKms: 'verified' })),
-      }),
+      goldenMeasurements: acceptReports,
     });
     const { id } = await client.chat.completions.create({
       model,

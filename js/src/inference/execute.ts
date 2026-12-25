@@ -1,126 +1,145 @@
 import * as v from 'valibot';
 import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
-import { dispatch } from '../cloud-api/inference/attempt';
-import type { RecordExchange } from '../receipts/capture';
+import { isPqModelKey, type ModelKey } from '../encryption/model-key';
+import type { RecordExchange, Reply } from '../response/capture';
 import { limitResponseBody } from '../transport/body';
-import { retryRequest } from '../transport/retry';
+import {
+  type RequestResult,
+  retryRequest,
+  SendError,
+} from '../transport/retry';
+import { dispatch } from '../transport/send';
 import { parseJsonBytes } from '../utils/common';
 import { ApiError } from '../utils/errors';
-import { createRouter, type Endpoint } from './endpoints';
-import { isPqModelKey, type ModelKey } from './model-key';
-import type { Operation, Reply, RequestConfig } from './protocol';
+import type { InferenceConfig } from './options';
+import { type InferencePlan, planInference } from './plan';
+import type { Operation } from './protocol';
+import { parseRequest } from './request';
 
-export type RequestTarget = {
+export type Target = {
   fetch: typeof globalThis.fetch;
   modelKey?: ModelKey;
-  recordExchange?: RecordExchange;
-  rejectKey?: () => void;
+  record?: RecordExchange;
+  retireKey?: () => void;
 };
 
-export type SendOptions = {
-  source: 'provider' | 'fetch';
-  maxRetries?: number;
-  deadline?: AbortSignal;
-  headers?: Headers;
-};
-
-type Invocation = SendOptions & {
-  target: (
-    model: string,
-    signal: AbortSignal,
-    pinModelKey: boolean,
-  ) => RequestTarget | Promise<RequestTarget>;
-};
-
-// Provider calls retry the native SDK operation. Raw fetch retries the wire request here.
-export function createSender(config: RequestConfig) {
-  const route = createRouter(config);
-  return async function send(request: Request, call: Invocation) {
-    const endpoint = route(request);
-    const headers =
-      call.headers ??
-      mergeCloudApiRequestHeaders({
-        configuration: config.cloud.request,
-        requestHeaders: request.headers,
-      });
-    const operation = await endpoint.parse({
-      request,
-      headers,
-      config,
-      source: call.source,
-      encryptedPath: endpoint.encryptedPath,
-    });
-    const { signal } = request;
-    const reply = await retryRequest(call.maxRetries ?? 0, signal, () =>
-      sendOnce(endpoint, operation, signal, call),
-    );
-    return operation.receive(reply);
-  };
-}
-
-async function sendOnce(
-  endpoint: Endpoint,
-  operation: Operation,
+export type SelectTarget = (
+  model: string,
   signal: AbortSignal,
-  call: Invocation,
-): Promise<Reply> {
-  const target = await call.target(
-    operation.model,
-    signal,
-    endpoint.pinModelKey,
-  );
-  signal.throwIfAborted();
-  const { request, requestBody, decryptResponse, context } =
-    await operation.prepare(endpoint.pinModelKey ? target.modelKey : undefined);
-  const response = await dispatch(
-    target.fetch,
-    request,
-    operation.resource,
-    call.deadline,
-  );
-  const pqKey = target.modelKey && isPqModelKey(target.modelKey);
-  if ((target.rejectKey || pqKey) && (await isKeyRejected(response))) {
-    target.rejectKey?.();
-    // A rejected PQ key is retired. Only a new call may select another key.
-    if (pqKey) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new ApiError({
-        code: 'api.http_status',
-        details: { resource: operation.resource, status: response.status },
-        retryable: false,
+  plan: InferencePlan,
+) => Target | Promise<Target>;
+
+// Each SDK call owns its receipt and may make several HTTP attempts.
+// A local verification or decryption failure must never replay the prompt.
+export function providerRequest(config: InferenceConfig, select: SelectTarget) {
+  let failure: unknown;
+  return async (request: Request) => {
+    if (failure) throw failure;
+    // Gateway credentials come from the connection, including proxy keys.
+    request.headers.delete('api-key');
+    request.headers.delete('x-api-key');
+    try {
+      return await sendInference(config, request, {
+        source: 'provider',
+        select,
       });
+    } catch (error) {
+      const canRetry = error instanceof SendError && error.delay !== undefined;
+      if (!request.signal.aborted && !canRetry) failure = error;
+      throw error;
     }
-  }
-  const { recordExchange } = target;
-  return {
-    response,
-    signal,
-    decryptResponse,
-    receipt: recordExchange
-      ? {
-          requestBody,
-          context,
-          signerPolicy: endpoint.signerPolicy,
-          recordExchange,
-        }
-      : undefined,
   };
 }
 
-const rejectedKey = v.object({
-  error: v.object({
-    code: v.picklist(['stale_model_key', 'ephemeral_replica_unavailable']),
-  }),
-});
+type SendOptions = {
+  source: 'provider' | 'fetch';
+  headers?: Headers;
+  maxRetries?: number;
+  select: SelectTarget;
+};
 
-async function isKeyRejected(response: Response) {
-  if (![409, 429, 503].includes(response.status)) return false;
-  const body: unknown = await limitResponseBody(response.clone(), 64 << 10)
+// A provider retries the native operation. Only raw HTTP supplies a retry budget here.
+export async function sendInference(
+  config: InferenceConfig,
+  request: Request,
+  options: SendOptions,
+) {
+  const plan = planInference(request, config);
+  const headers =
+    options.headers ??
+    mergeCloudApiRequestHeaders({
+      configuration: config.cloud.request,
+      requestHeaders: request.headers,
+    });
+  const operation = await parseRequest({
+    request,
+    config,
+    headers,
+    plan,
+    source: options.source,
+  });
+  const { signal } = request;
+  const reply = await retryRequest(
+    options.maxRetries ?? 0,
+    signal,
+    async () => {
+      const target = await options.select(operation.model, signal, plan);
+      signal.throwIfAborted();
+      return sendAttempt(operation, plan, target, signal);
+    },
+  );
+  if (reply.retryable === false && options.source === 'provider') {
+    // A provider SDK could retry this status. Stop it before the prompt is replayed.
+    void reply.response.body?.cancel().catch(() => undefined);
+    throw new ApiError({
+      code: 'api.http_status',
+      details: { resource: operation.resource, status: reply.response.status },
+      retryable: false,
+    });
+  }
+  return operation.receive(reply);
+}
+
+async function sendAttempt(
+  operation: Operation,
+  plan: InferencePlan,
+  target: Target,
+  signal: AbortSignal,
+): Promise<Reply & RequestResult> {
+  const key = plan.pinModelKey ? target.modelKey : undefined;
+  const { request, requestBody, context, decryptResponse } =
+    await operation.prepare(key);
+  const response = await dispatch(target.fetch, request, operation.resource);
+  if (
+    key &&
+    (target.retireKey || isPqModelKey(key)) &&
+    (await rejectedKey(response))
+  ) {
+    target.retireKey?.();
+    if (isPqModelKey(key)) return { response, signal, retryable: false };
+  }
+
+  const receipt = target.record
+    ? {
+        requestBody,
+        context,
+        signerPolicy: plan.signerPolicy,
+        recordExchange: target.record,
+      }
+    : undefined;
+  return { response, signal, decryptResponse, receipt };
+}
+
+const rejection = v.object({ error: v.object({ code: v.string() }) });
+async function rejectedKey(response: Response) {
+  const { status } = response;
+  if (![409, 429, 503].includes(status)) return false;
+  const bytes = limitResponseBody(response.clone(), 64 << 10);
+  const body: unknown = await bytes
     .arrayBuffer()
     .then(parseJsonBytes)
     .catch(() => undefined);
-  if (!v.is(rejectedKey, body)) return false;
-  return response.status === 409
-    ? body.error.code === 'stale_model_key'
-    : body.error.code === 'ephemeral_replica_unavailable';
+  const code =
+    status === 409 ? 'stale_model_key' : 'ephemeral_replica_unavailable';
+  return v.is(rejection, body) && body.error.code === code;
 }

@@ -109,7 +109,12 @@ function installHttpsRequests({
           onError?.(new Error('Missing test peer certificate'));
           return;
         }
-        const identityError = options?.checkServerIdentity?.('gateway.test', {
+        const agent = options?.agent;
+        const verifyPeer =
+          agent instanceof https.Agent
+            ? agent.options.checkServerIdentity
+            : undefined;
+        const identityError = verifyPeer?.('gateway.test', {
           raw: Buffer.from(peerCertificate),
         } as DetailedPeerCertificate);
         if (identityError !== undefined) {

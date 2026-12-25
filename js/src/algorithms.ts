@@ -5,7 +5,7 @@ export const pqAlgorithms = ['ml-dsa-65', 'ml-dsa-87'] as const;
 export type PqSigningAlgo = (typeof pqAlgorithms)[number];
 
 export function isPqAlgorithm(algorithm?: string): algorithm is PqSigningAlgo {
-  return algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87';
+  return pqAlgorithms.some((value) => value === algorithm);
 }
 
 export const signingAddressBytes = {

@@ -1,13 +1,13 @@
 import * as v from 'valibot';
 import { signingAddressBytes } from '../algorithms';
 import {
-  CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationResponseSchema,
   CloudApiModelAttestationResponseSchema,
   CloudApiModelAttestationSchema,
   CloudApiModelCandidatesSchema,
   ModelAttestationCapabilitiesResponseSchema,
-} from '../schemas';
+} from '../schemas/attestation';
+import { CloudApiCompletionSignatureResultSchema } from '../schemas/inference';
 import type {
   AttestationEvidence,
   SigningAlgo,

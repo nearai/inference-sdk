@@ -308,7 +308,7 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
 
     requests = []
 
-    async def send(self, request, *, provider):
+    async def send(self, request, *, provider_target):
         requests.append(request)
         return httpx.Response(
             200,
@@ -336,7 +336,9 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
             },
         )
         await client.with_options(max_retries=1).messages.create(**args)
-    assert all('x-provider-only' not in request.headers for request in requests)
+    assert all(
+        request.headers.get('x-provider-only') == 'ambient' for request in requests
+    )
     assert str(requests[0].url) == 'https://gateway.test/custom/api/messages'
     assert requests[0].headers['anthropic-beta'] == 'test-beta'
     assert requests[0].headers['anthropic-version'] == '2023-06-01'
@@ -479,7 +481,7 @@ def test_invalid_ttl_is_rejected(field):
 
 @pytest.mark.parametrize('streaming', [False, True])
 async def test_expired_id_can_be_reused_before_cleanup(monkeypatch, streaming):
-    from nearai_inference_sdk.receipts import records as receipts
+    from nearai_inference_sdk.client import receipts
 
     gateway = MessagesGateway(streaming=streaming)
     gateway.install(monkeypatch)

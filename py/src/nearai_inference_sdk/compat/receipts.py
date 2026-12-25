@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing_extensions import deprecated
 
-from ..receipts.signers import find_model_attestations_for_signature
+from ..response.signers import find_model_attestations_for_signature
 from ..types.chat import CompletionSignatureReference
 from ..types.verification import VerifiedModelAttestation
 

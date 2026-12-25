@@ -3,9 +3,12 @@
 Run the checks for your SDK from the repository root. They require no API key
 and send no inference requests. For billable tests, see the [live E2E guide](e2e/README.md).
 
+The [Node.js TLS test](js/e2e/pinned-tls.spec.ts) uses the `openssl` CLI to
+generate a temporary certificate for its local HTTPS server.
+
 ```sh
 (cd js && pnpm install --frozen-lockfile && pnpm check)
-(cd py && uv sync --locked --extra pq && make check)
+make -C py check
 make -C go check
 make -C rs check
 node --test e2e/select-models.test.mjs

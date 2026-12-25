@@ -1,5 +1,6 @@
 """Cross-language PQ vectors and end-to-end tests using local HTTP transports."""
 
+import asyncio
 import json
 from dataclasses import replace
 from hashlib import sha512
@@ -34,8 +35,8 @@ from nearai_inference_sdk.boundaries.cloud_api import (
     decode_completion_signature,
     decode_gateway_attestation_report,
 )
-from nearai_inference_sdk.inference import pq_e2ee_v4 as pq
-from nearai_inference_sdk.inference.e2ee_v4_frames import decode_e2ee_v4_request_frame
+from nearai_inference_sdk.encryption.v4 import pq
+from nearai_inference_sdk.encryption.v4.frames import decode_e2ee_v4_request_frame
 from nearai_inference_sdk.utils.errors import verification_failure
 
 from .support.gateway import BASE_URL, ChunkStream, Gateway
@@ -541,13 +542,16 @@ async def test_standalone_encrypted_chat_offline(monkeypatch, case):
     assert gateway.signature_requests == 0
 
 
-@pytest.mark.parametrize('terminal', ['done', 'errorOnly', 'errorDone', None])
+@pytest.mark.parametrize(
+    'terminal', ['done', 'trailing', 'errorOnly', 'errorDone', None]
+)
 async def test_control_records(monkeypatch, terminal):
     case = INTEROP[0]
     frame = replay(monkeypatch, case)
     gateway = PqGateway(case)
     gateway.install(monkeypatch)
     records = json.loads((SHARED_FIXTURES / 'pq-sse.json').read_text())
+    records['trailing'] = records['done'] + records['keepalive']
     gateway.response = (
         records['keepalive']
         + case['response'].removesuffix(records['done'])
@@ -564,6 +568,22 @@ async def test_control_records(monkeypatch, terminal):
         else:
             with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
                 await response.aread()
+
+
+async def test_concurrent_pq_calls_share_models_but_reverify_an_unpinned_gateway(
+    monkeypatch,
+):
+    gateway = PqGateway(INTEROP[0])
+    gateway.install(monkeypatch)
+    model = gateway.case['model']
+    async with gateway.build_client() as client:
+        first, second = await asyncio.gather(
+            client.verify_deployment(model), client.verify_deployment(model)
+        )
+
+    assert first.model_key == second.model_key
+    assert gateway.model_requests == [model]
+    assert gateway.gateway_requests == 2
 
 
 @pytest.mark.parametrize(
@@ -679,29 +699,29 @@ async def test_unsupported_before_preflight(monkeypatch, e2ee, path):
         },
     ],
 )
-async def test_plaintext_gateway_only_refuses_model_verification(monkeypatch, options):
+def test_plaintext_gateway_only_refuses_model_verification(options):
     gateway = PqGateway(INTEROP[0])
-    gateway.install(monkeypatch)
-    async with gateway.build_client(e2ee=False, **options) as client:
-        with pytest.raises(
-            VerificationError, match='policy.model_attestation_required'
-        ):
-            await client.verify_deployment('m')
-    assert not gateway.model_requests
+    with pytest.raises(VerificationError, match='policy.model_attestation_required'):
+        gateway.build_client(e2ee=False, **options)
 
 
 @pytest.mark.parametrize(
-    'status,hint,expected',
-    [(404, None, 3), (503, 'false', 1), (200, 'false', 1), (403, None, 1)],
+    'status,headers,expected',
+    [
+        (404, {}, 3),
+        (503, {'x-should-retry': 'false'}, 1),
+        (200, {'x-should-retry': 'false'}, 1),
+        (429, {'retry-after': '121'}, 1),
+        (403, {}, 1),
+    ],
 )
 async def test_receipt_lookup_budget_is_not_multiplied_by_client_retries(
-    monkeypatch, status, hint, expected
+    monkeypatch, status, headers, expected
 ):
     case = INTEROP[1]
     frame = replay(monkeypatch, case)
     gateway = PqGateway(case)
     gateway.install(monkeypatch)
-    headers = {'x-should-retry': hint} if hint else {}
     gateway.signature_statuses = [
         httpx.Response(status, headers=headers, json={'status': 'unavailable'})
         for _ in range(4)
@@ -795,8 +815,12 @@ async def test_chunked_pq_model_evidence_is_bounded(monkeypatch):
     assert not gateway.completion_requests
 
 
+@pytest.mark.parametrize(
+    'headers', [{'x-should-retry': 'false'}, {'retry-after': '121'}]
+)
 async def test_interrupted_signature_obeys_no_retry_and_retains_wire_receipt(
     monkeypatch,
+    headers,
 ):
     class Interrupted(httpx.AsyncByteStream):
         async def __aiter__(self):
@@ -808,7 +832,7 @@ async def test_interrupted_signature_obeys_no_retry_and_retains_wire_receipt(
     gateway = PqGateway(case)
     gateway.install(monkeypatch)
     gateway.signature_statuses = [
-        httpx.Response(200, headers={'x-should-retry': 'false'}, stream=Interrupted())
+        httpx.Response(200, headers=headers, stream=Interrupted())
     ]
     async with gateway.build_client(max_retries=5) as client:
         result = await client.send(

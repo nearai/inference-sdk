@@ -18,8 +18,8 @@ from ..transport.headers import _set_json_body_headers, remove_e2ee_headers
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import ApiError, api_failure
 from ..utils.json import parse_json
-from .endpoints import SYSTEM_ONE
-from .protocol import Operation, Route
+from .plan import SYSTEM_ONE, plan_inference
+from .protocol import Exchange, Operation, SelectTarget, Target
 
 if TYPE_CHECKING:
     from .execute import Inference
@@ -45,14 +45,11 @@ async def _capture(
     request: httpx.Request,
     request_headers: httpx.Headers,
     *,
-    max_retries: int | None = None,
-    validate_decision: bool = False,
+    provider_target: SelectTarget | None = None,
 ) -> tuple[httpx.Response, Callable[[], None]]:
-    generation = client.receipts.generation
-    if client._pq:
-        raise _invalid_input('System One requires a classical signing algorithm')
-    if client._e2ee or client._ohttp:
-        raise _invalid_input('System One requires e2ee=False and ohttp=False')
+    plan = plan_inference(SYSTEM_ONE, client.options)
+    validate_decision = provider_target is not None
+    select = provider_target or client.start_request()
     request_headers.pop('api-key', None)
     if 'api-key' in client._headers:
         request_headers['api-key'] = client._headers['api-key']
@@ -60,7 +57,7 @@ async def _capture(
         request, request_headers, validate_decision
     )
 
-    def prepare(route: Route):
+    def prepare(target: Target):
         attempt = httpx.Request(
             request.method,
             request.url,
@@ -68,12 +65,27 @@ async def _capture(
             content=request_body,
             extensions=request.extensions,
         )
-        if SYSTEM_ONE.pin_model_key and route.model_key is not None:
-            attempt.headers['x-model-pub-key'] = route.model_key.public_key
+        if target.model_key is not None:
+            attempt.headers['x-model-pub-key'] = target.model_key.public_key
         return attempt, None
 
-    reply = await client.exchange(Operation(model, 'systemone', prepare), max_retries)
+    reply = await client.exchange(
+        Operation(model, 'systemone', prepare, plan), select, provider=validate_decision
+    )
     response = reply.response
+    if validate_decision and not response.is_success:
+        # Let TypeSafe honor the response status and retry headers. A rejected
+        # decision has no receipt, and its body can contain private state.
+        with suppress(Exception):
+            await response.aclose()
+        retry_headers = {
+            key: value
+            for key, value in response.headers.items()
+            if key in ('retry-after', 'retry-after-ms', 'x-should-retry')
+        }
+        return httpx.Response(
+            response.status_code, headers=retry_headers, request=request
+        ), lambda: None
     decision_id, response_body = await _read_decision(response)
     if validate_decision:
         answers = _parse_system_one_response(response_body).answers
@@ -82,16 +94,10 @@ async def _capture(
                 raise _invalid_response('System One answers')
 
     def register() -> None:
-        captured = asyncio.get_running_loop().create_future()
-        captured.set_result(response_body)
-        client.receipts.register(
-            decision_id,
-            request_body,
-            captured,
-            reply.route,
-            generation=generation,
-            endpoint=SYSTEM_ONE,
-        )
+        if reply.target.record:
+            captured = asyncio.get_running_loop().create_future()
+            captured.set_result(response_body)
+            reply.target.record(Exchange(decision_id, request_body, captured))
 
     # HTTPX decodes the body but retains the original compression headers.
     response_headers = response.headers.copy()

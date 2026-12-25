@@ -219,8 +219,9 @@ async def test_session_selects_once_and_binds_receipts(
     import httpx
     from eth_account.messages import encode_defunct
 
-    from nearai_inference_sdk.receipts.verify import bind_receipt, verify_signature
-    from nearai_inference_sdk.session import candidates, deployment
+    from nearai_inference_sdk.client import deployments as deployment
+    from nearai_inference_sdk.deployment import models as candidates
+    from nearai_inference_sdk.response.verify import bind_receipt, verify_signature
     from nearai_inference_sdk.types.attestation_common import SigningIdentity
     from nearai_inference_sdk.types.chat import CompletionSignature
 
@@ -358,7 +359,8 @@ async def test_ephemeral_refresh_after_error_without_replay(
         submitted += 1
         assert request.headers['x-key-mode'] == 'ephemeral'
         assert json.loads(request.content)['stream'] == streaming
-        return httpx.Response(status, json={'error': {'code': 'stale_model_key'}})
+        code = 'stale_model_key' if status == 409 else 'ephemeral_replica_unavailable'
+        return httpx.Response(status, json={'error': {'code': code}})
 
     async def handle(request):
         if request.url.path == '/v1/chat/completions':
@@ -409,7 +411,7 @@ async def test_manual_ephemeral_mode_and_runtime_validation():
     import httpx
 
     from nearai_inference_sdk import ModelKey, fetch_model_attestations
-    from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_chat_request
+    from nearai_inference_sdk.encryption.request import prepare_e2ee_chat_request
     from nearai_inference_sdk.utils.errors import ApiError
 
     from .support.gateway import MODEL, Gateway
@@ -453,7 +455,7 @@ async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
     import httpx
 
     from nearai_inference_sdk import ModelKey
-    from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_v4_request
+    from nearai_inference_sdk.encryption.request import prepare_e2ee_v4_request
     from nearai_inference_sdk.utils.errors import ApiError
 
     fixture = json.loads(

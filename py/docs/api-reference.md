@@ -12,7 +12,7 @@ Use [standalone functions](#standalone-inference) to control when to verify a de
 | `client.responses.create(...)` | `create_response(...)` | `Response` or `ResponsesStream` |
 | `client.messages.create(...)` | `create_message(...)` | `Message` or `MessagesStream` |
 | `client.system_one(...)` | `system_one(...)` | `SystemOneDecision` by default |
-| `client.verify_response(id)` | `verify_response(receipt, gateway=..., models=..., signature=None, **options)` | `VerifiedCompletionResult` |
+| `client.verify_response(id)` | `verify_response(receipt, gateway=..., models=...)` | `VerifiedCompletionResult` |
 | `client.send(request)` | — | `httpx.Response` |
 
 [Options](#client-options) · [Deployments and receipts](#deployments-and-receipts) · [Manual verification](#manual-verification) · [Errors](#errors) · [Migration](#migration)
@@ -216,8 +216,9 @@ await client.verify_response(decision.decision_id)
 
 Pass `model`, `state`, `questions` and optional image `assets`. Read answers
 from `decision.answers`. For a custom `response_model`, subclass
-`SystemOneDecision` to retain `decision_id`. Only `max_retries` applies
-from the retry policy. Streaming, E2EE and OHTTP are unsupported.
+`SystemOneDecision` to retain `decision_id`. Pass a TypeSafe `RetryPolicy`
+to override the retry count and HTTP statuses for one decision.
+System One requires a non-streaming request with E2EE and OHTTP disabled.
 [System One example](../../examples/example-py/systemone.py) ·
 [TypeSafe SDK](./verification-guide.md#use-the-official-typesafe-sdk)
 
@@ -239,6 +240,10 @@ omits `e2ee` and `e2ee_version`. Set encryption when sending the request.
 | `golden_measurements` | Off by default. Use `True` for the signed production catalog or pass a `GoldenMeasurementsVerifier`. Requires model evidence. |
 | `gateway_verification.policy.deployment` | Receives the verified Gateway deployment before model lookup. |
 | `model_verification.policy.deployment` | Receives the requested model ID and each verified model deployment. Requires model evidence. |
+
+OpenAI and Anthropic include headers from `OPENAI_CUSTOM_HEADERS` and
+`ANTHROPIC_CUSTOM_HEADERS` in requests to the Gateway. Set Gateway credentials
+with `api_key` or client `headers`.
 
 `client.with_options(max_retries=n)` overrides inference retries for those calls.
 The client's setting still governs shared deployment checks and signature lookups.

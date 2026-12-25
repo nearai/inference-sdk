@@ -35,6 +35,7 @@ import { canRefreshGolden } from '../src/golden';
 import { indexComposeFile, stripComposeComments } from '../src/golden/compose';
 import { composeFileUrl } from '../src/golden/source';
 import {
+  acceptReports,
   createDeferred,
   createModelAttestation,
   createRuntimeEvent,
@@ -1448,22 +1449,6 @@ describe('Standalone Golden Measurements verification', () => {
     expect(fetch).toHaveBeenCalledTimes(4);
   });
 });
-
-function acceptReports({
-  models,
-}: Parameters<GoldenMeasurementsVerifier>[0]): GoldenMeasurementsResult {
-  const report: GoldenMeasurementsReport = {
-    boot: 'verified',
-    mrKms: 'verified',
-  };
-  return {
-    schemaVersion: 1,
-    digest: 'ab'.repeat(32),
-    publishedAt: '2025-02-01T00:00:00Z',
-    gateway: report,
-    models: models.map(() => report),
-  };
-}
 
 test.each(retryCases)(
   'Golden mismatch classification for $reason',

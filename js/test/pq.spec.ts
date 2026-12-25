@@ -5,8 +5,8 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import {
-  type PQModelBinding,
-  verifyPQModelBinding,
+  type PqModelBinding,
+  verifyPqModelBinding,
 } from '../src/attestation/pq-model';
 import {
   decodeCompletionSignature,
@@ -24,7 +24,7 @@ import {
   verifyModelAttestation,
   verifyModelResponse,
 } from '../src/browser';
-import { decodeE2eeV4RequestFrame } from '../src/inference/e2ee-v4-frames';
+import { decodeE2eeV4RequestFrame } from '../src/encryption/v4/frames';
 import {
   appCompose,
   createModelAttestation,
@@ -90,7 +90,7 @@ for (const c of cases) {
     });
 
   test(`PQ binding ${c.algorithm} TLS=${c.tls}`, () => {
-    const input: PQModelBinding = {
+    const input: PqModelBinding = {
       algorithm: c.algorithm,
       model: c.model,
       encryption: new Uint8Array(1216).fill(0x11),
@@ -99,7 +99,7 @@ for (const c of cases) {
       tls: c.tls ? new Uint8Array(32).fill(0x44) : undefined,
       reportData: hexToBytes(c.report_data),
     };
-    expect(verifyPQModelBinding(input)).toBe(c.pin);
+    expect(verifyPqModelBinding(input)).toBe(c.pin);
     for (const changed of [
       { nonce: new Uint8Array(32) },
       { signing: input.signing.slice(1) },
@@ -109,7 +109,7 @@ for (const c of cases) {
         algorithm: c.algorithm === 'ml-dsa-65' ? 'ml-dsa-87' : 'ml-dsa-65',
       } as const,
     ]) {
-      expect(() => verifyPQModelBinding({ ...input, ...changed })).toThrow();
+      expect(() => verifyPqModelBinding({ ...input, ...changed })).toThrow();
     }
   });
 }
@@ -252,6 +252,15 @@ for (const v of JSON.parse(
         method: 'POST',
         body: JSON.stringify({ model: v.model }),
       });
+    for (const endpoint of ['completions', 'embeddings?mode=test']) {
+      const unsupported = new Request(`https://example.test/v1/${endpoint}`, {
+        method: 'POST',
+        body: JSON.stringify({ model: v.model }),
+      });
+      await expect(
+        prepareE2eeV4Request({ request: unsupported, modelKey }),
+      ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
+    }
     const prepared = await prepareE2eeV4Request({
       request: embedding(),
       modelKey,

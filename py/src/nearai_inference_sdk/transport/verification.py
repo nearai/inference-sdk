@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from typing import TYPE_CHECKING
@@ -23,8 +23,35 @@ if TYPE_CHECKING:
     from aiohttp.connector import Connection
 
 
+class ResponseBodyInterrupted(ConnectionError):
+    """Keep the server's retry instructions when the response ends early."""
+
+    def __init__(self, headers: Mapping[str, str]) -> None:
+        super().__init__('response body interrupted')
+        self.headers = headers
+
+
 class ResponseBodyTooLarge(ValueError):
     """A bounded response exceeded the requested byte budget."""
+
+
+async def read_bounded_body(
+    chunks: AsyncIterable[bytes], limit: int, headers: Mapping[str, str]
+) -> bytes:
+    body = bytearray()
+    try:
+        async for chunk in chunks:
+            if len(chunk) > limit - len(body):
+                raise ResponseBodyTooLarge('response exceeds configured byte limit')
+            body.extend(chunk)
+    except (
+        aiohttp.ClientConnectionError,
+        aiohttp.ClientPayloadError,
+        httpx.TransportError,
+        TimeoutError,
+    ) as error:
+        raise ResponseBodyInterrupted(headers) from error
+    return bytes(body)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -90,14 +117,12 @@ async def fetch(
         elif max_body_bytes is None:
             body = await response.read()
         else:
-            body = bytearray()
-            async for chunk in response.content.iter_chunked(65536):
-                if len(chunk) > max_body_bytes - len(body):
-                    raise ResponseBodyTooLarge('response exceeds configured byte limit')
-                body.extend(chunk)
+            body = await read_bounded_body(
+                response.content.iter_chunked(65536), max_body_bytes, response.headers
+            )
         return FetchResponse(
             status=response.status,
-            body=bytes(body),
+            body=body,
             headers=response.headers,
             peer_spki_fingerprint=(
                 response.peer_spki_fingerprint

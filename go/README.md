@@ -107,3 +107,4 @@ uses X-Wing encryption and requires a signature from the selected model.
 - [Runnable examples](../examples/README.md#go-setup)
 - [Offline verification](../examples/README.md#offline-verification)
 - [Live E2E tests](../e2e/README.md)
+- [Go source guide](./docs/source-guide.md)

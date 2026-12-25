@@ -57,18 +57,11 @@ func (c *cloudAPI) getSignature(ctx context.Context, id string, algo SigningAlgo
 		return sig, failure("api.invalid_response", e)
 	}
 	if raw.Text == nil || raw.Signature == nil || (raw.Kind != "gateway" && raw.Kind != "provider_tee") {
-		if raw.ErrorCode == nil || raw.Message == nil {
+		if !unavailableReceipt(b) {
 			return sig, failure("api.invalid_response", nil)
 		}
-		// Partial signatures, including explicit nulls, are malformed.
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal(b, &fields); err != nil {
-			return sig, failure("api.invalid_response", err)
-		}
-		for _, name := range []string{"text", "signature", "signing_algo", "signing_address", "signature_kind"} {
-			if _, present := fields[name]; present {
-				return sig, failure("api.invalid_response", nil)
-			}
+		if raw.ErrorCode == nil || raw.Message == nil {
+			return sig, failure("api.completion_signature_unavailable", nil)
 		}
 		return sig, &Error{
 			Code:    "api.completion_signature_unavailable",

@@ -222,7 +222,7 @@ func (c *cloudAPI) getWithPolicy(ctx context.Context, policy retryPolicy, path s
 		return nil, "", &Error{Code: "api.transport_failed", Retryable: true, Cause: err,
 			Details: map[string]any{"resource": resource, "reason": reason}}
 	}
-	if policy.pqModelReceipt && policy.retryable(res) {
+	if policy.pqModelReceipt && policy.shouldRetry(res) {
 		return nil, "", failure("api.completion_signature_unavailable", nil)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {

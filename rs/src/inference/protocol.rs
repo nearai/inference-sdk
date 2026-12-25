@@ -14,12 +14,15 @@ pub(crate) fn json_bytes(bytes: &[u8]) -> &[u8] {
     bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes)
 }
 
-pub(super) fn request_json(request: &reqwest::Request) -> Result<&[u8], ApiError> {
+pub(crate) fn request_bytes(request: &reqwest::Request) -> Result<&[u8], ApiError> {
     request
         .body()
         .and_then(reqwest::Body::as_bytes)
-        .map(json_bytes)
         .ok_or_else(|| input("request body", "expected a buffered JSON request"))
+}
+
+pub(crate) fn request_json(request: &reqwest::Request) -> Result<&[u8], ApiError> {
+    request_bytes(request).map(json_bytes)
 }
 
 pub(crate) fn decode_request(request: &reqwest::Request) -> Result<Value, ApiError> {

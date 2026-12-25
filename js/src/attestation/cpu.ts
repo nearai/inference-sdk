@@ -16,6 +16,7 @@ import {
 import { verifyAndReplayRtmr3 } from './event-log';
 
 export type VerifiedCpu = {
+  platform: 'tdx' | 'snp';
   reportData: Uint8Array;
   tcbStatus: TcbStatus;
   advisoryIds: readonly string[];
@@ -73,6 +74,7 @@ export async function verifyNativeTdx(
   const quote = await verifyIntelCpu(intelQuote, checks);
   return {
     ...quote,
+    platform: 'tdx',
     async verifyDeployment(appCompose) {
       const measurements = await verifyAndReplayRtmr3(eventLog, quote.rtMr3);
       await verifyAppComposeMrConfigBinding(

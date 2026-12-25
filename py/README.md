@@ -12,8 +12,8 @@ Use Python 3.12 or later with `asyncio`.
 pip install nearai-inference-sdk
 ```
 
-For [ML-DSA signing and X-Wing encryption](./docs/verification-guide.md#use-a-post-quantum-profile),
-install `pip install 'nearai-inference-sdk[pq]'`.
+For [ML-DSA signing and X-Wing encryption](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md#use-a-post-quantum-profile),
+run `pip install 'nearai-inference-sdk[pq]'`.
 
 ## Send and verify a Chat completion
 
@@ -73,3 +73,4 @@ and model policies require verified model evidence.
 - [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup)
 - [Offline verification](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#offline-verification)
 - [Live E2E tests](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md)
+- [Python source guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/source-guide.md)

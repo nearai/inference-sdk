@@ -2,51 +2,52 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import asyncio
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal
 
 import httpx
 
-from ..session.gateway import Session
+from ..encryption.model_key import RoutingKey
 from ..types.e2ee import PreparedE2eeRequest
-from .options import StandaloneOptions
+from .plan import InferencePlan
 
 
-class StandaloneRoute:
-    """A single route supplied by the caller, fixed across retries."""
-
-    def __init__(self, options: StandaloneOptions):
-        self.options = options
-        self.model_key = options.model_key
-        self.ephemeral = options.model_key_mode == 'ephemeral'
-        self.http_client = (
-            options.http_client
-            if options.http_client is not None
-            else httpx.AsyncClient(timeout=None)
-        )
-
-    async def aclose(self) -> None:
-        if self.options.http_client is None:
-            await self.http_client.aclose()
+@dataclass(frozen=True)
+class Exchange:
+    id: str
+    request_body: bytes
+    response_body: asyncio.Future[bytes]
+    endpoint_path: str | None = None
+    request_nonce: bytes | None = None
 
 
-type Route = StandaloneRoute | Session
+@dataclass(frozen=True)
+class Target:
+    http_client: httpx.AsyncClient
+    model_key: RoutingKey | None
+    record: Callable[[Exchange], None] | None = None
+    retire_key: Callable[[], None] | None = None
+
+
+type SelectTarget = Callable[[str, InferencePlan], Awaitable[Target]]
+type StartRequest = Callable[[], SelectTarget]
 
 
 @dataclass(frozen=True)
 class Operation:
     model: str
     resource: Literal['completion', 'systemone']
-    prepare: Callable[[Route], tuple[httpx.Request, PreparedE2eeRequest | None]]
-    pin_model_key: bool = True
+    prepare: Callable[[Target], tuple[httpx.Request, PreparedE2eeRequest | None]]
+    plan: InferencePlan
     stream: bool | None = None
 
 
 @dataclass(frozen=True)
 class Reply:
     response: httpx.Response
-    route: Route
+    target: Target
     request: httpx.Request
     encrypted: PreparedE2eeRequest | None
     replay: bool = True

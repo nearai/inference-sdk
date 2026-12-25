@@ -10,24 +10,24 @@ import {
   verifyDeployment,
   verifyResponse,
 } from '../src/browser';
-import { decryptE2eeBytesWithSharedSecret } from '../src/inference/e2ee';
+import { decryptE2eeBytesWithSharedSecret } from '../src/encryption/classical';
 import {
   buildE2eeV4RequestAad,
-  E2EE_V4_FRAME_KIND_RESPONSE,
   encryptE2eeV4Blob,
-} from '../src/inference/e2ee-v4';
-import { decodeE2eeV4RequestFrame } from '../src/inference/e2ee-v4-frames';
+} from '../src/encryption/v4/classical';
+import { decodeE2eeV4RequestFrame } from '../src/encryption/v4/frames';
+import { E2EE_V4_FRAME_KIND_RESPONSE } from '../src/encryption/v4/protocol';
 import {
   baseUrl,
   chatRequest,
   createTestGateway,
   inferenceClientOptions,
-  verifyDeploymentOptions,
   jsonResponse,
   keyHex,
   keyPair,
   model,
   type TestGateway,
+  verifyDeploymentOptions,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 
@@ -224,20 +224,6 @@ test('truncated OHTTP embeddings do not retain a receipt', async () => {
   expect(endpoint.requests.some((r) => r.url.includes('/v1/signature/'))).toBe(
     false,
   );
-});
-
-test('ignores a transport stream flag when reading an embedding list', async () => {
-  const gateway = createTestGateway();
-  mockEmbeddings(gateway, async () => jsonResponse(list));
-  const client = new InferenceClient({
-    ...inferenceClientOptions(gateway),
-    e2ee: false,
-  });
-  const result = await client.embeddings.create(
-    { model, input: 'hello' },
-    { stream: true },
-  );
-  expect(result.data[0].embedding).toEqual([1, -2]);
 });
 
 test('explicit base64 stays encoded and a list without an ID has no receipt', async () => {

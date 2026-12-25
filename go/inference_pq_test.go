@@ -217,7 +217,7 @@ func (f *pqCloud) encryptedResponse(w http.ResponseWriter, path, pin string, req
 	var response []byte
 	if stream {
 		w.Header().Set("Content-Type", "text/event-stream")
-		response = fmt.Appendf(nil, ": comment\r\n\r\ndata: %s\r\n\r\ndata: %s\n\ndata: %s\n\ndata: [DONE]\n\n",
+		response = fmt.Appendf(nil, ": comment\r\n\r\ndata: %s\r\n\r\ndata: %s\n\ndata: %s\n\ndata: [DONE]",
 			seal("encrypted_event", 2, 0, []byte(`{"id":"","choices":[]}`)), seal("encrypted_event", 2, 1, payload), seal("encrypted_end", 3, 2, []byte(`{"chunk_count":2}`)))
 	} else {
 		response = seal("encrypted_response", 1, 0, payload)
@@ -242,12 +242,20 @@ func TestPQClientAndStandaloneReceipts(t *testing.T) {
 				if err != nil || (deployment.ModelKey != nil) != encrypted || len(deployment.Models) != int(pqFlag(encrypted)) {
 					t.Fatalf("deployment: %v", err)
 				}
+				f.pending = 1
 				if encrypted {
 					f.pending = 2
 				}
 				result, err := c.Chat.Completions.New(t.Context(), typedChatRequest())
 				if err != nil {
 					t.Fatal(err)
+				}
+				if !encrypted {
+					_, err = c.VerifyResponse(t.Context(), result.ID)
+					requireCode(t, err, "api.completion_signature_unavailable")
+					if f.lookups != 1 {
+						t.Fatalf("plaintext lookup attempts: %d", f.lookups)
+					}
 				}
 				receipt, err := c.VerifyResponse(t.Context(), result.ID)
 				if err != nil || (receipt.SignatureKind == "provider_tee") != encrypted {
@@ -360,7 +368,11 @@ func TestPQReceiptRetryBudget(t *testing.T) {
 		{"pending", 404, false, 3, "api.completion_signature_unavailable"},
 		{"no-retry", 200, true, 1, "api.completion_signature_unavailable"},
 		{"rate-limit", 429, true, 1, "api.http_status"},
+		{"conflict", 409, false, 1, "api.http_status"},
+		{"too-early", 425, false, 1, "api.http_status"},
 		{"pin-mismatch", 0, false, 1, "binding.spki_fingerprint_mismatch"},
+		{"oversize", 200, false, 1, "api.body_too_large"},
+		{"long-retry", 429, false, 1, "api.completion_signature_unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -374,8 +386,13 @@ func TestPQReceiptRetryBudget(t *testing.T) {
 					w.Header().Set("X-Should-Retry", "false")
 				}
 				w.Header().Set("Retry-After", "0")
+				if tc.name == "long-retry" {
+					w.Header().Set("Retry-After", "121")
+				}
 				w.WriteHeader(tc.status)
-				if tc.name == "partial" {
+				if tc.name == "oversize" {
+					w.Write(make([]byte, (8<<20)+1))
+				} else if tc.name == "partial" {
 					io.WriteString(w, `{"status":"unavailable","signature":null}`)
 				} else {
 					io.WriteString(w, `{"status":"unavailable"}`)
@@ -388,7 +405,11 @@ func TestPQReceiptRetryBudget(t *testing.T) {
 			api.maxRetries = 8
 			capture := responseCapture{original: ModelResponseContext{EndpointPath: "/v1/chat/completions"}}
 			_, err = capture.fetchSignature(t.Context(), api, "r.1", MLDSA65)
-			requireCode(t, err, tc.code)
+			failure := requireCode(t, err, tc.code)
+			wantRetryable := !tc.block
+			if tc.code == "api.http_status" && failure.Retryable != wantRetryable {
+				t.Fatalf("unexpected manual retry status for %d: %v", tc.status, failure.Retryable)
+			}
 			if calls != tc.want {
 				t.Fatalf("got %d attempts, want %d", calls, tc.want)
 			}

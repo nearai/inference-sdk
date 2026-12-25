@@ -1,12 +1,13 @@
 //! Request attempts share the wire protocol. Only client attempts resolve verified sessions.
 use super::*;
-use crate::inference::e2ee::ResponseContext;
+use crate::encryption::ResponseContext;
 use crate::transport::{retry::Attempt, Transport};
 
 pub(super) struct Exchange {
     pub response: InferenceResponse,
     pub binding: ReceiptBinding,
     pub generation: u64,
+    pub header_id: Option<String>,
     pub enc_ctx: Option<ResponseContext>,
 }
 
@@ -72,12 +73,13 @@ impl Inference {
         let operation = Operation::parse(request, endpoint, &self.options)?;
         let Exchange {
             mut response,
+            header_id,
             binding,
             generation,
             enc_ctx,
         } = self.send_with_retries(operation, generation).await?;
         let capture = ResponseCapture {
-            header_id: endpoint.header_receipt_id(&self.options, &response)?,
+            header_id,
             receipts: self.receipts.clone(),
             endpoint,
             binding,
@@ -90,7 +92,7 @@ impl Inference {
             }
             if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4()) {
                 if v4_ctx.is_pq() {
-                    response.body = crate::pq::e2ee_v4::bounded_response(response.body);
+                    response.body = crate::encryption::v4::pq::bounded_response(response.body);
                 }
                 let expected = if v4_ctx.streaming() {
                     "text/event-stream"
@@ -118,90 +120,72 @@ impl Inference {
         crate::cloud_api::validate_model_id(&operation.model)?;
         let mut index = 0;
         loop {
-            let session;
-            let (transport, model_key, managed) = match &self.options.route {
-                Route::Client(sessions) => {
-                    session = sessions
-                        .for_request(&operation.model, operation.endpoint.pin_model_key())
-                        .await?;
-                    (
-                        &session.transport,
-                        session.model_key(),
-                        Some((sessions, &session)),
-                    )
-                }
-                Route::Standalone {
-                    transport,
-                    model_key,
-                } => (transport.as_ref(), model_key.clone(), None),
-            };
-            let model_key = model_key.filter(|_| operation.endpoint.pin_model_key());
-            let (request, enc_ctx) = operation.prepare(&self.options, model_key.as_ref())?;
-            let request_body = if self.receipts.enabled() {
-                request
-                    .body()
-                    .and_then(reqwest::Body::as_bytes)
-                    .ok_or_else(|| input("body", "buffered body required"))?
-                    .to_vec()
-            } else {
-                Vec::new()
-            };
-            if let Some((_, session)) = managed {
-                session.check_pin()?;
-            }
             let mut attempt = Attempt::default();
-            let mut result = transport
-                .send_attempt(request, operation.endpoint.resource(), &mut attempt)
+            let result = self
+                .send_attempt(&operation, generation, &mut attempt)
                 .await;
-            if let Some((_, session)) = managed {
-                session.check_pin()?;
-            }
-            if let Ok(response) = &mut result {
-                attempt.status(response.status, &response.headers);
-                if self.options.uses_ephemeral_model_key()
-                    && (managed.is_some() || self.options.is_pq())
-                    && rejected_key(response, self.options.is_pq()).await?
-                {
-                    if self.options.is_pq() {
-                        // ML-DSA retirements require a new caller-initiated request.
-                        attempt.delay = None;
-                    }
-                    if let Some((sessions, session)) = managed {
-                        sessions.reject_key(&operation.model, session).await;
-                    }
-                }
-            }
-            match attempt.delay {
-                Some(delay) if index < self.max_retries() => {
-                    drop(result);
-                    delay.sleep(index).await;
-                    index += 1;
-                }
-                _ => {
-                    return Ok(Exchange {
-                        response: result?,
-                        generation,
-                        binding: ReceiptBinding {
-                            request: request_body,
-                            signing_algo: self.options.signing_algo,
-                            context: enc_ctx
-                                .as_ref()
-                                .and_then(ResponseContext::v4)
-                                .map(|v4| v4.response_context()),
-                            session: managed.map(|(_, session)| session.clone()),
-                            model_key,
-                            policy: operation.endpoint.signer_policy(&self.options),
-                        },
-                        enc_ctx,
-                    })
-                }
-            }
+            let Some(delay) = attempt.delay.filter(|_| index < self.max_retries()) else {
+                return result;
+            };
+            drop(result);
+            delay.sleep(index).await;
+            index += 1;
         }
+    }
+
+    async fn send_attempt(
+        &self,
+        operation: &Operation,
+        generation: u64,
+        attempt: &mut Attempt,
+    ) -> Result<Exchange, InferenceError> {
+        let target = self
+            .options
+            .route
+            .select(&operation.model, &operation.plan)
+            .await?;
+        let (request, enc_ctx) = operation.prepare(&self.options, target.model_key.as_ref())?;
+        let request_body = if self.receipts.enabled() {
+            protocol::request_bytes(&request)?.to_vec()
+        } else {
+            Vec::new()
+        };
+        let mut response = target
+            .send(request, operation.endpoint.resource(), attempt)
+            .await?;
+        let pq = self.options.is_pq();
+        let check_key = self.options.uses_ephemeral_model_key() && (target.can_retire_key() || pq);
+        let rejected = check_key && rejected_key(&mut response, pq).await?;
+        if rejected {
+            target.retire_key(&operation.model).await;
+        }
+        // A rejected ML-DSA key can be replaced only on a new call.
+        if !(pq && rejected) {
+            attempt.status(response.status, &response.headers);
+        }
+        let (session, model_key) = target.into_receipt();
+        Ok(Exchange {
+            header_id: operation.plan.header_receipt_id(&response)?,
+            generation,
+            response,
+            binding: ReceiptBinding {
+                request: request_body,
+                signing_algo: self.options.signing_algo,
+                context: enc_ctx
+                    .as_ref()
+                    .and_then(ResponseContext::v4)
+                    .map(|v4| v4.response_context()),
+                session,
+                model_key,
+                policy: operation.plan.signer_policy,
+            },
+            enc_ctx,
+        })
     }
 }
 
 impl Transport {
-    async fn send_attempt(
+    pub(super) async fn send_attempt(
         &self,
         request: reqwest::Request,
         resource: ApiResource,
@@ -253,8 +237,8 @@ async fn rejected_key(response: &mut InferenceResponse, pq: bool) -> Result<bool
         }
     }
     let rejected = match replica_error_code(&body).as_deref() {
-        Some("stale_model_key") => !pq || response.status == StatusCode::CONFLICT,
-        Some("ephemeral_replica_unavailable") => !pq || response.status != StatusCode::CONFLICT,
+        Some("stale_model_key") => response.status == StatusCode::CONFLICT,
+        Some("ephemeral_replica_unavailable") => response.status != StatusCode::CONFLICT,
         _ => false,
     };
     response.body = Box::pin(futures_util::stream::once(async move { Ok(body.into()) }));

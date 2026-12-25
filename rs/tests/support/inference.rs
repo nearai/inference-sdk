@@ -147,6 +147,15 @@ impl Fixture {
         value
     }
 }
+fn replica_error(status: u16) -> serde_json::Value {
+    let code = if status == 409 {
+        "stale_model_key"
+    } else {
+        "ephemeral_replica_unavailable"
+    };
+    json!({"error":{"code":code}})
+}
+
 impl Respond for Fixture {
     fn respond(&self, r: &Request) -> ResponseTemplate {
         if r.url.path() == "/v1/attestation/report"
@@ -474,8 +483,7 @@ impl Respond for Fixture {
             "/v1/chat/completions" => {
                 let n = self.chat.fetch_add(1, Ordering::SeqCst);
                 if let Some(status) = self.chat_status {
-                    return ResponseTemplate::new(status)
-                        .set_body_json(json!({"error":{"code":"stale_model_key"}}));
+                    return ResponseTemplate::new(status).set_body_json(replica_error(status));
                 }
                 assert_eq!(r.headers.get("x-no-aliasing").unwrap(), "true");
                 assert_eq!(r.headers.get("accept-encoding").unwrap(), "identity");
@@ -601,8 +609,8 @@ impl Respond for Fixture {
                     format!("chat-{}", self.chat.load(Ordering::SeqCst))
                 };
                 self.respond(&inner);
-                let body = if self.chat_status.is_some() {
-                    br#"{"error":{"code":"stale_model_key"}}"#.to_vec()
+                let body = if let Some(status) = self.chat_status {
+                    serde_json::to_vec(&replica_error(status)).unwrap()
                 } else {
                     self.receipts.lock().unwrap()[&id].1.clone()
                 };

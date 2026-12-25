@@ -80,7 +80,11 @@ func TestEphemeralRecoveryWithStreamingAndOHTTP(t *testing.T) {
 						submitted.Add(1)
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(status)
-						w.Write([]byte(`{"error":{"code":"stale_model_key"}}`))
+						code := "ephemeral_replica_unavailable"
+						if status == http.StatusConflict {
+							code = "stale_model_key"
+						}
+						fmt.Fprintf(w, `{"error":{"code":%q}}`, code)
 					})
 					if oblivious {
 						handler = testOHTTPHandler(t, cloud, handler, false)

@@ -1,10 +1,10 @@
 import type * as v from 'valibot';
 import type {
-  CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationSchema,
   CloudApiModelAttestationSchema,
   ModelAttestationCapabilitiesResponseSchema,
-} from '../schemas';
+} from '../schemas/attestation';
+import type { CloudApiCompletionSignatureResultSchema } from '../schemas/inference';
 import type { SigningAlgo } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
@@ -19,7 +19,7 @@ import type {
  * Optional authentication for model reports, metadata, signature, and inference requests.
  * Gateway reports omit Authorization, api-key, and x-api-key headers.
  * Only a configured `apiKey` or Authorization header supplies bearer authorization.
- * Request-specific Authorization is ignored. Other headers can be overridden per request.
+ * Provider SDKs use the configured headers for api-key and x-api-key.
  */
 export type CloudApiOptions = {
   /** Extra attempts per Cloud API request on transient failures. Defaults to zero. */

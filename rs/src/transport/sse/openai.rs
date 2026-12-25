@@ -1,9 +1,7 @@
 use super::{field, SseOutput, SseRecord};
 use crate::{
-    inference::{
-        e2ee::{decrypt_response, v4::V4SseState, ResponseContext},
-        protocol::invalid_response,
-    },
+    encryption::{decrypt_response, v4::V4SseState, ResponseContext},
+    inference::protocol::invalid_response,
     InferenceError,
 };
 use serde_json::Value;

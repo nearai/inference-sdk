@@ -2,7 +2,7 @@ import type * as v from 'valibot';
 import type {
   ComposeManagerActionFieldsSchema,
   ComposeManagerActionValueSchema,
-} from '../schemas';
+} from '../schemas/attestation';
 import type { AttestationEventLog } from './attestation-common';
 import type { RuntimeMeasurements, TcbStatus } from './verification';
 

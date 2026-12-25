@@ -36,26 +36,41 @@ attestation, E2EE and signatures.
 
 Select `'ml-dsa-65'` or `'ml-dsa-87'` for Gateway signatures. Add `e2ee: true`
 to encrypt the request with X-Wing and verify the selected model’s signature.
+In browsers, X-Wing requires Web Crypto in a secure context such as HTTPS
+or localhost.
 
 ```ts
+const messages = [{ role: 'user' as const, content: 'Hello' }];
 const client = new InferenceClient({ apiKey, signingAlgo: 'ml-dsa-65', e2ee: true });
 const result = await client.chat.completions.create({ model, messages });
 await client.verifyResponse(result.id);
 ```
 
-For standalone calls, request an ephemeral key during deployment verification.
-The key carries the algorithm and key mode into the request.
+For standalone calls in Node.js, request a replica key and pin the Gateway
+connection for inference and signature lookup.
 
 ```ts
+import {
+  createChatCompletion, createPinnedTlsFetch, createResponseReceipt,
+  verifyDeployment, verifyResponse,
+} from '@nearai/inference-sdk';
+
 const { gateway, models, modelKey } = await verifyDeployment(model, {
   signingAlgo: 'ml-dsa-65',
   modelKeyMode: 'ephemeral',
 });
+if (gateway.tlsBinding.kind !== 'attested' || !modelKey) {
+  throw new Error('Missing Gateway TLS pin or model key');
+}
+const connection = {
+  apiKey,
+  fetch: createPinnedTlsFetch(gateway.tlsBinding.spkiFingerprint),
+};
 const receipt = createResponseReceipt();
-const completion = await createChatCompletion({ model, messages }, {
-  apiKey, modelKey, e2ee: true, receipt,
+await createChatCompletion({ model, messages }, {
+  ...connection, modelKey, e2ee: true, receipt,
 });
-await verifyResponse(receipt, { apiKey, gateway, models });
+await verifyResponse(receipt, { ...connection, gateway, models });
 ```
 
 [Supported endpoints, receipt IDs and key rotation](../../docs/post-quantum.md)
@@ -96,8 +111,9 @@ reuse the current session until it expires or the refresh succeeds.
 ### Check Golden Measurements
 
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
-Gateway and every verified model report with a signed catalog before each
-inference attempt, including cache hits.
+Gateway and returned model reports with a signed catalog before each
+inference attempt, including cache hits. With ML-DSA, the client checks
+the Gateway and the selected replica.
 
 ```ts
 const client = new InferenceClient({ apiKey, goldenMeasurements: true });
@@ -255,9 +271,10 @@ const client = new InferenceClient({
 Forward the inference routes you use plus `GET /v1/model/{model}`,
 `GET /v1/attestation/report` and `GET /v1/signature/{id}`. OHTTP uses
 `POST /ohttp` at the origin root. Preserve encoded IDs, queries, routing
-and encryption headers, signed bodies and SSE framing. For System One,
-forward `X-Generation-Id` and expose it through `Access-Control-Expose-Headers`
-for cross-origin requests.
+and encryption headers, signed bodies and SSE framing. Forward `X-Generation-Id`
+for System One and `Inference-Id` for plaintext ML-DSA Embeddings and Image
+Generations. Expose these headers with `Access-Control-Expose-Headers` for
+cross-origin requests.
 
 The Gateway report request omits `Authorization`, `Api-Key` and `X-API-Key`.
 Use credentials from the same workspace for inference and signature lookup.
@@ -479,13 +496,15 @@ Encrypted ML-DSA receipts have a separate budget of three lookups per
 verification. A rejected ML-DSA key ends the call. The next call selects
 a new key.
 
-`maxRetries` defaults to zero extra attempts per Cloud request.
-Cloud requests can retry transient network errors and HTTP 408, 409, 429
-and 5xx. Model metadata, attestation reports and signature lookups also retry 425.
-Signature lookups can retry 404. `x-should-retry` overrides the status
-decision. Delays from `retry-after-ms` or `Retry-After` above 120 seconds
-stop retries. Retrying inference can duplicate a request the server already
-accepted. The SDK never restarts a partially read stream.
+`maxRetries` defaults to zero. For inference, the OpenAI, Anthropic and
+TypeSafe SDKs apply their own retry and timeout policies. A retry can repeat
+a request the server already accepted. A partially read stream never restarts.
+
+`client.fetch`, deployment checks and signature lookups retry transient
+network errors and HTTP 408, 409, 429 and 5xx. Model metadata, attestation
+reports and signature lookups also retry 425. Signature lookups can retry 404.
+`x-should-retry` overrides the status decision. Delays above 120 seconds
+in `retry-after-ms` or `Retry-After` stop these retries.
 
 Hardware and Golden downloads have a separate 30-second budget including
 waits and reads. Intel requests for one quote share that budget. Each

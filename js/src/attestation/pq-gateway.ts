@@ -37,7 +37,7 @@ function gatewayKey(report: GatewayAttestation) {
   return key;
 }
 
-export function verifyGatewayBinding(
+export function verifyPqGatewayBinding(
   report: GatewayAttestation,
   client: GatewayClientBinding,
   data: Uint8Array,

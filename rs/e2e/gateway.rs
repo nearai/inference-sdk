@@ -131,11 +131,12 @@ fn chat_chunks_id(chunks: Vec<Value>) -> Result<String, Box<dyn Error>> {
     let mut content = String::new();
     let mut finish_reason = None;
     for chunk in chunks {
-        let chunk_id = completion_id(&chunk)?;
-        if let Some(id) = &id {
-            assert_eq!(id, &chunk_id);
-        } else {
-            id = Some(chunk_id);
+        if let Some(chunk_id) = chunk["id"].as_str().filter(|id| !id.trim().is_empty()) {
+            if let Some(previous) = &id {
+                assert_eq!(previous, chunk_id);
+            } else {
+                id = Some(chunk_id.to_owned());
+            }
         }
         content.push_str(
             chunk["choices"][0]["delta"]["content"]

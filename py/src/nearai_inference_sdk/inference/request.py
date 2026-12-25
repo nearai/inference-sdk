@@ -4,51 +4,39 @@ from __future__ import annotations
 
 import httpx
 
+from ..encryption.request import decode_inference_request, prepare_decoded_request
 from ..transport.headers import remove_e2ee_headers
 from ..types.attestation_common import is_pq
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import api_failure, verification_failure
 from ..utils.json import parse_json
-from .e2ee_request import decode_inference_request, prepare_decoded_request
-from .embeddings import validate_embedding_mode
-from .endpoints import EMBEDDINGS, MESSAGES, Endpoint
 from .options import RequestOptions
-from .protocol import Operation, Route
+from .plan import MESSAGES, InferencePlan
+from .protocol import Operation, Target
 
 
 async def parse_json_request(
     request: httpx.Request,
     headers: httpx.Headers,
-    endpoint: Endpoint,
+    plan: InferencePlan,
     options: RequestOptions,
 ) -> Operation:
-    if options.e2ee and endpoint.encrypted_path is None:
-        raise api_failure(
-            'api.invalid_input',
-            {
-                'field': 'e2ee',
-                'reason': 'unsupported_value',
-                'expected': f'E2EE disabled for {endpoint.path}',
-            },
-        )
     pq = is_pq(options.signing_algo)
-    if endpoint is EMBEDDINGS and not pq:
-        validate_embedding_mode(options)
     parsed = await decode_inference_request(request)
     if pq and options.e2ee:
-        from .pq_e2ee_v4 import validate_stream
+        from ..encryption.v4.pq import validate_stream
 
-        validate_stream(endpoint.encrypted_path, parsed)
-    elif endpoint.non_streaming and parsed.get('stream') is True:
+        validate_stream(plan.encrypted_path, parsed)
+    elif plan.non_streaming and parsed.get('stream') is True:
         raise api_failure(
             'api.invalid_input',
             {
                 'field': 'stream',
                 'reason': 'unsupported_value',
-                'expected': f'non-streaming {endpoint.path}',
+                'expected': f'non-streaming {plan.path}',
             },
         )
-    if endpoint is MESSAGES:
+    if plan.path == MESSAGES:
         headers.pop('x-api-key', None)
         if options.headers and 'x-api-key' in options.headers:
             headers['x-api-key'] = options.headers['x-api-key']
@@ -56,7 +44,7 @@ async def parse_json_request(
     headers.pop('transfer-encoding', None)
     headers.pop('trailer', None)
 
-    def prepare(route: Route):
+    def prepare(target: Target):
         wire = httpx.Request(
             request.method,
             request.url,
@@ -64,8 +52,8 @@ async def parse_json_request(
             content=request.content,
             extensions=request.extensions,
         )
-        model_key = route.model_key
-        if options.e2ee and endpoint.encrypted_path is not None:
+        model_key = target.model_key
+        if plan.encrypted_path is not None:
             if model_key is None:
                 raise verification_failure('policy.model_attestation_required')
             # Only v3 mutates parsed fields in place. Rebuild them from the original bytes.
@@ -75,7 +63,7 @@ async def parse_json_request(
                 model_key,
                 body,
                 options.e2ee_version,
-                endpoint_path=endpoint.encrypted_path,
+                endpoint_path=plan.encrypted_path,
                 key_mode=options.model_key_mode,
             )
             return encrypted.request, encrypted
@@ -84,7 +72,7 @@ async def parse_json_request(
         wire.headers[NO_ALIASING_HEADER] = 'true'
         if pq:
             wire.headers['x-signing-algo'] = options.signing_algo
-        elif endpoint.pin_model_key and model_key is not None:
+        elif model_key is not None:
             wire.headers['x-model-pub-key'] = model_key.public_key
         return wire, None
 
@@ -92,6 +80,6 @@ async def parse_json_request(
         parsed['model'],
         'completion',
         prepare,
-        endpoint.pin_model_key,
+        plan,
         parsed.get('stream') is True,
     )

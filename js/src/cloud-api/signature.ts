@@ -1,7 +1,5 @@
-import * as v from 'valibot';
 import { decodeCompletionSignature } from '../boundaries/cloud-api';
-import { PendingModelSignatureSchema } from '../schemas';
-
+import { retryAfter } from '../transport/backoff';
 import { withRetries } from '../transport/retry';
 import type { CompletionSignature } from '../types/chat';
 import type {
@@ -59,49 +57,56 @@ async function getModelSignature(
 ) {
   const request = createCloudApiRequest(cloud.request, { url });
   const send = cloud.fetch ?? globalThis.fetch;
-  let retryUnavailable = false;
+  let retryHeaders: Headers | undefined;
+  async function lookup() {
+    retryHeaders = undefined;
+    const response = await send(request);
+    retryHeaders = response.headers;
+    if (
+      retryHeaders.get('x-should-retry') !== 'false' &&
+      [404, 408, 429, 500, 502, 503, 504].includes(response.status)
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new ApiError({
+        code: 'api.completion_signature_unavailable',
+        details: {
+          providerErrorCode: 'receipt_unavailable',
+          providerMessage: 'Model receipt unavailable',
+        },
+      });
+    }
+    return { response };
+  }
+
   return withRetries(
     2,
     request.signal,
     async () => {
-      const {
-        data,
-        result: { response },
-      } = await requestCloudApiJson(
+      const { data } = await requestCloudApiJson(
         request,
         'completion_signature',
         0,
-        async () => ({ response: await send(request) }),
+        lookup,
         limit,
       );
-      retryUnavailable = response.headers.get('x-should-retry') !== 'false';
-      if (v.is(PendingModelSignatureSchema, data))
-        throw new ApiError({
-          code: 'api.completion_signature_unavailable',
-          details: {
-            providerErrorCode: 'receipt_unavailable',
-            providerMessage: 'Model receipt unavailable',
-          },
-        });
       return decodeCompletionSignature(data);
     },
     {
       failureDelay(error, attempt) {
-        if (!(error instanceof ApiError)) return;
-        const { failure } = error;
-        if (failure.code === 'api.completion_signature_unavailable') {
-          if (!retryUnavailable) return;
-        } else {
-          if (!error.retryable) return;
-          if (
-            failure.code === 'api.http_status' &&
-            ![404, 408, 429, 500, 502, 503, 504].includes(
-              failure.details.status,
-            )
-          )
-            return;
-        }
-        return 50 * (attempt + 1);
+        if (
+          !(error instanceof ApiError) ||
+          retryHeaders?.get('x-should-retry') === 'false'
+        )
+          return;
+        const { code } = error.failure;
+        if (
+          code !== 'api.completion_signature_unavailable' &&
+          code !== 'api.transport_failed'
+        )
+          return;
+        const wait =
+          (retryHeaders && retryAfter(retryHeaders)) ?? 50 * (attempt + 1);
+        return wait <= 120_000 ? wait : undefined;
       },
     },
   );

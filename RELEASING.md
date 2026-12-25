@@ -33,20 +33,19 @@ versions in [js/package.json](js/package.json), Python with uv, Go and Rust.
 cd js
 pnpm install --frozen-lockfile
 pnpm check
-pnpm pack
+node pack.mjs
 ```
 
 Install the tarball in a fresh project. Check the root, `/node` and `/browser`
-imports, type declarations and license files.
+imports, provider subpaths, types, license and links in the packaged guides.
 
 ### Python
 
 ```sh
 cd py
-uv sync --locked
 make check
 uv build --no-sources
-uv run --with twine twine check dist/*
+uvx twine check dist/*
 ```
 
 Install the wheel in a temporary project and check its public imports and

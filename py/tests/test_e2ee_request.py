@@ -7,14 +7,14 @@ import httpx
 import pytest
 
 from nearai_inference_sdk import ModelKey
-from nearai_inference_sdk.inference.e2ee import (
+from nearai_inference_sdk.encryption.classical import (
     build_e2ee_request_aad,
     create_e2ee_client_key_pair,
     decrypt_e2ee_text,
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
-from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_chat_request
+from nearai_inference_sdk.encryption.request import prepare_e2ee_chat_request
 from nearai_inference_sdk.utils.errors import (
     ApiError,
     VerificationError,

@@ -3,39 +3,43 @@
 //! [`InferenceClient`] verifies deployments before inference. Standalone inference
 //! uses only the connection and optional model key supplied by the caller.
 
+mod algorithms;
 mod attestation;
 mod boundaries;
+mod client;
 mod cloud_api;
 mod compat;
+mod deployment;
+mod encryption;
 mod golden;
 mod hardware;
 mod inference;
-mod inference_client;
-mod pq;
-mod receipts;
-mod session;
+mod response;
 mod transport;
 mod utils;
 
 // Client, inference and receipts
+pub use client::InferenceClient;
+pub use deployment::{
+    verify_deployment, AttestationVerificationResult, DeploymentEvidence, VerifyDeploymentOptions,
+};
 pub use inference::systemone::types::*;
 pub use inference::{
     create_chat_completion, create_chat_completion_stream, create_embedding, create_message,
-    create_message_stream, create_response, create_response_stream, system_one, verify_deployment,
-    ByteStream, ChatCompletionOptions, ChatCompletionsStream, CreateChatCompletionParams,
-    CreateEmbeddingParams, CreateMessageParams, CreateResponseParams, DeploymentPolicy,
-    EmbeddingOptions, GatewayDeploymentPolicy, GatewayVerificationOptions,
-    GatewayVerificationPolicy, InferenceClientOptions, InferenceResponse, MessageOptions,
-    MessagesStream, ModelKey, ModelVerificationOptions, ModelVerificationPolicy, RequestOptions,
-    ResponseOptions, ResponsesStream, SystemOneOptions, VerifyDeploymentOptions, VerifyOptions,
-    XWingKey,
+    create_message_stream, create_response, create_response_stream, system_one, ByteStream,
+    ChatCompletion, ChatCompletionChunk, ChatCompletionOptions, ChatCompletionsStream,
+    CreateChatCompletionParams, CreateEmbeddingParams, CreateEmbeddingResponse,
+    CreateMessageParams, CreateResponseParams, DeploymentPolicy, EmbeddingOptions,
+    GatewayDeploymentPolicy, GatewayVerificationOptions, GatewayVerificationPolicy,
+    InferenceClientOptions, InferenceResponse, Message, MessageOptions, MessagesStream,
+    ModelVerificationOptions, ModelVerificationPolicy, RawMessageStreamEvent, RequestOptions,
+    Response, ResponseOptions, ResponseStreamEvent, ResponsesStream, SystemOneOptions,
+    VerifyOptions,
 };
-pub use inference_client::InferenceClient;
-pub use receipts::{
+pub use response::{
     find_model_attestations_for_signature, verify_response, ResponseReceipt, SignatureSource,
     VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyResponseOptions,
 };
-pub use session::{AttestationVerificationResult, DeploymentEvidence};
 pub use utils::errors::{
     ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError,
 };
@@ -50,6 +54,7 @@ pub use cloud_api::{
 };
 
 // Attestations, collateral and Golden Measurements
+pub use algorithms::{SigningAlgo, SigningIdentity};
 pub use attestation::*;
 pub use golden::{
     fetch_golden_measurements_catalog, verify_golden_measurements,
@@ -59,16 +64,16 @@ pub use golden::{
     GoldenVerificationOptions,
 };
 pub use hardware::*;
-pub use receipts::{
+pub use response::{
     verify_gateway_response, verify_model_response, CompletionSignature, CompletionSignatureKind,
-    GatewayReceipt, ModelReceipt, SigningAlgo, SigningIdentity,
+    GatewayReceipt, ModelReceipt,
 };
 
 // Transport and encryption
-pub use inference::e2ee::{
+pub use encryption::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
-    prepare_e2ee_v4_request_with_key_mode, E2eeVersion, PreparedE2eeRequest,
+    prepare_e2ee_v4_request_with_key_mode, E2eeVersion, ModelKey, PreparedE2eeRequest, XWingKey,
 };
 pub use transport::{create_ohttp_client, create_pinned_tls_client, OhttpClient};
 

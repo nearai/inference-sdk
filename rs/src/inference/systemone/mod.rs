@@ -47,7 +47,6 @@ impl Inference {
         &self,
         request: &impl serde::Serialize,
     ) -> Result<Vec<u8>, ApiError> {
-        Endpoint::SystemOne.validate(&self.options)?;
         serde_json::to_vec(request).map_err(|_| input("systemone", "expected JSON request"))
     }
 
@@ -74,7 +73,6 @@ impl Inference {
         mut request: reqwest::Request,
     ) -> Result<InferenceResponse, InferenceError> {
         let generation = self.receipts.generation();
-        Endpoint::SystemOne.validate(&self.options)?;
         self.apply_headers(&mut request, Endpoint::SystemOne);
         let (model, body) = input::parse(&request).await?;
         let exchange = self
@@ -102,6 +100,7 @@ impl Inference {
         self.send_with_retries(
             Operation {
                 endpoint: Endpoint::SystemOne,
+                plan: Endpoint::SystemOne.plan(&self.options)?,
                 model,
                 request,
                 encrypted_input: None,

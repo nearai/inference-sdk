@@ -3,45 +3,26 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
-from typing import TypedDict, Unpack, overload
 
-import anthropic as ant
 import httpx
-import httpx2
-import openai
-import typesafe_sdk as typesafe
-from pydantic import BaseModel
 
-from ..cloud_api.inference.anthropic import create_anthropic_client
-from ..cloud_api.inference.openai import create_openai_client
-from ..cloud_api.inference.typesafe import create_decision
-from ..receipts.capture import receive
-from ..receipts.records import Receipts
-from ..session.deployment import Sessions
+from ..response.capture import receive
 from ..transport.retry import (
+    RetrySend,
     dispatch,
     read_rejection_body,
     retry_inference,
 )
 from ..types.attestation_common import is_pq
-from ..types.systemone import SystemOneDecision
 from ..utils.errors import api_failure
 from ..utils.json import parse_json
-from .endpoints import SYSTEM_ONE, create_router
-from .options import ClientOptions
-from .protocol import Operation, Reply, StandaloneRoute
+from .options import RequestOptions
+from .plan import SYSTEM_ONE, create_router
+from .protocol import Operation, Reply, SelectTarget, StartRequest, Target
 from .request import parse_json_request
 from .systemone import send_system_one
-
-
-class _SystemOneOptions(TypedDict, total=False):
-    retry: typesafe.RetryPolicy | None
-    assets: Mapping[str, typesafe.Asset] | None
-    timeout: float | httpx2.Timeout | None
-    extra_headers: Mapping[str, str] | None
-    extra_body: Mapping[str, typesafe.JSONValue | None] | None
 
 
 class _InferenceTransport(httpx.AsyncBaseTransport):
@@ -52,7 +33,7 @@ class _InferenceTransport(httpx.AsyncBaseTransport):
         return await self._client.send(request)
 
 
-async def _key_rejected(response: httpx.Response, *, pq: bool) -> bool:
+async def _key_rejected(response: httpx.Response) -> bool:
     if response.status_code not in (409, 429, 503):
         return False
     body = await read_rejection_body(response)
@@ -63,116 +44,109 @@ async def _key_rejected(response: httpx.Response, *, pq: bool) -> bool:
     error = data.get('error') if isinstance(data, dict) else None
     if not isinstance(error, dict):
         return False
-    if pq:
-        return error.get('code') == (
-            'stale_model_key'
-            if response.status_code == 409
-            else 'ephemeral_replica_unavailable'
-        )
-    return error.get('code') in (
-        'stale_model_key',
-        'ephemeral_replica_unavailable',
+    expected = (
+        'stale_model_key'
+        if response.status_code == 409
+        else 'ephemeral_replica_unavailable'
     )
+    return error.get('code') == expected
 
 
 class Inference:
     def __init__(
         self,
-        connection: Sessions[ClientOptions] | StandaloneRoute,
-        receipts: Receipts,
+        options: RequestOptions,
+        start_request: StartRequest,
         *,
         max_retries: int | None = None,
     ):
-        self.connection = connection
-        self.receipts = receipts
-        options = connection.options
+        self.options = options
+        self.start_request = start_request
         self.base_url = options.base_url
         self._headers = httpx.Headers(options.headers)
         self._api_key = options.api_key
         self._e2ee = options.e2ee
-        self._ohttp = isinstance(connection, Sessions) and connection.options.ohttp
         self.max_retries = options.max_retries if max_retries is None else max_retries
         self._pq = is_pq(options.signing_algo)
-        self._route = create_router(self.base_url, pq=self._pq)
-        self._openai: openai.AsyncOpenAI | None = None
-        self._anthropic: ant.AsyncAnthropic | None = None
-
-    @property
-    def openai_client(self) -> openai.AsyncOpenAI:
-        if self._openai is None:
-            self._openai = create_openai_client(self)
-        return self._openai
-
-    @property
-    def anthropic_client(self) -> ant.AsyncAnthropic:
-        if self._anthropic is None:
-            self._anthropic = create_anthropic_client(self)
-        return self._anthropic
+        self._route = create_router(options)
 
     def http_client(self):
         return httpx.AsyncClient(transport=_InferenceTransport(self))
 
-    async def aclose(self) -> None:
-        if self._anthropic is not None:
-            await self._anthropic.close()
-        if self._openai is not None:
-            await self._openai.close()
-        await self.receipts.aclose()
-        await self.connection.aclose()
+    def provider_request(self) -> Callable[[httpx.Request], Awaitable[httpx.Response]]:
+        """Each provider call keeps one receipt destination across native retries."""
+        select = self.start_request()
+        failure: Exception | None = None
+
+        async def send(request: httpx.Request) -> httpx.Response:
+            nonlocal failure
+            if failure is not None:
+                raise failure
+            try:
+                return await self.send(request, provider_target=select)
+            except RetrySend:
+                raise
+            except Exception as error:
+                # The provider treats local failures as connection errors. Never
+                # submit the same prompt again after a failed local check.
+                failure = error
+                raise
+
+        return send
 
     async def send(
-        self, request: httpx.Request, *, provider: bool = False
+        self, request: httpx.Request, *, provider_target: SelectTarget | None = None
     ) -> httpx.Response:
-        endpoint = self._route(request)
-        if endpoint is SYSTEM_ONE:
+        plan = self._route(request)
+        if plan.path == SYSTEM_ONE:
             return await send_system_one(self, request)
-        generation = self.receipts.generation
+        provider = provider_target is not None
+        select = provider_target or self.start_request()
         operation = await parse_json_request(
             request,
-            self._request_headers(request.headers),
-            endpoint,
-            self.connection.options,
+            self._request_headers(request.headers, provider=provider),
+            plan,
+            self.options,
         )
-        reply = await self.exchange(operation)
+        reply = await self.exchange(operation, select, provider=provider)
         if not reply.response.is_success:
             return reply.response
         return await receive(
             reply,
-            endpoint,
-            self.receipts,
-            generation,
+            plan,
             expected_stream=operation.stream if provider else None,
             pq=self._pq,
         )
 
     async def exchange(
-        self, operation: Operation, max_retries: int | None = None
+        self, operation: Operation, select: SelectTarget, *, provider: bool = False
     ) -> Reply:
         async def send_once() -> Reply:
-            route = self.connection
-            if isinstance(route, Sessions):
-                route = await route.for_request(
-                    operation.model, pin_model_key=operation.pin_model_key
-                )
-            wire, encrypted = operation.prepare(route)
-            response = await dispatch(route.http_client, wire, operation.resource)
-            reply = Reply(response, route, wire, encrypted)
-            if (
-                route.ephemeral
-                and (self._pq or isinstance(self.connection, Sessions))
-                and await _key_rejected(response, pq=self._pq)
-            ):
-                if isinstance(self.connection, Sessions):
-                    self.connection.reject_key(operation.model, route)
-                if self._pq:
-                    return replace(reply, replay=False)
+            target = await select(operation.model, operation.plan)
+            return await self._send_attempt(operation, target)
+
+        if provider:
+            reply = await send_once()
+            if not reply.replay:
+                reply.response.headers['x-should-retry'] = 'false'
             return reply
+        return await retry_inference(self.max_retries, send_once)
 
-        return await retry_inference(
-            self.max_retries if max_retries is None else max_retries, send_once
-        )
+    async def _send_attempt(self, operation: Operation, target: Target) -> Reply:
+        wire, encrypted = operation.prepare(target)
+        response = await dispatch(target.http_client, wire, operation.resource)
+        reply = Reply(response, target, wire, encrypted)
+        if target.model_key is None or not (target.retire_key or self._pq):
+            return reply
+        if not await _key_rejected(response):
+            return reply
+        if target.retire_key:
+            target.retire_key()
+        return replace(reply, replay=False) if self._pq else reply
 
-    def _request_headers(self, request_headers: Mapping[str, str]) -> httpx.Headers:
+    def _request_headers(
+        self, request_headers: Mapping[str, str], *, provider: bool = False
+    ) -> httpx.Headers:
         headers = httpx.Headers(self._headers)
         try:
             headers.update(request_headers)
@@ -189,6 +163,12 @@ class Inference:
             headers.pop('authorization', None)
         if self._api_key is not None:
             headers.pop('api-key', None)
+        if provider:
+            for name in ('api-key', 'x-api-key'):
+                if name in self._headers:
+                    headers[name] = self._headers[name]
+                else:
+                    headers.pop(name, None)
         if self._pq and self._e2ee:
             # Forward credentials only from the configured Gateway connection.
             for name in (
@@ -213,47 +193,3 @@ class Inference:
                     {'field': 'headers', 'reason': 'invalid_header_value'},
                 )
         return headers
-
-    @overload
-    async def system_one(
-        self,
-        state: typesafe.Content,
-        questions: Mapping[str, typesafe.Question],
-        *,
-        model: str,
-        response_model: None = None,
-        **options: Unpack[_SystemOneOptions],
-    ) -> SystemOneDecision: ...
-
-    @overload
-    async def system_one[Result: BaseModel](
-        self,
-        state: typesafe.Content,
-        questions: Mapping[str, typesafe.Question],
-        *,
-        model: str,
-        response_model: type[Result],
-        **options: Unpack[_SystemOneOptions],
-    ) -> Result: ...
-
-    async def system_one(
-        self,
-        state: typesafe.Content,
-        questions: Mapping[str, typesafe.Question],
-        *,
-        model: str,
-        response_model: type[BaseModel] | None = None,
-        **options,
-    ) -> BaseModel:
-        """Return a TypeSafe decision. Verify its decision_id with verify_response().
-
-        For a custom response_model that exposes the receipt ID, subclass SystemOneDecision.
-        """
-        return await create_decision(
-            self,
-            state,
-            questions,
-            model=model,
-            response_model=response_model,
-            **options,
-        )

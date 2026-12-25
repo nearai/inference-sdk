@@ -9,12 +9,20 @@ from typing import Literal
 
 import httpx
 
+from ..attestation.deployment import legacy_deployment
 from ..cloud_api.connection import _validate_base_url
+from ..encryption.model_key import (
+    ModelKey,
+    PqModelKey,
+    RoutingKey,
+    model_key_pin,
+    resolve_key_mode,
+)
 from ..golden.verifier import (
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
 )
-from ..receipts.receipt import ResponseReceipt
+from ..response.receipt import ResponseReceipt
 from ..transport.retry import validate_retries
 from ..types.attestation_common import CLASSICAL_ALGORITHMS, SigningAlgo, is_pq
 from ..types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL
@@ -25,7 +33,6 @@ from ..types.inference_client import (
     ModelVerificationOptions,
 )
 from ..utils.errors import VerificationError, api_failure, verification_failure
-from .model_key import ModelKey, PqModelKey, RoutingKey, model_key_pin, resolve_key_mode
 
 
 @dataclass(kw_only=True)
@@ -164,6 +171,19 @@ def standalone_options(options: InferenceOptions | None) -> StandaloneOptions:
     )
 
 
+def requires_model_evidence(options: VerifyDeploymentOptions) -> bool:
+    checks = options.model_verification
+    if checks and (checks.policy is not None or legacy_deployment(checks.verifiers)):
+        return True
+    if isinstance(options, ClientOptions) and (
+        options.e2ee or options.deployment_policy
+    ):
+        return True
+    return (
+        options.model_key_mode is not None or options.golden_measurements is not False
+    )
+
+
 def request_options[T: VerifyDeploymentOptions | StandaloneOptions](options: T) -> T:
     """Snapshot connection settings before the first request or retry."""
     validate_retries(options.max_retries)
@@ -193,6 +213,12 @@ def request_options[T: VerifyDeploymentOptions | StandaloneOptions](options: T) 
 
         if isinstance(snapshot, ClientOptions) and snapshot.e2ee:
             snapshot.model_key_mode = 'ephemeral'
+        if (
+            isinstance(snapshot, VerifyDeploymentOptions)
+            and not snapshot.model_key_mode
+            and requires_model_evidence(snapshot)
+        ):
+            raise verification_failure('policy.model_attestation_required')
     elif snapshot.signing_algo not in CLASSICAL_ALGORITHMS and not (
         isinstance(snapshot, StandaloneOptions) and snapshot.signing_algo is None
     ):

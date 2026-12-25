@@ -17,7 +17,13 @@ const stage = mkdtempSync(join(tmpdir(), 'inference-sdk-'));
 const repository = `https://github.com/nearai/inference-sdk/blob/v${pkg.version}`;
 
 try {
-  for (const file of ['package.json', 'LICENSE', 'README.md', ...pkg.files]) {
+  // The staged package contains compiled files. It has no source to build.
+  const { scripts, devDependencies, packageManager, ...manifest } = pkg;
+  writeFileSync(
+    join(stage, 'package.json'),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  );
+  for (const file of ['LICENSE', 'README.md', ...pkg.files]) {
     cpSync(file, join(stage, file), { recursive: true });
   }
   for (const file of globSync(['README.md', 'docs/**/*.md'])) {

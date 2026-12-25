@@ -19,12 +19,14 @@ These commands work without an API key.
 
 Set `NEARAI_API_KEY`. For [System One](../README.md#system-one-images), also set
 `NEARAI_MODEL`. See [what gets verified](../README.md#what-gets-verified)
-for receipt and streaming behavior.
+for receipt and streaming behavior. The [post-quantum Chat settings](../README.md#post-quantum-chat)
+apply to both Chat examples.
 
 | Example | Command |
 | --- | --- |
 | [Chat](src/bin/chat-completions.rs) | `cargo run --locked --bin chat-completions` |
 | [Standalone Chat](src/bin/chat-completions-standalone.rs) | `cargo run --locked --bin chat-completions-standalone` |
+| [Verify a Chat receipt offline](src/bin/verify-offline.rs) | `cargo run --locked --bin verify-offline -- --chat` |
 | [Chat with reqwest](src/bin/chat-http.rs) | `cargo run --locked --bin chat-http` |
 | [Embeddings](src/bin/embeddings.rs) | `cargo run --locked --bin embeddings` |
 | [Responses](src/bin/responses.rs) | `cargo run --locked --bin responses` |

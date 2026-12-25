@@ -13,6 +13,9 @@ if the selected algorithm is unavailable.
 
 For Python, install the extra with `pip install 'nearai-inference-sdk[pq]'`.
 
+[Client and standalone Chat settings](../examples/README.md#post-quantum-chat) ·
+[Signing flow](../ARCHITECTURE.md#ml-dsa-and-x-wing)
+
 ## Choose the signer
 
 **Plaintext** lets the Gateway read the request and response. The SDK
@@ -24,8 +27,9 @@ prevents the request.
 report binds the X-Wing encryption key and ML-DSA signing key to the model
 and a fresh challenge. The deployment result includes the Gateway report
 and the selected replica's report. The SDK requires a signature from that
-replica. When enabled, [Golden Measurements](../GOLDEN_MEASUREMENTS.md)
-checks both reports before each attempt.
+replica. With [Golden Measurements](../GOLDEN_MEASUREMENTS.md) enabled, the
+client checks both reports before each attempt. Standalone calls check them
+when you verify the deployment.
 
 ## Verify the response
 
@@ -46,7 +50,8 @@ ML-DSA excludes OHTTP, E2EE v3 and System One.
 For encrypted Chat, the first stream event can lack an ID. Wait for the
 first nonempty ID and finish the stream before verification. Each online
 check of an encrypted receipt makes at most three signature requests.
-These lookups never resend inference.
+The SDK honors `Retry-After` up to two minutes and stops if the server asks
+for a longer wait. These lookups never resend inference.
 
 For manual verification, keep the exact request and response bytes,
 including stream framing. Encrypted receipts also require the endpoint

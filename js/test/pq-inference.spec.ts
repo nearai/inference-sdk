@@ -14,14 +14,17 @@ import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import {
   createChatCompletion,
   createResponseReceipt,
+  getSdkError,
   InferenceClient,
+  VerificationError,
   verifyResponse,
 } from '../src/browser';
 import {
   decodeE2eeV4RequestFrame,
   encodeE2eeV4ResponseFrame,
-} from '../src/inference/e2ee-v4-frames';
+} from '../src/encryption/v4/frames';
 import {
+  acceptReports,
   appCompose,
   createModelAttestation,
   createModelQuote,
@@ -50,7 +53,18 @@ const intel = async (quote: string) =>
   createModelQuote({ reportData: Buffer.from(quote, 'hex') });
 const verification = { verifiers: { cpu: { intel } } };
 
-function provider(v: Vector) {
+function encryptedOptions(v: Vector) {
+  return {
+    baseUrl,
+    apiKey: 'test',
+    signingAlgo: v.algorithm,
+    e2ee: true,
+    gatewayVerification: verification,
+    modelVerification: verification,
+  };
+}
+
+function provider(v: Vector, encryptionKeys = [v.public_key]) {
   const { model, algorithm, stream } = v;
   const scheme = algorithm === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
   const { publicKey, secretKey } = scheme.keygen();
@@ -60,16 +74,15 @@ function provider(v: Vector) {
   size.writeUInt32BE(name.length);
   const requests: string[] = [];
   let signature: unknown;
+  const signatureResponses: Response[] = [];
   let lookups = 0;
   let reports = 0;
   let gateways = 0;
-  function report(query: URLSearchParams) {
-    const nonce = query.get('nonce') ?? '';
-    const modelQuery = query.has('model');
-    const keys = modelQuery
+  function attestation(nonce: string, encryptionKey?: string) {
+    const keys = encryptionKey
       ? concatBytes(
           utf8ToBytes(`nearai-ephemeral-xwing-${algorithm}-model-key-v1\0`),
-          hexToBytes(v.public_key),
+          hexToBytes(encryptionKey),
           publicKey,
           size,
           name,
@@ -81,7 +94,7 @@ function provider(v: Vector) {
     const digest = bytesToHex(
       sha512(concatBytes(keys, zero, hexToBytes(nonce))),
     );
-    const common = {
+    return {
       signing_algo: algorithm,
       signing_address: address,
       signing_public_key: bytesToHex(publicKey),
@@ -91,20 +104,22 @@ function provider(v: Vector) {
       event_log: createModelAttestation().eventLog,
       info: { tcb_info: { app_compose: appCompose } },
     };
-    if (!modelQuery) {
+  }
+
+  function report(query: URLSearchParams) {
+    const nonce = query.get('nonce') ?? '';
+    if (!query.has('model')) {
       gateways++;
-      return Response.json({ gateway_attestation: common });
+      return Response.json({ gateway_attestation: attestation(nonce) });
     }
     reports++;
     return Response.json({
-      model_attestations: [
-        {
-          ...common,
-          model_name: model,
-          key_mode: 'ephemeral',
-          encryption_public_key: v.public_key,
-        },
-      ],
+      model_attestations: encryptionKeys.map((key) => ({
+        ...attestation(nonce, key),
+        model_name: model,
+        key_mode: 'ephemeral',
+        encryption_public_key: key,
+      })),
     });
   }
 
@@ -230,17 +245,13 @@ function provider(v: Vector) {
     const url = new URL(request.url);
     if (url.pathname.endsWith('/attestation/report'))
       return report(url.searchParams);
-    if (url.pathname.endsWith('/signature/r.1')) {
+    if (
+      url.pathname.endsWith('/signature/r.1') ||
+      url.pathname.endsWith('/signature/header-id')
+    ) {
       lookups++;
-      if (lookups === 1) return new Response(null, { status: 404 });
-      if (lookups === 2)
-        return Response.json({
-          status: 'unavailable',
-        });
-      return Response.json(signature);
+      return signatureResponses.shift() ?? Response.json(signature);
     }
-    if (url.pathname.endsWith('/signature/header-id'))
-      return Response.json(signature);
     const pin = request.headers.get('x-model-pub-key') ?? '';
     requests.push(pin);
     if (pin) return reply(request, pin);
@@ -264,6 +275,7 @@ function provider(v: Vector) {
   return {
     fetch,
     requests,
+    signatureResponses,
     get lookups() {
       return lookups;
     },
@@ -284,14 +296,11 @@ for (const v of vectors) {
   test(`client and standalone round-trip ${v.algorithm}, stream=${v.stream}`, async () => {
     const server = provider(v);
     jest.spyOn(globalThis, 'fetch').mockImplementation(server.fetch);
-    const client = new InferenceClient({
-      baseUrl,
-      apiKey: 'test',
-      signingAlgo: v.algorithm,
-      e2ee: true,
-      gatewayVerification: verification,
-      modelVerification: verification,
-    });
+    const client = new InferenceClient(encryptedOptions(v));
+    server.signatureResponses.push(
+      new Response(null, { status: 404 }),
+      Response.json({ status: 'unavailable' }),
+    );
     const deployment = await client.verifyDeployment(v.model);
     const body = { model: v.model, messages: [], stream: v.stream };
     const request = new Request(new URL(path, baseUrl), {
@@ -318,11 +327,35 @@ for (const v of vectors) {
       expect(ids).toEqual(['r.1']);
     } else expect(response.id).toBe('r.1');
     expect(receipt.id).toBe('r.1');
+    const otherGateway = {
+      ...deployment.gateway,
+      signer: {
+        ...deployment.gateway.signer,
+        signingAlgo:
+          v.algorithm === 'ml-dsa-65'
+            ? ('ml-dsa-87' as const)
+            : ('ml-dsa-65' as const),
+      },
+    };
+    const mismatched = {
+      baseUrl,
+      gateway: otherGateway,
+      models: deployment.models,
+    };
+    await expect(verifyResponse(receipt, mismatched)).rejects.toMatchObject({
+      failure: { code: 'signature.signer_mismatch' },
+    });
+    expect(server.lookups).toBe(3);
     const { signature } = await verifyResponse(receipt, {
       baseUrl,
       ...deployment,
     });
     await verifyResponse(receipt, { ...deployment, signature });
+    await expect(
+      verifyResponse(receipt, { ...mismatched, signature }),
+    ).rejects.toMatchObject({
+      failure: { code: 'signature.signer_mismatch' },
+    });
     expect(server.lookups).toBe(4);
     const key = deployment.modelKey;
     if (!key || !('encryptionPublicKey' in key))
@@ -333,20 +366,24 @@ for (const v of vectors) {
   });
 }
 
-test('PQ retires a rejected key without replaying the prompt, including standalone calls', async () => {
-  const v = vectors[0];
-  const server = provider(v);
-  let posts = 0;
-  const fetch: typeof globalThis.fetch = async (input, init) => {
+function rejectStaleKey(send: typeof globalThis.fetch) {
+  const pins: (string | null)[] = [];
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const request = new Request(input, init);
-    if (request.method !== 'POST') return server.fetch(request);
-    posts++;
+    if (request.method !== 'POST') return send(request);
+    pins.push(request.headers.get('x-model-pub-key'));
     return Response.json(
       { error: { code: 'stale_model_key' } },
       { status: 409, headers: { 'retry-after-ms': '0' } },
     );
-  };
-  jest.spyOn(globalThis, 'fetch').mockImplementation(fetch);
+  });
+  return pins;
+}
+
+test('PQ retires a rejected key without replaying the prompt, including standalone calls', async () => {
+  const v = vectors[0];
+  const server = provider(v);
+  const pins = rejectStaleKey(server.fetch);
   const options = {
     baseUrl,
     apiKey: 'test',
@@ -362,13 +399,49 @@ test('PQ retires a rejected key without replaying the prompt, including standalo
   const { modelKey } = await client.verifyDeployment(v.model);
   const body = { model: v.model, messages: [] };
   await expect(client.chat.completions.create(body)).rejects.toThrow();
-  expect(posts).toBe(1);
+  expect(pins).toHaveLength(1);
   await client.verifyDeployment(v.model);
   expect(server.reports).toBe(2);
   await expect(
     createChatCompletion(body, { ...options, modelKey }),
   ).rejects.toThrow();
-  expect(posts).toBe(2);
+  expect(pins).toHaveLength(2);
+});
+
+test('PQ rechecks Golden before sending to a replacement replica', async () => {
+  const v = vectors[0];
+  const server = provider(v, [v.public_key, vectors[1].public_key]);
+  const pins = rejectStaleKey(server.fetch);
+  const checked: (string | undefined)[] = [];
+  const client = new InferenceClient({
+    ...encryptedOptions(v),
+    maxRetries: 1,
+    goldenMeasurements: (input) => {
+      expect(input.models).toHaveLength(1);
+      checked.push(input.models[0].modelKeyId);
+      if (checked.length === 2)
+        throw new VerificationError({
+          code: 'policy.golden_measurements',
+          details: { reason: 'unsupported_snp_manager' },
+        });
+      return acceptReports(input);
+    },
+  });
+  const send = () =>
+    client.chat.completions
+      .create({ model: v.model, messages: [] })
+      .catch(getSdkError);
+  expect(await send()).toMatchObject({
+    failure: { code: 'api.http_status', details: { status: 409 } },
+  });
+  expect(await send()).toMatchObject({
+    failure: { code: 'policy.golden_measurements' },
+  });
+  expect(checked).toHaveLength(2);
+  expect(checked[1]).not.toBe(checked[0]);
+  expect(pins).toEqual([checked[0]]);
+  expect(server.reports).toBe(1);
+  expect(server.gateways).toBe(2);
 });
 
 test.each(['embeddings', 'images/generations'])(
@@ -390,6 +463,11 @@ test.each(['embeddings', 'images/generations'])(
     await response.json();
     expect(server.requests).toEqual(['']);
     expect(server.reports).toBe(0);
+    server.signatureResponses.push(Response.json({ status: 'unavailable' }));
+    await expect(client.verifyResponse('header-id')).rejects.toMatchObject({
+      failure: { code: 'api.completion_signature_unavailable' },
+    });
+    expect(server.lookups).toBe(1);
     await expect(client.verifyResponse('body-id')).rejects.toMatchObject({
       failure: { code: 'api.completion_not_found' },
     });
@@ -398,3 +476,90 @@ test.each(['embeddings', 'images/generations'])(
     );
   },
 );
+
+test('PQ fetch returns the key rejection and rotates only on the next call', async () => {
+  const v = vectors[0];
+  const server = provider(v, [v.public_key, vectors[1].public_key]);
+  const pins = rejectStaleKey(server.fetch);
+  const client = new InferenceClient({ ...encryptedOptions(v), maxRetries: 1 });
+  const post = () =>
+    client.fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      body: JSON.stringify({ model: v.model }),
+    });
+  const response = await post();
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ error: { code: 'stale_model_key' } });
+  expect(pins).toHaveLength(1);
+  await post();
+  expect(pins).toHaveLength(2);
+  expect(pins[1]).not.toBe(pins[0]);
+  expect(server.reports).toBe(1);
+});
+
+test('Plaintext ML-DSA cannot satisfy a policy that requires model evidence', () => {
+  expect(
+    () =>
+      new InferenceClient({
+        baseUrl,
+        apiKey: 'test',
+        signingAlgo: 'ml-dsa-65',
+        goldenMeasurements: true,
+      }),
+  ).toThrow('policy.model_attestation_required');
+});
+
+test('PQ rejects stream flags on encrypted embeddings before deployment verification', async () => {
+  const v = vectors[0];
+  const server = provider(v);
+  jest.spyOn(globalThis, 'fetch').mockImplementation(server.fetch);
+  const client = new InferenceClient(encryptedOptions(v));
+  await expect(
+    client.fetch(`${baseUrl}/embeddings`, {
+      method: 'POST',
+      body: JSON.stringify({ model: v.model, stream: false }),
+    }),
+  ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
+  expect(server.gateways).toBe(0);
+});
+
+test('PQ signature retries respect the server policy without resending inference', async () => {
+  const v = vectors[1];
+  const server = provider(v);
+  jest.spyOn(globalThis, 'fetch').mockImplementation(server.fetch);
+  const client = new InferenceClient(encryptedOptions(v));
+  const result = await client.chat.completions.create({
+    model: v.model,
+    messages: [],
+    stream: false,
+  });
+  const interrupted = new ReadableStream({
+    start(controller) {
+      controller.error(new TypeError('connection interrupted'));
+    },
+  });
+  server.signatureResponses.push(
+    new Response(interrupted, { headers: { 'x-should-retry': 'false' } }),
+  );
+  await expect(client.verifyResponse(result.id)).rejects.toThrow();
+  expect(server.lookups).toBe(1);
+  server.signatureResponses.push(
+    new Response(null, { status: 429, headers: { 'retry-after': '121' } }),
+  );
+  await expect(client.verifyResponse(result.id)).rejects.toMatchObject({
+    failure: { code: 'api.completion_signature_unavailable' },
+  });
+  expect(server.lookups).toBe(2);
+  for (const status of [404, 429, 503])
+    server.signatureResponses.push(
+      new Response(null, { status, headers: { 'retry-after-ms': '0' } }),
+    );
+  await expect(client.verifyResponse(result.id)).rejects.toMatchObject({
+    failure: { code: 'api.completion_signature_unavailable' },
+  });
+  expect(server.lookups).toBe(5);
+  expect((await client.verifyResponse(result.id)).signatureKind).toBe(
+    'provider_tee',
+  );
+  expect(server.requests).toHaveLength(1);
+});

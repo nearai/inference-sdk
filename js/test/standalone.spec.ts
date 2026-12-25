@@ -457,17 +457,14 @@ test('standalone retries keep the supplied ephemeral key', async () => {
   }
 });
 
-test('an unpinned receipt matches the signer of the successful Chat retry', async () => {
+test('an unpinned receipt matches the successful Chat retry after a connection error', async () => {
   const gateway = createTestGateway();
   const send = createSignatureFetch(gateway);
   let attempts = 0;
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const req = new Request(input, init);
     if (new URL(req.url).pathname.endsWith('/chat/completions') && !attempts++)
-      return new Response('retry', {
-        status: 503,
-        headers: { 'retry-after-ms': '1' },
-      });
+      throw new TypeError('disconnected');
     return send(req);
   });
   const config = verifyDeploymentOptions(gateway);

@@ -176,6 +176,35 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
 }
 
 #[tokio::test]
+async fn an_inference_id_does_not_make_a_malformed_image_response_verifiable() {
+    let (server, options) = server().await;
+    let client = InferenceClient::with_options(options).unwrap();
+    Mock::given(path("/v1/images/generations"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("inference-id", "image")
+                .set_body_json(json!([])),
+        )
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let request = reqwest::Client::new()
+        .post(format!("{}/v1/images/generations", server.uri()))
+        .json(&json!({"model": MODEL, "prompt": "boat"}))
+        .build()
+        .unwrap();
+    let response = client.send(request).await.unwrap();
+    assert_eq!(
+        response.bytes().await.unwrap_err().code(),
+        "api.invalid_response"
+    );
+    assert_eq!(
+        client.verify_response("image").await.unwrap_err().code(),
+        "api.completion_not_found"
+    );
+}
+
+#[tokio::test]
 async fn encrypted_rejections_rotate_only_matching_bundles_and_recheck_golden() {
     #[derive(Default)]
     struct Golden(Mutex<Vec<String>>);

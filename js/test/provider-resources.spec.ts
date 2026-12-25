@@ -1,7 +1,7 @@
 import { InferenceClient } from '../src/browser';
 import { resolveCloudApiOptions } from '../src/cloud-api/connection';
-import { createAnthropicMessages } from '../src/cloud-api/inference/anthropic';
-import { createOpenAiResources } from '../src/cloud-api/inference/openai';
+import { createAnthropicResources } from '../src/providers/anthropic';
+import { createOpenAiResources } from '../src/providers/openai';
 import {
   baseUrl,
   createTestGateway,
@@ -25,17 +25,15 @@ test.each(['chat', 'messages'])(
       );
     const cloud = resolveCloudApiOptions({ baseUrl, maxRetries: 1 });
     const startRequest = jest.fn(() => send);
+    const provider = { cloud, startRequest };
     const call =
       endpoint === 'messages'
-        ? createAnthropicMessages({ cloud, startRequest }).create({
+        ? createAnthropicResources(provider).messages.create({
             model,
             messages: [],
             max_tokens: 1,
           })
-        : createOpenAiResources({
-            cloud,
-            startRequest,
-          }).chat.completions.create({
+        : createOpenAiResources(provider).chat.completions.create({
             model,
             messages: [],
           });
@@ -49,53 +47,72 @@ test.each(['chat', 'messages'])(
   },
 );
 
-test('only forwards explicitly configured provider headers on initial sends and retries', async () => {
-  jest.replaceProperty(process, 'env', {
-    OPENAI_ORG_ID: 'unrelated-org',
-    OPENAI_PROJECT_ID: 'unrelated-project',
-    OPENAI_CUSTOM_HEADERS: 'X-OpenAI-Default: unrelated',
-    ANTHROPIC_CUSTOM_HEADERS: 'X-Anthropic-Default: unrelated',
-  });
-  const gateway = createTestGateway();
-  const sent: Headers[] = [];
-  const retried = new Set<string>();
-  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
-    const request = new Request(input, init);
-    if (request.method !== 'POST') return gateway.fetch(request);
-    sent.push(request.headers);
-    if (!retried.has(request.url)) {
-      retried.add(request.url);
-      return new Response(null, {
-        status: 503,
-        headers: { 'retry-after-ms': '1' },
-      });
-    }
-    return jsonResponse({
-      id: `response-${sent.length}`,
-      type: 'message',
-      content: [],
-      choices: [],
+test.each([undefined, 'gateway-key'])(
+  'forwards native headers and uses only configured Gateway authentication (apiKey=%s)',
+  async (apiKey) => {
+    jest.replaceProperty(process, 'env', {
+      OPENAI_ORG_ID: 'unrelated-org',
+      OPENAI_PROJECT_ID: 'unrelated-project',
+      OPENAI_API_KEY: 'other-provider',
+      ANTHROPIC_API_KEY: 'other-provider',
+      OPENAI_CUSTOM_HEADERS:
+        'X-OpenAI-Default: native\nAuthorization: Bearer other\nX-API-Key: other\nApi-Key: other',
+      ANTHROPIC_CUSTOM_HEADERS:
+        'X-Anthropic-Default: native\nAuthorization: Bearer other\nX-API-Key: other\nApi-Key: other',
     });
-  });
-  const defaults = inferenceClientOptions(gateway);
-  const client = new InferenceClient({
-    ...defaults,
-    maxRetries: 1,
-    headers: { ...defaults.headers, 'x-client': 'configured' },
-    e2ee: false,
-  });
-  const options = { headers: { 'x-request': 'explicit' } };
-  await client.chat.completions.create({ model, messages: [] }, options);
-  await client.responses.create({ model, input: 'hello' }, options);
-  await client.messages.create({ model, max_tokens: 1, messages: [] }, options);
+    const gateway = createTestGateway();
+    const sent: Request[] = [];
+    const retried = new Set<string>();
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method !== 'POST') return gateway.fetch(request);
+      sent.push(request);
+      if (!retried.has(request.url)) {
+        retried.add(request.url);
+        return new Response(null, {
+          status: 503,
+          headers: { 'retry-after-ms': '1' },
+        });
+      }
+      return jsonResponse({
+        id: `response-${sent.length}`,
+        type: 'message',
+        content: [],
+        choices: [],
+      });
+    });
+    const defaults = inferenceClientOptions(gateway);
+    const client = new InferenceClient({
+      ...defaults,
+      apiKey,
+      maxRetries: 1,
+      headers: { ...defaults.headers, 'x-client': 'configured' },
+      e2ee: false,
+    });
+    const options = { headers: { 'x-request': 'explicit' } };
+    await client.chat.completions.create({ model, messages: [] }, options);
+    await client.responses.create({ model, input: 'hello' }, options);
+    await client.messages.create(
+      { model, max_tokens: 1, messages: [] },
+      options,
+    );
 
-  expect(sent).toHaveLength(6);
-  for (const headers of sent) {
-    expect(headers.get('x-client')).toBe('configured');
-    expect(headers.get('x-request')).toBe('explicit');
-    expect(headers.has('openai-organization')).toBe(false);
-    expect(headers.has('openai-project')).toBe(false);
-    expect(headers.has('x-openai-default')).toBe(false);
-    expect(headers.has('x-anthropic-default')).toBe(false);
-  }
-});
+    expect(sent).toHaveLength(6);
+    for (const { url, headers } of sent) {
+      const messages = url.endsWith('/messages');
+      expect(headers.get('authorization')).toBe(
+        apiKey ? 'Bearer gateway-key' : null,
+      );
+      expect(headers.has('x-api-key')).toBe(false);
+      expect(headers.has('api-key')).toBe(false);
+      expect(headers.get('x-client')).toBe('configured');
+      expect(headers.get('x-request')).toBe('explicit');
+      expect(headers.has('openai-organization')).toBe(false);
+      expect(headers.has('openai-project')).toBe(false);
+      expect(headers.get('x-openai-default')).toBe(messages ? null : 'native');
+      expect(headers.get('x-anthropic-default')).toBe(
+        messages ? 'native' : null,
+      );
+    }
+  },
+);

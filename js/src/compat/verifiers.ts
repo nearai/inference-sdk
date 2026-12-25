@@ -1,6 +1,6 @@
 import { createDefaultIntelCpuVerifier } from '../hardware/intel';
 import { createDefaultNvidiaGpuVerifier } from '../hardware/nvidia';
-import type { InferenceConfigInput } from '../types/inference-client';
+import type { InferenceConfigInput } from '../types/client';
 import type {
   GatewayAttestationVerifiers,
   CreateDefaultIntelCpuVerifierParams,

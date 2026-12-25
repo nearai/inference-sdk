@@ -9,7 +9,7 @@ import {
   buildE2eeRequestAad,
   decryptE2eeText,
   encryptE2eeText,
-} from '../src/inference/e2ee';
+} from '../src/encryption/classical';
 import { appCompose, createGatewayTlsQuote } from './fixtures';
 
 import { eventLog, model } from './inference-client-fixtures';

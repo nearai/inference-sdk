@@ -34,13 +34,15 @@ from nearai_inference_sdk import (
     verify_response,
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
-from nearai_inference_sdk.inference.e2ee import decrypt_e2ee_bytes_with_shared_secret
-from nearai_inference_sdk.inference.e2ee_v4 import (
+from nearai_inference_sdk.encryption.classical import (
+    decrypt_e2ee_bytes_with_shared_secret,
+)
+from nearai_inference_sdk.encryption.v4.classical import (
     E2EE_V4_FRAME_KIND_RESPONSE,
     build_e2ee_v4_request_aad,
     encrypt_e2ee_v4_blob,
 )
-from nearai_inference_sdk.inference.e2ee_v4_frames import decode_e2ee_v4_request_frame
+from nearai_inference_sdk.encryption.v4.frames import decode_e2ee_v4_request_frame
 
 from .support.attestation import TLS_FINGERPRINT
 from .support.gateway import BASE_URL, MESSAGES, MODEL, Gateway
@@ -599,11 +601,17 @@ async def test_golden_rejects_gateway_only_before_inference(monkeypatch, use_def
         (MessagesGateway, create_message, {'max_tokens': 128}),
     ],
 )
-async def test_provider_environment_is_not_forwarded_to_gateway(
+async def test_provider_headers_use_explicit_gateway_credentials(
     monkeypatch, gateway_type, create, kwargs
 ):
-    monkeypatch.setenv('OPENAI_CUSTOM_HEADERS', 'X-Provider-Header: test-openai')
-    monkeypatch.setenv('ANTHROPIC_CUSTOM_HEADERS', 'X-Provider-Header: test-anthropic')
+    monkeypatch.setenv(
+        'OPENAI_CUSTOM_HEADERS',
+        'X-Provider-Header: test-openai\nX-API-Key: other\nAuthorization: Bearer other',
+    )
+    monkeypatch.setenv(
+        'ANTHROPIC_CUSTOM_HEADERS',
+        'X-Provider-Header: test-anthropic\nApi-Key: other\nAuthorization: Bearer other',
+    )
     monkeypatch.setenv('OPENAI_ORG_ID', 'test-org')
     monkeypatch.setenv('OPENAI_PROJECT_ID', 'test-project')
     gateway = gateway_type()
@@ -624,7 +632,12 @@ async def test_provider_environment_is_not_forwarded_to_gateway(
     assert request.extensions['timeout']['connect'] is not None
     assert request.extensions['timeout']['read'] is not None
     headers = request.headers
-    assert 'x-provider-header' not in headers
+    assert headers['x-provider-header'] == (
+        'test-anthropic' if create is create_message else 'test-openai'
+    )
+    assert headers['authorization'] == 'Bearer test-key'
+    assert 'api-key' not in headers
+    assert 'x-api-key' not in headers
     assert 'openai-organization' not in headers
     assert 'openai-project' not in headers
     assert headers['x-user-header'] == 'explicit'

@@ -1,5 +1,6 @@
 import invalidRequests from '../../test-fixtures/e2ee-requests.json';
 import type { ClassicalSigningAlgo as SigningAlgo } from '../src/algorithms';
+import { decodeInferenceRequest } from '../src/boundaries/inference';
 import { prepareE2eeChatRequest, VerificationError } from '../src/browser';
 import { NO_ALIASING_HEADER } from '../src/cloud-api/connection';
 import {
@@ -8,15 +9,12 @@ import {
   createE2eeClientKeyPair,
   decryptE2eeText,
   encryptE2eeText,
-} from '../src/inference/e2ee';
-import {
-  decodeInferenceRequest,
-  prepareDecodedRequest,
-} from '../src/inference/e2ee-request';
+} from '../src/encryption/classical';
+import { prepareDecodedRequest } from '../src/encryption/request';
 import {
   captureCompletion,
   type RecordExchange,
-} from '../src/receipts/capture';
+} from '../src/response/capture';
 
 const endpoint = 'https://gateway.test/v1/chat/completions';
 // A, é, €, and 🌍 exercise 1-, 2-, 3-, and 4-byte UTF-8 sequences.
@@ -862,7 +860,7 @@ test.each([3, 4] as const)(
     const options = { request, modelKey, version };
     const wire = await prepareDecodedRequest(
       options,
-      await decodeInferenceRequest({ request }),
+      await decodeInferenceRequest(request),
       '/v1/chat/completions',
     );
     expect(wire.requestBody).toEqual(

@@ -74,9 +74,6 @@ func (p retryPolicy) retryable(r *http.Response) bool {
 	if status < 300 || hint == "false" {
 		return false
 	}
-	if p.pqModelReceipt {
-		return transientReceiptStatus(status)
-	}
 	if status == 408 || status == 429 || (status >= 500 && status < 600) {
 		return true
 	}
@@ -87,10 +84,20 @@ func (p retryPolicy) retryable(r *http.Response) bool {
 		(p.resource == "completion_signature" && status == 404)
 }
 
+// The receipt can remain available for a later manual lookup even when
+// the status does not permit automatic polling.
+func (p retryPolicy) shouldRetry(r *http.Response) bool {
+	return p.retryable(r) && (!p.pqModelReceipt || transientReceiptStatus(r.StatusCode))
+}
+
 func (p retryPolicy) delay(r *http.Response) (time.Duration, bool) {
-	if !p.retryable(r) {
+	if !p.shouldRetry(r) {
 		return 0, false
 	}
+	return p.responseDelay(r)
+}
+
+func (p retryPolicy) responseDelay(r *http.Response) (time.Duration, bool) {
 	for _, name := range []string{"retry-after-ms", "retry-after"} {
 		raw := strings.TrimSpace(r.Header.Get(name))
 		if raw == "" {
@@ -221,10 +228,11 @@ func (p retryPolicy) buffered(client *http.Client, req *http.Request, maxRetries
 		}
 		if response.StatusCode >= 200 && response.StatusCode < 300 {
 			data, err = readResponseBounded(response, limit)
-			if p.pqModelReceipt && (err != nil || unavailableReceipt(data)) {
+			var sdk *Error
+			if p.pqModelReceipt && !errors.As(err, &sdk) && (err != nil || unavailableReceipt(data)) {
 				err = failure("api.completion_signature_unavailable", err)
-				if response.Header.Get("X-Should-Retry") != "false" {
-					err = transientSendError{err, retryBackoff}
+				if delay, ok := p.responseDelay(response); ok && response.Header.Get("X-Should-Retry") != "false" {
+					err = transientSendError{err, delay}
 				}
 			}
 		}

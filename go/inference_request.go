@@ -13,11 +13,12 @@ type inferenceRequest struct {
 	endpoint         inferenceEndpoint
 	model            string
 	body             []byte
-	generation       uint64
+	plan             inferencePlan
+	selectTarget     selectTarget
 	validateDecision func([]byte) error
 }
 
-func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
+func (c *inference) parseRequest(req *http.Request, selectTarget selectTarget) (*inferenceRequest, error) {
 	ctx := req.Context()
 	if body := req.Body; body != nil {
 		// Closing the body interrupts a blocked upload before any preflight.
@@ -35,7 +36,6 @@ func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	generation := c.responseCacheGeneration()
 	body, err := io.ReadAll(req.Body)
 	if cancelled := ctx.Err(); cancelled != nil {
 		return nil, cancelled
@@ -43,7 +43,7 @@ func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	input := &inferenceRequest{original: req, endpoint: endpoint, body: body, generation: generation}
+	input := &inferenceRequest{original: req, endpoint: endpoint, body: body, selectTarget: selectTarget}
 	if endpoint == systemOneEndpoint {
 		input.model, input.body, err = parseSystemOneRequest(c.requestHeaders(req.Header), body)
 		return input, err
@@ -55,7 +55,7 @@ func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
 	input.model, _ = parsed["model"].(string)
 	if value, present := parsed["stream"]; present && c.options.SigningAlgo.isMLDSA() {
 		_, valid := value.(bool)
-		if endpoint.headerReceipt {
+		if endpoint.jsonOnly {
 			// Plain JSON routes only reject streaming. Encrypted JSON omits the field entirely.
 			valid = !c.options.E2EE && value != true
 		}
@@ -63,58 +63,39 @@ func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
 			return nil, invalidOption("stream", "unsupported_value")
 		}
 	}
-	if endpoint == embeddingsEndpoint {
-		return input, validateEmbeddingRequest(parsed, c.options)
+	if endpoint == embeddingsEndpoint && parsed["stream"] == true {
+		return nil, detail("api.invalid_input", "field", "stream")
 	}
 	return input, nil
 }
 
-func (r *inferenceRequest) validate(o InferenceOptions) error {
-	if r.model == "" {
-		return detail("api.invalid_input", "field", "model")
-	}
-	switch r.endpoint {
-	case responsesEndpoint, messagesEndpoint, textEndpoint:
-		if o.E2EE {
-			return detail("api.invalid_input", "field", "E2EE")
-		}
-	case systemOneEndpoint:
-		if o.SigningAlgo.isMLDSA() {
-			return invalidDecisionInput("System One requires a classical signing algorithm")
-		}
-		if o.E2EE || o.OHTTP {
-			return invalidDecisionInput("System One requires E2EE and OHTTP disabled")
-		}
-	}
-	return nil
+type recordResponse func(string, *responseRecord) error
+
+type inferenceTarget struct {
+	roundTrip    func(*http.Request) (*http.Response, error)
+	modelKey     *ModelKey
+	retireKey    func()
+	record       recordResponse
+	finishStream func(*responseRecord)
 }
 
+type selectTarget func(context.Context, string, inferencePlan) (inferenceTarget, error)
+
 type exchange struct {
-	client     *inference
-	input      *inferenceRequest
-	session    *session
-	transport  http.RoundTripper
-	modelKey   *ModelKey
+	client *inference
+	input  *inferenceRequest
+	inferenceTarget
 	wire       *http.Request
 	body       []byte
 	encryption *PreparedE2EERequest
 }
 
 func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
-	x := &exchange{client: c, input: input, body: input.body}
-	var key *ModelKey
-	if call := c.standalone; call != nil {
-		x.transport, key = c.api.transport(), call.key
-	} else {
-		s, err := c.sessionForRequest(input.original.Context(), input.model, input.endpoint)
-		if err != nil {
-			return nil, err
-		}
-		x.session, x.transport, key = s, s.transport, s.modelKey()
+	target, err := input.selectTarget(input.original.Context(), input.model, input.plan)
+	if err != nil {
+		return nil, err
 	}
-	if input.endpoint.pinModelKey {
-		x.modelKey = key
-	}
+	x := &exchange{client: c, input: input, body: input.body, inferenceTarget: target}
 	req := input.original.Clone(input.original.Context())
 	req.Host = ""
 	req.Header = c.inferenceHeaders(input)
@@ -133,8 +114,7 @@ func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
 	if x.modelKey == nil {
 		return nil, failure("policy.model_attestation_required", nil)
 	}
-	var err error
-	if input.endpoint.headerReceipt {
+	if input.endpoint.jsonOnly {
 		x.encryption, err = PrepareE2EEV4Request(req, *x.modelKey, "/v1/"+input.endpoint.path)
 	} else {
 		x.encryption, err = PrepareE2EEChatRequestWithVersion(req, *x.modelKey, c.options.E2EEVersion, c.options.ModelKeyMode)

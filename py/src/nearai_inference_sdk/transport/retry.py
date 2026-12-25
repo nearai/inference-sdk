@@ -202,7 +202,7 @@ class RelayStatusError(ApiError):
         self.delay = response_delay(response)
 
 
-class _RetrySend(Exception):
+class RetrySend(Exception):
     def __init__(self, error: ApiError | httpx.RequestError, delay: float):
         self.error = error
         self.delay = delay
@@ -216,7 +216,7 @@ async def read_rejection_body(response: httpx.Response) -> bytes:
         delay = response_delay(response)
         if delay is None:
             raise
-        raise _RetrySend(error, delay) from error
+        raise RetrySend(error, delay) from error
     finally:
         await response.aclose()
 
@@ -228,7 +228,7 @@ async def dispatch(
         return await client.send(request, stream=True)
     except RelayStatusError as error:
         if error.delay is not None:
-            raise _RetrySend(error, error.delay) from error
+            raise RetrySend(error, error.delay) from error
         raise
     except ApiError as error:
         if (
@@ -236,7 +236,7 @@ async def dispatch(
             and (error.failure.details or {}).get('reason') == 'request'
             and _network_error(error.cause)
         ):
-            raise _RetrySend(error, BACKOFF) from error
+            raise RetrySend(error, BACKOFF) from error
         raise
     except httpx.HTTPError as cause:
         error = api_failure(
@@ -246,7 +246,7 @@ async def dispatch(
             retryable=resource == 'completion',
         )
         if _network_error(cause):
-            raise _RetrySend(error, BACKOFF) from cause
+            raise RetrySend(error, BACKOFF) from cause
         raise error from cause
 
 
@@ -258,14 +258,14 @@ async def retry_inference(
             max_retries,
             send,
             failure_delay=lambda error: (
-                error.delay if isinstance(error, _RetrySend) else None
+                error.delay if isinstance(error, RetrySend) else None
             ),
             result_delay=lambda reply: (
                 response_delay(reply.response) if reply.replay else None
             ),
             close=lambda reply: reply.response.aclose(),
         )
-    except _RetrySend as failure:
+    except RetrySend as failure:
         if isinstance(failure.error, ApiError):
             raise failure.error from failure.error.cause
         raise failure.error

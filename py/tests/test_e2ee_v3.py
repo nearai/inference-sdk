@@ -7,7 +7,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
 from nearai_inference_sdk import ModelKey
-from nearai_inference_sdk.inference.e2ee import (
+from nearai_inference_sdk.encryption.classical import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     build_e2ee_request_aad,
@@ -16,7 +16,7 @@ from nearai_inference_sdk.inference.e2ee import (
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
-from nearai_inference_sdk.inference.e2ee_chat import (
+from nearai_inference_sdk.encryption.v3.chat import (
     decrypt_e2ee_chat_response,
     decrypt_e2ee_chat_sse,
     parse_e2ee_chat_response,

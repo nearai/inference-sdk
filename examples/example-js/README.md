@@ -19,12 +19,14 @@ These commands work without an API key.
 
 Set `NEARAI_API_KEY`. For [System One](../README.md#system-one-images), also set
 `NEARAI_MODEL`. See [what gets verified](../README.md#what-gets-verified)
-for receipt and streaming behavior.
+for receipt and streaming behavior. The [post-quantum Chat settings](../README.md#post-quantum-chat)
+apply to both Chat examples.
 
 | Example | Command |
 | --- | --- |
 | [Chat](chat-completions.ts) | `node chat-completions.ts` |
 | [Standalone Chat](chat-completions-standalone.ts) | `node chat-completions-standalone.ts` |
+| [Verify a Chat receipt offline](verify-offline.ts) | `node verify-offline.ts --chat` |
 | [Chat with OpenAI](chat-completions-with-openai-sdk.ts) | `node chat-completions-with-openai-sdk.ts` |
 | [Embeddings](embeddings.ts) | `node embeddings.ts` |
 | [Embeddings with OpenAI](embeddings-with-openai-sdk.ts) | `node embeddings-with-openai-sdk.ts` |

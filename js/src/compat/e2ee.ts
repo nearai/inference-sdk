@@ -1,4 +1,4 @@
-import type { ModelKey } from '../inference/model-key';
+import type { ModelKey } from '../encryption/model-key';
 import type { PreparedE2eeRequest } from '../types/e2ee';
 
 /** @deprecated Use `ModelKey`. */

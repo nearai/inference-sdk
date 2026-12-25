@@ -10,6 +10,8 @@ mod manager;
 mod model;
 mod offline;
 mod ohttp;
+mod pq_gateway;
+mod pq_model;
 mod verifiers;
 
 pub use collateral::{fetch_gateway_collateral, fetch_model_collateral, HardwareSources};

@@ -1,10 +1,7 @@
 mod anthropic;
 mod openai;
 
-use crate::{
-    inference::{e2ee::ResponseContext, protocol::invalid_response},
-    InferenceError,
-};
+use crate::{encryption::ResponseContext, inference::protocol::invalid_response, InferenceError};
 use anthropic::AnthropicSseStream;
 pub(crate) use openai::{OpenAiMode, OpenAiSseStream};
 use serde_json::Value;

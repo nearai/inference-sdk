@@ -11,7 +11,7 @@ import httpx
 import openai
 import pytest
 
-from nearai_inference_sdk import ApiError, typesafe
+from nearai_inference_sdk import ApiError, get_sdk_error, typesafe
 
 from .support.gateway import MESSAGES, MODEL, Gateway
 from .support.systemone import REQUEST
@@ -133,8 +133,11 @@ async def test_inference_retry_server_delay_and_exponential_backoff(monkeypatch)
 
     monkeypatch.setattr(gateway, 'handle', busy)
     gateway.install(monkeypatch)
-    async with gateway.client(max_retries=3) as client:
-        await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+    async with gateway.client(max_retries=3) as client, client.http_client as http:
+        await http.post(
+            client.base_url + 'chat/completions',
+            json={'model': MODEL, 'messages': MESSAGES},
+        )
     assert attempts == 4
     first, second, third = (
         call.args[0] for call in sleep.await_args_list if call.args[0]
@@ -220,6 +223,9 @@ async def test_inference_retry_cancel_during_retry_after(monkeypatch):
     sends = 0
 
     class Busy(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'busy'
+
         async def aclose(self):
             closed.set()
 
@@ -274,10 +280,12 @@ async def test_inference_retry_timeout_exhausted(monkeypatch):
     monkeypatch.setattr(gateway, 'handle', handle)
     gateway.install(monkeypatch)
     async with gateway.client(max_retries=1) as client:
-        with pytest.raises(ApiError) as caught:
+        with pytest.raises(openai.APITimeoutError) as caught:
             await client.chat.completions.create(model=MODEL, messages=MESSAGES)
-        assert caught.value.failure.code == 'api.transport_failed'
-        assert isinstance(caught.value.cause, httpx.ReadTimeout)
+        failure = get_sdk_error(caught.value)
+        assert isinstance(failure, ApiError)
+        assert failure.failure.code == 'api.transport_failed'
+        assert isinstance(failure.cause, httpx.ReadTimeout)
         assert attempts == 2
 
 

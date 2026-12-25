@@ -7,18 +7,17 @@ import {
   verifyDeployment,
   verifyResponse,
 } from '../src/browser';
+import {
+  captureRecord as createResponseRecord,
+  verifyRecord,
+} from '../src/client/receipts';
 import * as node from '../src/node';
 import {
   captureCompletion,
   type RecordExchange,
-} from '../src/receipts/capture';
-import { claimReceipt } from '../src/receipts/receipt';
-import {
-  type ResponseRecord,
-  retainResponse,
-  verifyRecord,
-} from '../src/receipts/records';
-import type { CapturedResponse } from '../src/receipts/verify';
+} from '../src/response/capture';
+import { claimReceipt } from '../src/response/receipt';
+import type { CapturedResponse } from '../src/response/verify';
 import { createDeferred, createModelAttestation } from './fixtures';
 import {
   baseUrl,
@@ -182,7 +181,6 @@ function captureRecord() {
   const { signer } = signature;
   const response = createDeferred<Uint8Array>();
   const fetchSignature = jest.fn(async () => signature);
-  const record: ResponseRecord = {};
   const captured: CapturedResponse = {
     id: 'chat-1',
     requestBody: Buffer.from(vectors.request),
@@ -200,17 +198,19 @@ function captureRecord() {
         tlsBinding: { kind: 'none' },
       },
       signingAlgo: signer.signingAlgo,
-      fetchSignature,
+      signerPolicy: 'gatewayOnly',
+      reports: [],
     },
+    fetchSignature,
   };
-  retainResponse(record, captured);
+  const record = createResponseRecord(captured);
   return { record, response, fetchSignature, captured, signature };
 }
 
 test('a failed stream keeps its receipt ID but cannot be verified offline', async () => {
   const { captured, response, signature } = captureRecord();
   const receipt = node.createResponseReceipt();
-  const recordExchange = claimReceipt(receipt, undefined, false);
+  const recordExchange = claimReceipt(receipt, {});
   recordExchange(captured, 'gatewayOnly');
   const evidence = { gateway: captured.binding.gateway, signature };
   const failure = new Error('stream interrupted');

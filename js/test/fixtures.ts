@@ -1,6 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import type { ModelAttestation } from '../src/browser';
+import type {
+  GoldenMeasurementsReport,
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+  ModelAttestation,
+} from '../src/browser';
 import type { VerifiedTdxQuote } from '../src/types/verification';
 
 export const nonce = '11'.repeat(32);
@@ -8,6 +13,22 @@ export const signingAddress = `0x${'22'.repeat(20)}`;
 export const tlsFingerprint = '33'.repeat(32);
 export const appCompose =
   '{"services":{"model":"example@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}';
+
+export function acceptReports({
+  models,
+}: Parameters<GoldenMeasurementsVerifier>[0]): GoldenMeasurementsResult {
+  const report: GoldenMeasurementsReport = {
+    boot: 'verified',
+    mrKms: 'verified',
+  };
+  return {
+    schemaVersion: 1,
+    digest: 'ab'.repeat(32),
+    publishedAt: '2025-02-01T00:00:00Z',
+    gateway: report,
+    models: models.map(() => report),
+  };
+}
 
 type Deferred<T> = {
   promise: Promise<T>;

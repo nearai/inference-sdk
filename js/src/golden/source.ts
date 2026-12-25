@@ -1,11 +1,11 @@
 import { fetchMaterial, retryVerification } from '../transport/verification';
+import { GoldenMeasurementsCatalog } from './catalog';
 import {
   type ComposeFile,
   indexComposeFile,
   type LoadCompose,
   type ManagedCompose,
 } from './compose';
-import { GoldenMeasurementsCatalog } from './match';
 import { fail, type GoldenEvidence, requireEvidence } from './policy';
 
 export type FetchGoldenMeasurementsCatalogParams = GoldenEvidence & {

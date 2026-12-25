@@ -1,7 +1,15 @@
-use super::{get_cloud_api_response, invalid_base_url, CloudApiClient, CloudApiOptions};
+use super::{
+    build_cloud_api_headers, get_cloud_api_response, invalid_base_url, read_response,
+    CloudApiClient, CloudApiOptions,
+};
+use crate::transport::retry::{Attempt, RetryDelay};
 use crate::{
     boundaries::cloud_api::signature, utils::errors::invalid_api_input, ApiError, ApiResource,
     CompletionSignature, SigningAlgo,
+};
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -43,15 +51,25 @@ impl CloudApiClient {
         completion_id: &str,
         signing_algo: Option<SigningAlgo>,
     ) -> Result<CompletionSignature, ApiError> {
-        let response = self.signature_response(completion_id, signing_algo).await?;
+        let url = self.signature_url(completion_id, signing_algo)?;
+        let response = get_cloud_api_response(
+            self,
+            url,
+            ApiResource::CompletionSignature,
+            None,
+            false,
+            true,
+            signing_algo,
+        )
+        .await?;
         signature(&response.body)
     }
 
-    async fn signature_response(
+    fn signature_url(
         &self,
         completion_id: &str,
         signing_algo: Option<SigningAlgo>,
-    ) -> Result<super::CloudApiResponse, ApiError> {
+    ) -> Result<reqwest::Url, ApiError> {
         if matches!(completion_id, "" | "." | "..") {
             return Err(invalid_api_input(
                 "completion_id",
@@ -68,16 +86,7 @@ impl CloudApiClient {
             url.query_pairs_mut()
                 .append_pair("signing_algo", &signing_algo.to_string());
         }
-        get_cloud_api_response(
-            self,
-            url,
-            ApiResource::CompletionSignature,
-            None,
-            false,
-            true,
-            signing_algo,
-        )
-        .await
+        Ok(url)
     }
 
     // The model receipt may be pending after the response has completed.
@@ -86,35 +95,54 @@ impl CloudApiClient {
         &self,
         id: &str,
         algo: SigningAlgo,
-        pin_failed: Option<&std::sync::atomic::AtomicBool>,
+        pin_failed: Option<&AtomicBool>,
     ) -> Result<CompletionSignature, crate::InferenceError> {
-        let api = self.clone().with_retries(0);
-        for attempt in 0..3 {
-            if attempt > 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(50 * attempt)).await;
+        let url = self.signature_url(id, Some(algo))?;
+        let headers = build_cloud_api_headers(self, true, None)?;
+        let check_pin = || {
+            if pin_failed.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(crate::VerificationError::SpkiFingerprintMismatch);
             }
-            if pin_failed.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
-                return Err(crate::VerificationError::SpkiFingerprintMismatch.into());
-            }
-            let result = api.signature_response(id, Some(algo)).await;
-            if pin_failed.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
-                return Err(crate::VerificationError::SpkiFingerprintMismatch.into());
-            }
-            let response = match result {
+            Ok(())
+        };
+        for index in 1..=3 {
+            check_pin()?;
+            let mut attempt = Attempt::default();
+            let result = read_response(
+                self.client.get(url.clone()).headers(headers.clone()),
+                ApiResource::CompletionSignature,
+                false,
+                &mut attempt,
+                true,
+            )
+            .await;
+            check_pin()?;
+            let delay = match result {
+                Ok(response) => match signature(&response.body) {
+                    Err(ApiError::CompletionSignatureUnavailable { .. })
+                        if response.retry_delay.is_some() =>
+                    {
+                        response.retry_delay
+                    }
+                    result => return Ok(result?),
+                },
                 Err(ApiError::HttpStatus {
                     status: 404 | 408 | 429 | 500 | 502 | 503 | 504,
                     retryable: true,
                     ..
-                })
-                | Err(ApiError::Transport { .. }) => continue,
-                result => result?,
+                }) => attempt.delay,
+                Err(ApiError::Transport { .. }) if attempt.delay.is_some() => attempt.delay,
+                Err(error) => return Err(error.into()),
             };
-            match signature(&response.body) {
-                Err(ApiError::CompletionSignatureUnavailable { .. }) if response.allow_retry => {
-                    continue
-                }
-                result => return Ok(result?),
+            if index == 3 {
+                break;
             }
+            let wait = match delay {
+                Some(RetryDelay::After(delay)) => delay,
+                Some(RetryDelay::Backoff) => Duration::from_millis(50 * index),
+                None => break,
+            };
+            tokio::time::sleep(wait).await;
         }
         Err(ApiError::model_receipt_unavailable().into())
     }

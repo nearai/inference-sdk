@@ -73,3 +73,4 @@ and model policies require verified model evidence.
 - [Runnable examples](../examples/README.md#rust-setup)
 - [Offline verification](../examples/README.md#offline-verification)
 - [Live E2E tests](../e2e/README.md)
+- [Rust source guide](./docs/source-guide.md)

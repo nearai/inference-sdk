@@ -8,13 +8,13 @@ import {
   decryptE2eeText,
   type E2eeClientKeyPair,
   encryptE2eeText,
-} from '../src/inference/e2ee';
+} from '../src/encryption/classical';
 import {
   createE2eeChatSseTransform,
   decryptE2eeChatResponse,
   decryptE2eeChatStreamChunk,
   parseE2eeChatResponse,
-} from '../src/inference/e2ee-chat';
+} from '../src/encryption/v3/chat';
 import { VerificationError } from '../src/utils/errors';
 
 type Vector = {

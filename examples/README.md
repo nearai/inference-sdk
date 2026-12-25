@@ -56,6 +56,23 @@ cargo build --locked --bins
 | `NEARAI_MODEL` | Required for System One. Overrides the example's default model otherwise. |
 | `NEARAI_BASE_URL` | Override the Gateway API root, `https://cloud-api.near.ai/v1/`. |
 
+### Post-quantum Chat
+
+Set `NEARAI_MODEL` to a model that supports [ML-DSA and X-Wing](../docs/post-quantum.md).
+Both Chat examples already enable E2EE v4. In **Chat**, set the signing
+algorithm on the client. In **Standalone Chat**, set both options on the
+deployment check. The verified model key carries them into each request.
+
+| SDK | Signing algorithm | Standalone key mode |
+| --- | --- | --- |
+| [TypeScript](example-js/chat-completions.ts) | `signingAlgo: 'ml-dsa-65'` | [`modelKeyMode: 'ephemeral'`](example-js/chat-completions-standalone.ts) |
+| [Python](example-py/chat_completions.py) | `signing_algo='ml-dsa-65'` | [`model_key_mode='ephemeral'`](example-py/chat_completions_standalone.py) |
+| [Go](example-go/internal/demo/demo.go) | `SigningAlgo: nearai.MLDSA65` | [`ModelKeyMode: "ephemeral"`](example-go/cmd/chat-completions-standalone/main.go) |
+| [Rust](example-rs/src/bin/chat-completions.rs) | `signing_algo: SigningAlgo::MlDsa65` | [`model_key_mode: Some(ModelKeyMode::Ephemeral)`](example-rs/src/bin/chat-completions-standalone.rs) |
+
+For ML-DSA-87, change the algorithm suffix from `65` to `87`.
+Standalone Chat also checks the deployment against Golden Measurements.
+
 ### System One images
 
 To locate the main object in a PNG, choose a System One model that supports

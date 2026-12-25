@@ -22,11 +22,17 @@ from ..boundaries.cloud_api import (
 )
 from ..boundaries.signing_address import validate_signing_address
 from ..transport.retry import (
+    retry_after,
     retry_fetch,
     should_retry_response,
     validate_retries,
 )
-from ..transport.verification import FetchResponse, ResponseBodyTooLarge
+from ..transport.verification import (
+    FetchResponse,
+    ResponseBodyInterrupted,
+    ResponseBodyTooLarge,
+    read_bounded_body,
+)
 from ..transport.verification import fetch as default_fetch
 from ..types.attestation_common import SigningAlgo, is_pq
 from ..types.chat import CompletionSignature
@@ -52,50 +58,45 @@ class _ClientClosed(RuntimeError):
     """Client shutdown is independent of transport failures."""
 
 
+def _receipt_pending(response: FetchResponse) -> bool:
+    if not response.ok:
+        if response.headers.get('x-should-retry') == 'false':
+            return False
+        return response.status in (404, 408, 429, 500, 502, 503, 504)
+    try:
+        value = parse_json(response.body)
+    except ValueError:
+        return False
+    if not isinstance(value, dict) or not SIGNATURE_RESPONSE_FIELDS.isdisjoint(value):
+        return False
+    return value.get('status') == 'unavailable' or (
+        isinstance(value.get('error_code'), str)
+        and isinstance(value.get('message'), str)
+    )
+
+
 async def _lookup_model_receipt(send) -> FetchResponse:
     """Only encrypted PQ model receipts use this three-attempt propagation budget."""
     for attempt in range(3):
-        if attempt:
-            await asyncio.sleep(0.05 * attempt)
         try:
             response = await send()
+        except ResponseBodyInterrupted as error:
+            headers = error.headers
         except (httpx.TransportError, aiohttp.ClientConnectionError, TimeoutError):
-            continue
-        retry = response.headers.get('x-should-retry') != 'false'
-        if retry and response.status in (404, 408, 429, 500, 502, 503, 504):
-            continue
-        if not response.ok:
-            return response
-        try:
-            value = parse_json(response.body)
-        except ValueError:
-            # Leave invalid JSON to the common response decoder.
-            return response
-        pending = (
-            isinstance(value, dict)
-            and SIGNATURE_RESPONSE_FIELDS.isdisjoint(value)
-            and (
-                value.get('status') == 'unavailable'
-                or (
-                    isinstance(value.get('error_code'), str)
-                    and isinstance(value.get('message'), str)
-                )
-            )
-        )
-        if not pending:
-            return response
-        if not retry:
+            headers = {}
+        else:
+            if not _receipt_pending(response):
+                return response
+            headers = response.headers
+        delay = retry_after(headers)
+        if (
+            attempt == 2
+            or headers.get('x-should-retry') == 'false'
+            or (delay is not None and delay > 120)
+        ):
             break
+        await asyncio.sleep(delay if delay is not None else 0.05 * (attempt + 1))
     raise receipt_unavailable()
-
-
-async def _read_metadata(response: httpx.Response) -> bytes:
-    data = bytearray()
-    async for chunk in response.aiter_bytes():
-        if len(data) + len(chunk) > 8 << 20:
-            raise ResponseBodyTooLarge('response exceeds configured byte limit')
-        data.extend(chunk)
-    return bytes(data)
 
 
 class CloudApiConnection:
@@ -213,19 +214,13 @@ class CloudApiConnection:
             ) as response:
                 body = b''
                 if response.is_success:
-                    try:
-                        body = (
-                            await _read_metadata(response)
-                            if pq
-                            else await response.aread()
+                    body = (
+                        await read_bounded_body(
+                            response.aiter_bytes(), 8 << 20, response.headers
                         )
-                    except httpx.TransportError as error:
-                        if (
-                            pq_model
-                            and response.headers.get('x-should-retry') == 'false'
-                        ):
-                            raise receipt_unavailable() from error
-                        raise
+                        if pq
+                        else await response.aread()
+                    )
                 return FetchResponse(
                     status=response.status_code, body=body, headers=response.headers
                 )
@@ -251,7 +246,8 @@ class CloudApiConnection:
             ) from error
         except Exception as error:
             body_failure = isinstance(
-                error, (aiohttp.ClientPayloadError, httpx.ReadError)
+                error,
+                (ResponseBodyInterrupted, aiohttp.ClientPayloadError, httpx.ReadError),
             )
             raise api_failure(
                 'api.transport_failed',

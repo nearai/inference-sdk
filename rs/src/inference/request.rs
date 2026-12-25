@@ -1,8 +1,9 @@
 use super::*;
-use crate::inference::e2ee::{prepare_decoded_request, ResponseContext};
+use crate::encryption::{prepare_decoded_request, ResponseContext};
 
 pub(super) struct Operation {
     pub endpoint: Endpoint,
+    pub plan: InferencePlan,
     pub request: reqwest::Request,
     pub model: String,
     pub encrypted_input: Option<Value>,
@@ -14,7 +15,7 @@ impl Operation {
         endpoint: Endpoint,
         options: &SendOptions,
     ) -> Result<Self, ApiError> {
-        endpoint.validate(options)?;
+        let plan = endpoint.plan(options)?;
         if options.is_pq() && request.url().query().is_some() {
             return Err(input("request.url", "unexpected query"));
         }
@@ -37,6 +38,7 @@ impl Operation {
             .to_owned();
         Ok(Self {
             endpoint,
+            plan,
             request,
             model,
             encrypted_input: options.e2ee.then_some(decoded),

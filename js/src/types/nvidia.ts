@@ -2,7 +2,7 @@ import type * as v from 'valibot';
 import type {
   NrasOverallAttestationJwtClaimsSchema,
   NvidiaJwksSchema,
-} from '../schemas';
+} from '../schemas/hardware';
 
 export type NvidiaJwks = v.InferOutput<typeof NvidiaJwksSchema>;
 

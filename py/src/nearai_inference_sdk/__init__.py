@@ -15,6 +15,7 @@ from .attestation.collateral import (
 from .attestation.gateway import verify_gateway_attestation
 from .attestation.model import verify_model_attestation
 from .attestation.ohttp import verify_ohttp_key_config
+from .client.inference_client import InferenceClient
 from .cloud_api.attestation import (
     fetch_gateway_attestation,
     fetch_model_attestations,
@@ -24,6 +25,9 @@ from .cloud_api.signature import fetch_completion_signature
 from .compat.attestation_client import AttestationClient
 from .compat.receipts import find_model_attestation_for_signature
 from .compat.verifiers import create_gpu_evidence_verifier, create_tdx_quote_verifier
+from .deployment.verify import verify_deployment
+from .encryption.model_key import ModelKey, PqModelKey
+from .encryption.request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 from .golden.signed_catalog import GoldenMeasurementsCatalog
 from .golden.verifier import (
     GoldenMeasurementsVerifier,
@@ -40,8 +44,13 @@ from .hardware.intel import (
 from .hardware.nvidia import (
     create_default_nvidia_gpu_verifier,
 )
-from .inference.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .inference.model_key import ModelKey, PqModelKey
+from .inference.api import (
+    create_chat_completion,
+    create_embedding,
+    create_message,
+    create_response,
+    system_one,
+)
 from .inference.options import (
     ChatCompletionOptions,
     EmbeddingOptions,
@@ -50,18 +59,9 @@ from .inference.options import (
     SystemOneOptions,
     VerifyDeploymentOptions,
 )
-from .inference.standalone import (
-    create_chat_completion,
-    create_embedding,
-    create_message,
-    create_response,
-    system_one,
-)
-from .inference_client import InferenceClient
-from .receipts.receipt import ResponseReceipt, create_response_receipt, verify_response
-from .receipts.signatures import verify_gateway_response, verify_model_response
-from .receipts.signers import find_model_attestations_for_signature
-from .session.deployment import verify_deployment
+from .response.receipt import ResponseReceipt, create_response_receipt, verify_response
+from .response.signatures import verify_gateway_response, verify_model_response
+from .response.signers import find_model_attestations_for_signature
 from .transport.ohttp import create_ohttp_client
 from .transport.pinned_tls import create_pinned_tls_client
 from .types.attestation_common import (

@@ -1,12 +1,12 @@
 import { getGatewayAttestation } from '../cloud-api/attestation';
 import { resolveCloudApiOptions } from '../cloud-api/connection';
-import type { GatewayTransport } from '../session/transport';
+import type { GatewayTransport } from '../deployment/gateway';
 import type {
   FetchedGatewayAttestation,
   GatewayAttestationQuery,
   GatewayRequestOptions,
 } from '../types/cloud-api';
-import type { GatewaySettings } from '../types/inference-client';
+import type { GatewaySettings } from '../types/deployment';
 import { invalidInput } from '../utils/errors';
 
 export type GatewayVerificationOptions = GatewaySettings & {

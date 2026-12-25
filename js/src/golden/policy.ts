@@ -40,3 +40,27 @@ export function fail(reason: string): never {
     details: { reason },
   });
 }
+
+export type DeploymentKind = 'cloud_api' | 'inference';
+type ValidityWindow = {
+  valid_from: string;
+  revoked_at?: string;
+};
+
+// Track the earliest revocation while checking the reports and downloading files.
+export class GoldenDecision {
+  readonly now = Date.now();
+  #first?: { at: number; reason: string };
+
+  check(entry: ValidityWindow | undefined, reason: string) {
+    if (!entry || !(Date.parse(entry.valid_from) <= this.now)) fail(reason);
+    if (entry.revoked_at === undefined) return;
+    const at = Date.parse(entry.revoked_at);
+    if (!(this.now < at)) fail(reason);
+    if (!this.#first || at < this.#first.at) this.#first = { at, reason };
+  }
+
+  finish() {
+    if (this.#first && Date.now() >= this.#first.at) fail(this.#first.reason);
+  }
+}

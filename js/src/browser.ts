@@ -1,9 +1,9 @@
-import { bindVerifyDeployment } from './session/deployment';
+import { bindVerifyDeployment } from './deployment/verify';
 import {
   createGatewayTransport,
   type GatewayVerificationOptions,
 } from './browser/gateway';
-import type * as standalone from './types/standalone';
+import type * as standalone from './types/deployment';
 
 export * from './public';
 

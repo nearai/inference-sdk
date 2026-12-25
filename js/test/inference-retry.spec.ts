@@ -76,7 +76,7 @@ describe('inference retry', () => {
       sends: 2,
     },
   ])(
-    '$scenario: sends $sends times for $failure',
+    'client.fetch $scenario: sends $sends times for $failure',
     async ({ failure, headers, sends }) => {
       const gateway = createTestGateway();
       const fetch = createSignatureFetch(gateway);
@@ -99,17 +99,21 @@ describe('inference retry', () => {
         e2ee: false,
         maxRetries: 1,
       });
-      const call = client.chat.completions.create({
-        model,
-        messages: [{ role: 'user', content: 'Hello' }],
-      });
-      if (sends === 1)
-        await expect(call).rejects.toMatchObject({ status: failure });
+      const response = await client.fetch(
+        new URL('chat/completions', client.getBaseUrl()),
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: 'Hello' }],
+          }),
+        },
+      );
+      if (sends === 1) expect(response.status).toBe(failure);
       else {
-        const result = await call;
-        await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
-          id: result.id,
-        });
+        const { id } = await response.json();
+        await expect(client.verifyResponse(id)).resolves.toMatchObject({ id });
       }
       expect(count).toBe(sends);
     },
@@ -119,6 +123,7 @@ describe('inference retry', () => {
     'public timeout resets for each %s send and stops at the retry limit',
     async (endpoint) => {
       let sends = 0;
+      let timeouts = 0;
       let alwaysTimeout = false;
       const gateway = createTestGateway();
       jest
@@ -142,6 +147,7 @@ describe('inference retry', () => {
               request.signal.addEventListener(
                 'abort',
                 () => {
+                  timeouts++;
                   clearTimeout(watchdog);
                   reject(request.signal.reason);
                 },
@@ -188,16 +194,18 @@ describe('inference retry', () => {
       const { response } = await call().withResponse();
       expect(response.headers.get('x-generation-id')).toBe('timeout-receipt');
       expect(sends).toBe(2);
+      expect(timeouts).toBe(1);
       sends = 0;
       alwaysTimeout = true;
-      const timeoutError =
+      const connectionError =
         endpoint === 'systemone'
-          ? typesafe.APITimeoutError
+          ? typesafe.APIConnectionError
           : endpoint === 'messages'
-            ? anthropic.APIConnectionTimeoutError
-            : openai.APIConnectionTimeoutError;
-      await expect(call()).rejects.toBeInstanceOf(timeoutError);
+            ? anthropic.APIConnectionError
+            : openai.APIConnectionError;
+      await expect(call()).rejects.toBeInstanceOf(connectionError);
       expect(sends).toBe(2);
+      expect(timeouts).toBe(3);
     },
   );
 

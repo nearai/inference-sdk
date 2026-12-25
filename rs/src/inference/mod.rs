@@ -1,30 +1,31 @@
 //! Request preparation and execution shared by client and standalone calls.
-pub(crate) mod e2ee;
+mod api;
 mod embeddings;
-mod endpoints;
 mod execute;
-mod model_key;
 mod options;
+mod plan;
 pub(crate) mod protocol;
 mod request;
 mod standalone;
 pub(crate) mod systemone;
+mod target;
 
-pub use model_key::{ModelKey, XWingKey};
+pub use api::*;
 pub use options::*;
 pub use standalone::*;
 
+use crate::encryption::remove_e2ee_headers;
 use crate::{
+    client::Sessions,
     cloud_api::CloudApiClient,
-    receipts::{ReceiptBinding, Receipts, ResponseCapture, SignerPolicy},
-    session::Sessions,
+    response::{ReceiptBinding, Receipts, ResponseCapture, SignerPolicy},
     utils::errors::{input, invalid_api_input, protocol},
     *,
 };
-use e2ee::remove_e2ee_headers;
-pub(crate) use endpoints::Endpoint;
 use execute::Exchange;
 use futures_util::{stream::BoxStream, StreamExt};
+pub(crate) use plan::Endpoint;
+use plan::InferencePlan;
 use protocol::{decode_request, invalid_response};
 use request::Operation;
 use reqwest::{
@@ -33,15 +34,25 @@ use reqwest::{
 };
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
+use target::Route;
 
 pub type CreateChatCompletionParams = Value;
-pub type CreateEmbeddingParams = Value;
-pub type CreateResponseParams = Value;
-pub type CreateMessageParams = Value;
+pub type ChatCompletion = Value;
+pub type ChatCompletionChunk = Value;
+pub type ChatCompletionsStream = BoxStream<'static, Result<ChatCompletionChunk, InferenceError>>;
 
-pub type ChatCompletionsStream = BoxStream<'static, Result<Value, InferenceError>>;
-pub type ResponsesStream = BoxStream<'static, Result<Value, InferenceError>>;
-pub type MessagesStream = BoxStream<'static, Result<Value, InferenceError>>;
+pub type CreateEmbeddingParams = Value;
+pub type CreateEmbeddingResponse = Value;
+
+pub type CreateResponseParams = Value;
+pub type Response = Value;
+pub type ResponseStreamEvent = Value;
+pub type ResponsesStream = BoxStream<'static, Result<ResponseStreamEvent, InferenceError>>;
+
+pub type CreateMessageParams = Value;
+pub type Message = Value;
+pub type RawMessageStreamEvent = Value;
+pub type MessagesStream = BoxStream<'static, Result<RawMessageStreamEvent, InferenceError>>;
 
 pub type ByteStream = BoxStream<'static, Result<bytes::Bytes, InferenceError>>;
 /// Read a stream through its terminal event or EOF before verifying the receipt.
@@ -78,15 +89,6 @@ pub(crate) struct Inference {
     pub(crate) request: RequestOptions,
     pub(crate) receipts: Receipts,
     options: Arc<SendOptions>,
-}
-
-// Only managed calls resolve a session or rotate a rejected replica key.
-enum Route {
-    Client(Arc<Sessions>),
-    Standalone {
-        transport: Box<crate::transport::Transport>,
-        model_key: Option<ModelKey>,
-    },
 }
 
 struct SendOptions {

@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
 import * as typesafe from '@typesafe-ai/sdk';
 import nacl from 'tweetnacl';
-import type { SystemOneParams } from '../src/types/systemone';
+import type { SystemOneParams } from '../src/browser';
 import {
   createSignatureFetch,
   createTestGateway,

@@ -1,20 +1,12 @@
-import { isPqAlgorithm } from '../algorithms';
 import { legacyDeployment } from '../compat/verifiers';
 import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
-import { VerificationError } from '../utils/errors';
-import {
-  verifyPeerSpkiFingerprint,
-  verifyReportDataBinding,
-  verifyReportDataBindingWithTlsFingerprint,
-  verifyReportDataClaim,
-  verifySigner,
-} from './bindings';
+import { verifySigner } from './bindings';
 import { verifyNativeTdx } from './cpu';
 import { requireHardwarePolicy, runDeploymentPolicy } from './deployment';
-import { verifyGatewayBinding } from './pq-gateway';
+import { verifyGatewayKey } from './gateway-key';
 import { type DefaultVerifiers, resolveCpuChecks } from './verifiers';
 
 /** Verify Gateway evidence using the report-data layout returned by Cloud API. */
@@ -32,49 +24,25 @@ export async function verifyGateway(
   const { attestation, clientBinding } = params;
   const checks = resolveCpuChecks(params, defaults);
   const signer = verifySigner(attestation, clientBinding.nonce);
-  const cpu = await verifyNativeTdx(attestation, checks);
-  verifyReportDataClaim(attestation.reportedQuoteData, cpu.reportData);
-  let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
-  if (isPqAlgorithm(signer.signingAlgo)) {
-    tlsBinding = verifyGatewayBinding(
-      attestation,
-      clientBinding,
-      cpu.reportData,
-    );
-  } else if (attestation.spkiFingerprint !== undefined) {
-    const peerSpkiFingerprint = clientBinding.spkiFingerprint;
-    if (peerSpkiFingerprint === undefined) {
-      throw new VerificationError({
-        code: 'binding.spki_fingerprint_required',
-      });
-    }
-    const spkiFingerprint = await verifyReportDataBindingWithTlsFingerprint({
-      reportData: cpu.reportData,
-      nonce: clientBinding.nonce,
-      signingAddress: signer.signingAddress,
-      reportedSpkiFingerprint: attestation.spkiFingerprint,
-    });
-    verifyPeerSpkiFingerprint(spkiFingerprint, peerSpkiFingerprint);
-    tlsBinding = { kind: 'attested', spkiFingerprint };
-  } else {
-    verifyReportDataBinding({
-      reportData: cpu.reportData,
-      nonce: clientBinding.nonce,
-      signingAddress: signer.signingAddress,
-    });
-    tlsBinding = { kind: 'none' };
-  }
+  const { appCompose } = attestation;
+  const hardware = await verifyNativeTdx(attestation, checks);
+  const tlsBinding = await verifyGatewayKey(
+    attestation,
+    clientBinding,
+    signer,
+    hardware.reportData,
+  );
   const deployment = {
-    appCompose: attestation.appCompose,
-    runtimeMeasurements: await cpu.verifyDeployment(attestation.appCompose),
+    appCompose,
+    runtimeMeasurements: await hardware.verifyDeployment(appCompose),
   };
   await runDeploymentPolicy(deployment, legacyDeployment(params.verifiers));
 
   return {
     signer,
-    bootMeasurements: cpu.bootMeasurements,
-    tcbStatus: cpu.tcbStatus,
-    advisoryIds: cpu.advisoryIds,
+    bootMeasurements: hardware.bootMeasurements,
+    tcbStatus: hardware.tcbStatus,
+    advisoryIds: hardware.advisoryIds,
     deployment,
     tlsBinding,
     report: attestation,

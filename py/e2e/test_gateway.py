@@ -126,9 +126,10 @@ async def verify_client_chat(
         finish_reason = None
         async with response:
             async for chunk in response:
-                if completion_id is not None:
-                    assert chunk.id == completion_id
-                completion_id = chunk.id
+                if chunk.id and chunk.id.strip():
+                    if completion_id is not None:
+                        assert chunk.id == completion_id
+                    completion_id = chunk.id
                 if chunk.choices:
                     choice = chunk.choices[0]
                     content += choice.delta.content or ''

@@ -52,7 +52,7 @@ async function main(): Promise<void> {
     };
   }
   const result = await client.systemOne(request, {
-    signal: AbortSignal.timeout(120_000),
+    timeout: 120_000,
   });
 
   // decisionId comes from X-Generation-Id.

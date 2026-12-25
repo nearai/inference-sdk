@@ -17,17 +17,17 @@ from nearai_inference_sdk import (
     PreparedE2eeChatRequest,
     PreparedE2eeRequest,
 )
-from nearai_inference_sdk.inference.e2ee import (
+from nearai_inference_sdk.encryption.classical import (
     E2eeClientKeyPair,
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     decrypt_e2ee_bytes_with_shared_secret,
 )
-from nearai_inference_sdk.inference.e2ee_request import (
+from nearai_inference_sdk.encryption.request import (
     prepare_e2ee_chat_request,
     prepare_e2ee_v4_request,
 )
-from nearai_inference_sdk.inference.e2ee_v4 import (
+from nearai_inference_sdk.encryption.v4.classical import (
     E2EE_V4_FRAME_KIND_RESPONSE,
     E2EE_V4_FRAME_KIND_STREAM_ABORT,
     E2EE_V4_FRAME_KIND_STREAM_END,
@@ -38,7 +38,7 @@ from nearai_inference_sdk.inference.e2ee_v4 import (
     derive_e2ee_v4_response_key,
     encrypt_e2ee_v4_blob,
 )
-from nearai_inference_sdk.inference.e2ee_v4_frames import (
+from nearai_inference_sdk.encryption.v4.frames import (
     E2EE_V4_REQUEST_MIN_PAD_BLOCK,
     E2EE_V4_RESPONSE_MIN_PAD_BLOCK,
     decode_e2ee_v4_request_frame,

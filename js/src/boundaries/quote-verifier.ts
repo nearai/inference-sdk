@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer';
 import * as v from 'valibot';
-import { TdxQuoteVerificationResultSchema } from '../schemas';
+import { TdxQuoteVerificationResultSchema } from '../schemas/hardware';
 import type { VerifiedTdxQuote } from '../types/verification';
 import { VerificationError } from '../utils/errors';
 import { describeExpected, describeValue } from './issues';

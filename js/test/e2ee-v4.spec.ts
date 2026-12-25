@@ -6,25 +6,19 @@ import { InferenceClient } from '../src/browser';
 import {
   decryptE2eeBytesWithSharedSecret,
   type E2eeClientKeyPair,
-} from '../src/inference/e2ee';
+} from '../src/encryption/classical';
 import {
   prepareE2eeChatRequest,
   prepareE2eeV4Request,
-} from '../src/inference/e2ee-request';
+} from '../src/encryption/request';
 import {
   buildE2eeV4RequestAad,
   buildE2eeV4ResponseAad,
   createClassicalFrameOpener,
-  createE2eeV4SseTransform,
   decryptE2eeV4Payload,
   deriveE2eeV4ResponseKey,
-  E2EE_V4_FRAME_KIND_RESPONSE,
-  E2EE_V4_FRAME_KIND_STREAM_ABORT,
-  E2EE_V4_FRAME_KIND_STREAM_END,
-  E2EE_V4_FRAME_KIND_STREAM_EVENT,
-  type E2eeV4FrameKind,
   encryptE2eeV4Blob,
-} from '../src/inference/e2ee-v4';
+} from '../src/encryption/v4/classical';
 import {
   decodeE2eeV4RequestFrame,
   decodeE2eeV4ResponseFrame,
@@ -34,7 +28,15 @@ import {
   encodeE2eeV4ResponseFrame,
   paddedFrameLen,
   padmeLen,
-} from '../src/inference/e2ee-v4-frames';
+} from '../src/encryption/v4/frames';
+import {
+  E2EE_V4_FRAME_KIND_RESPONSE,
+  E2EE_V4_FRAME_KIND_STREAM_ABORT,
+  E2EE_V4_FRAME_KIND_STREAM_END,
+  E2EE_V4_FRAME_KIND_STREAM_EVENT,
+  type E2eeV4FrameKind,
+} from '../src/encryption/v4/protocol';
+import { createE2eeV4SseTransform } from '../src/encryption/v4/stream';
 import type { JsonObject } from '../src/types/shared';
 import { ApiError, VerificationError } from '../src/utils/errors';
 
