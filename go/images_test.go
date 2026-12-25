@@ -1,6 +1,7 @@
 package nearai
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -70,6 +71,9 @@ func TestImageGenerationV4ModelReceipt(t *testing.T) {
 			return
 		}
 		result := map[string]any{"id": "img-1", "created": 1700000000, "data": []any{map[string]string{"b64_json": "AQID"}}}
+		if r.Header.Get("X-Test-Invalid") != "" {
+			result["data"] = append(result["data"].([]any), map[string]string{"url": " "})
+		}
 		encrypted, err := encryptV4Blob(result, Ed25519, replyKey, secret, nonce, [16]byte{}, r.URL.Path, false, e2eeV4FrameKindResponse, 0, true)
 		if err != nil {
 			t.Error(err)
@@ -82,16 +86,19 @@ func TestImageGenerationV4ModelReceipt(t *testing.T) {
 		writeChunkedResponse(w, response, false, 200)
 	}, func(o *InferenceOptions) { o.E2EE, o.E2EEVersion = true, 0 })
 
-	var result *openai.ImagesResponse
+	_, err := client.Images.Generate(t.Context(), imageParams(), option.WithHeader("X-Test-Invalid", "true"))
+	requireCode(t, err, "api.invalid_response")
+	_, err = client.VerifyResponse(t.Context(), "img-1")
+	requireCode(t, err, "api.completion_not_found")
 	result, err := client.Images.Generate(t.Context(), imageParams())
 	if err != nil || len(result.Data) != 1 || result.Data[0].B64JSON != "AQID" {
 		t.Fatalf("unexpected image result %v, %v", result, err)
 	}
-	var id string
-	if err := json.Unmarshal([]byte(result.JSON.ExtraFields["id"].Raw()), &id); err != nil || id != "img-1" {
-		t.Fatalf("missing receipt ID %q, %v", id, err)
+	var restored ImagesResponse
+	if err := json.Unmarshal([]byte(result.RawJSON()), &restored); err != nil || restored.ID != "img-1" || result.ID != restored.ID || restored.Data[0].B64JSON != "AQID" {
+		t.Fatalf("unexpected restored image result %+v, %v", restored, err)
 	}
-	verified, err := client.VerifyResponse(t.Context(), id)
+	verified, err := client.VerifyResponse(t.Context(), result.ID)
 	if err != nil || verified.SignatureKind != "provider_tee" {
 		t.Fatalf("encrypted image receipt: %q, %v", verified.SignatureKind, err)
 	}
@@ -103,6 +110,10 @@ func TestImageGenerationHTTPClientVerifiesOriginalBytes(t *testing.T) {
 	for _, suffix := range []string{"", "\n"} {
 		cloud := newFakeCloud(t)
 		client := imageClient(t, cloud, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Test-Invalid") != "" {
+				writeChunkedResponse(w, []byte(`{"id":"img-1","data":[{"url":"https://example.com/image.png"},{}]}`), false, 200)
+				return
+			}
 			if body, err := io.ReadAll(r.Body); err != nil || string(body) != request || r.Header.Get("X-Encryption-Version") != "" {
 				t.Errorf("unexpected plaintext image request %s, %v", body, err)
 			}
@@ -111,6 +122,10 @@ func TestImageGenerationHTTPClientVerifiesOriginalBytes(t *testing.T) {
 			cloud.mu.Unlock()
 			writeChunkedResponse(w, []byte(response+suffix), false, 200)
 		}, nil)
+		_, err := client.Images.Generate(t.Context(), imageParams(), option.WithHeader("X-Test-Invalid", "true"))
+		requireCode(t, err, "api.invalid_response")
+		_, err = client.VerifyResponse(t.Context(), "img-1")
+		requireCode(t, err, "api.completion_not_found")
 		res, err := client.HTTPClient().Post(client.BaseURL()+"images/generations", "application/json", strings.NewReader(request))
 		if err != nil {
 			t.Fatal(err)
@@ -137,7 +152,7 @@ func TestImageGenerationWithoutReceipt(t *testing.T) {
 		writeChunkedResponse(w, []byte(`{"created":1700000000,"data":[{"url":"https://example.com/image.png"}]}`), false, 200)
 	}, nil)
 	result, err := client.Images.Generate(t.Context(), imageParams())
-	if err != nil || len(result.Data) != 1 || result.Data[0].URL != "https://example.com/image.png" {
+	if err != nil || result.ID != "" || len(result.Data) != 1 || result.Data[0].URL != "https://example.com/image.png" {
 		t.Fatalf("unexpected image result %v, %v", result, err)
 	}
 	_, err = client.VerifyResponse(t.Context(), "unrelated")
@@ -151,6 +166,9 @@ func TestImageGenerationRejectsInvalidResponses(t *testing.T) {
 	for _, tc := range []struct{ media, body string }{
 		{"application/json", `{"data":[]}`},
 		{"application/json", `{"data":[{"b64_json":"AQID"}],"id":""}`},
+		{"application/json", `{"data":[null]}`},
+		{"application/json", `{"data":[{"url":123}]}`},
+		{"application/json", `{"data":[{"url":"","b64_json":" "}]}`},
 		{"text/event-stream", "data: [DONE]\n\n"},
 	} {
 		client := imageClient(t, newFakeCloud(t), func(w http.ResponseWriter, r *http.Request) {
@@ -194,14 +212,39 @@ func TestImageTransportOnlyAcceptsGatewayGeneration(t *testing.T) {
 	client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("unexpected request to %s", r.URL.Path)
 	}), nil)
-	direct, err := NewDirectInferenceClient(DirectInferenceOptions{ClientOptions: client.options.ClientOptions})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer direct.Close()
 	const input = `{"model":"canonical/model","prompt":"A lake"}`
-	_, err = direct.HTTPClient().Post(direct.BaseURL()+"images/generations", "application/json", strings.NewReader(input))
+	_, err := client.HTTPClient().Post(client.BaseURL()+"images/edits", "application/json", strings.NewReader(input))
 	requireCode(t, err, "api.invalid_input")
-	_, err = client.HTTPClient().Post(client.BaseURL()+"images/edits", "application/json", strings.NewReader(input))
-	requireCode(t, err, "api.invalid_input")
+}
+
+func TestImageGenerationMLDSAReceiptID(t *testing.T) {
+	for _, body := range []string{
+		`{ "id": "body-id", "data": [{"url":"https://example.com/i"}] }`,
+		`{ "data": [{"b64_json":"AQID"}] }`,
+	} {
+		client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/images/generations" || r.Header.Get("X-Signing-Algo") != string(MLDSA65) {
+				t.Errorf("unexpected ML-DSA request to %s", r.URL.Path)
+			}
+			w.Header().Set("Inference-Id", "header-id")
+			writeChunkedResponse(w, []byte(body), false, 200)
+		}), func(o *InferenceOptions) { o.SigningAlgo, o.E2EEVersion = MLDSA65, 0 })
+		_, err := client.loadSession(t.Context(), "canonical/model", false, func(context.Context) (*session, error) {
+			return &session{api: client.api, transport: http.DefaultTransport}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var raw *http.Response
+		result, err := client.Images.Generate(t.Context(), imageParams(), option.WithResponseInto(&raw))
+		if err != nil || result.ID != "header-id" || result.RawJSON() != body || raw == nil || raw.Header.Get("Inference-Id") != result.ID {
+			t.Fatalf("unexpected ML-DSA result %+v, %v", result, err)
+		}
+		client.mu.Lock()
+		record, other := client.responses[result.ID], client.responses["body-id"]
+		client.mu.Unlock()
+		if record == nil || !record.gatewayOnly || string(record.response) != body || other != nil {
+			t.Fatal("expected the original response registered only under the header ID")
+		}
+	}
 }

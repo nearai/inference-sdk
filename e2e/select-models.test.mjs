@@ -130,6 +130,45 @@ test('encrypted Chat covers automatic and explicit verification for both version
   }
 });
 
+test('only opted-in Chat entries select ephemeral cases', async t => {
+  const config = fixtureConfig.map(m =>
+    m.endpoints.includes('chat') && m.endpoints.includes('responses') && m.provider === 'near'
+      ? { ...m, ephemeral: true }
+      : m,
+  );
+  const { result } = await runSelector(t, catalog, { config });
+  assert.deepEqual(result.filter(m => m.ephemeral), [{ ...expected[0], ephemeral: true }]);
+});
+
+test('ephemeral Chat uses E2EE v4 with both signing algorithms and Ed25519 over OHTTP', async () => {
+  const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  const ephemeral = chat.filter(mode => mode.model_key_mode === 'ephemeral');
+  assert.equal(new Set(chat.map(mode => mode.id)).size, chat.length);
+  assert.ok(ephemeral.every(mode => mode.e2ee && mode.version === 4));
+  assert.deepEqual(new Set(ephemeral.map(mode => mode.verify_first)), new Set([true, false]));
+  assert.deepEqual(new Set(ephemeral.map(mode => [mode.signing_algo, mode.ohttp])), new Set([
+    ['ed25519', false], ['ecdsa', false], ['ed25519', true],
+  ]));
+});
+
+test('only opted-in NEAR Chat entries select post-quantum cases', async t => {
+  const config = fixtureConfig.map(m => m.endpoints.includes('responses') ? { ...m, pq: true } : m);
+  const { result } = await runSelector(t, catalog, { config });
+  assert.deepEqual(result.filter(m => m.pq), [{ ...expected[0], pq: true }]);
+});
+
+test('both ML-DSA profiles cover plaintext and encrypted Chat without OHTTP', async () => {
+  const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  const pq = chat.filter(mode => mode.signing_algo.startsWith('ml-dsa-'));
+  assert.equal(pq.length, 4);
+  assert.ok(pq.every(mode => mode.id.startsWith('pq_') && mode.version === 4 && mode.ohttp === false));
+  for (const e2ee of [true, false]) {
+    const modes = pq.filter(mode => mode.e2ee === e2ee);
+    assert.deepEqual(new Set(modes.map(mode => mode.signing_algo)), new Set(['ml-dsa-65', 'ml-dsa-87']));
+    assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]));
+  }
+});
+
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
   const models = config.map(({ id, provider, endpoints }) =>
@@ -140,6 +179,10 @@ test('the production model configuration preserves required endpoint and provide
     'chat:near', 'chat:near', 'chat:external',
     'responses:near', 'responses:external', 'messages:external', 'systemone:external',
   ]);
+  const ephemeral = result.filter(m => m.ephemeral);
+  assert.ok(ephemeral.length > 0);
+  assert.ok(ephemeral.every(m => m.endpoint === 'chat' && m.provider === 'near'));
+  assert.ok(result.some(m => m.pq), 'Expected a NEAR Chat model for post-quantum cases');
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
   for (const { id, endpoints } of config) {
     assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());
@@ -226,9 +269,26 @@ test('requires text generation capabilities for Chat, Responses and Messages', a
     { architecture: { inputModalities: ['image'], outputModalities: ['text'] } },
     { architecture: { inputModalities: ['text'], outputModalities: ['decisions'] } },
     { supportedSamplingParameters: [] },
+    { supportedSamplingParameters: ['temperature'] },
+    { supportedSamplingParameters: undefined, architecture: undefined },
+    {
+      supportedSamplingParameters: undefined,
+      architecture: { inputModalities: ['text'], outputModalities: ['image'] },
+    },
   ]) {
     await assert.rejects(runSelector(t, withMetadata('z-ai/glm-5.3-flash', metadata)), /Expected a text generation model/);
   }
+});
+
+test('allows omitted sampling parameters only for NEAR models with text input and output', async t => {
+  const metadata = { supportedSamplingParameters: undefined };
+  const { result } = await runSelector(t, withMetadata(expected[0].id, metadata));
+  assert.deepEqual(result, expected);
+
+  await assert.rejects(
+    runSelector(t, withMetadata('openai/gpt-6.1-sol', metadata)),
+    /Expected a text generation model/,
+  );
 });
 
 test('accepts legacy text metadata and max_completion_tokens', async t => {

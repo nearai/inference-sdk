@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -13,7 +12,7 @@ import (
 )
 
 func run() error {
-	c, err := demo.ConfigurationForModel(false, "black-forest-labs/FLUX.2-klein-4B")
+	c, err := demo.ConfigurationForModel("black-forest-labs/FLUX.2-klein-4B")
 	if err != nil {
 		return err
 	}
@@ -37,12 +36,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if field, ok := result.JSON.ExtraFields["id"]; ok {
-		var id string
-		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
-			return err
-		}
-		verified, err := client.VerifyResponse(ctx, id)
+	if result.ID != "" {
+		verified, err := client.VerifyResponse(ctx, result.ID)
 		if err != nil {
 			return err
 		}

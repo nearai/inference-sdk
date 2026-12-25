@@ -36,7 +36,11 @@ async function main() {
   const endpoints = ['chat', 'responses', 'messages', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
-      .map(({ id, provider }) => ({ id, provider, endpoint })),
+      .map(({ id, provider, ephemeral, pq }) => ({
+        id, provider, endpoint,
+        ...(endpoint === 'chat' && ephemeral === true ? { ephemeral: true } : {}),
+        ...(endpoint === 'chat' && provider === 'near' && pq === true ? { pq: true } : {}),
+      })),
   );
   const catalog = new Map(models.map(model => [model.modelId, model]));
   for (const { id, provider, endpoint } of selected) {
@@ -66,15 +70,16 @@ async function main() {
       continue;
     }
 
-    const architecture = metadata.architecture;
-    const parameters = metadata.supportedSamplingParameters ?? [];
-    // Older Chat entries may omit architecture but still list token parameters.
+    const { architecture, supportedSamplingParameters: parameters } = metadata;
+    const supportsText = architecture?.inputModalities?.includes('text') &&
+      architecture.outputModalities?.includes('text');
+    const hasTokenLimit = Array.isArray(parameters) &&
+      (parameters.includes('max_tokens') || parameters.includes('max_completion_tokens'));
+    // Some NEAR models omit sampling parameters. Older entries may omit architecture.
     assert.ok(
-      (!architecture ||
-        (architecture.inputModalities.includes('text') &&
-          architecture.outputModalities.includes('text'))) &&
-      (parameters.includes('max_tokens') ||
-        parameters.includes('max_completion_tokens')),
+      parameters === undefined
+        ? provider === 'near' && supportsText
+        : hasTokenLimit && (!architecture || supportsText),
       `Expected a text generation model: ${id}`,
     );
     if (endpoint === 'responses' && provider === 'external') {

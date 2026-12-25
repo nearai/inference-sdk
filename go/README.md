@@ -91,7 +91,7 @@ Use `Chat.Completions.NewStreaming` for streaming. Close the client and response
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
+| Signing algorithm | Ed25519 by default. ECDSA, ML-DSA-65 and ML-DSA-87 are also available. |
 | E2EE for supported Chat and image generation models | Off by default. Enable with `E2EE: true`. |
 | OHTTP for Chat, image generation, Responses, and Messages | Off by default. Enable with `OHTTP: true` and Ed25519. |
 
@@ -103,8 +103,10 @@ attestation policies and deployment checks.
 
 ## Documentation
 
+- [Post-quantum inference](../docs/post-quantum.md) covers encrypted requests, streaming, and receipt recovery.
+
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
   encryption, deployment policies, and standalone verification.
 - [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#go-setup): Gateway and experimental Direct workflows.
+- [Runnable examples](../examples/README.md#go-setup) for Gateway inference and standalone verification.
 - [Live E2E tests](../e2e/README.md).

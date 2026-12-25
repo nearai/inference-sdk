@@ -4,24 +4,35 @@ mod messages;
 mod responses;
 mod systemone;
 
-use nearai_inference_sdk::SigningIdentity;
+use nearai_inference_sdk::{SigningAlgo, SigningIdentity};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{env, error::Error, io};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ReceiptMode {
     id: String,
-    signing_algo: nearai_inference_sdk::SigningAlgo,
+    signing_algo: SigningAlgo,
     ohttp: bool,
 }
-#[derive(Deserialize)]
+
+#[derive(Clone, Deserialize)]
 struct ChatMode {
     #[serde(flatten)]
     receipt: ReceiptMode,
     e2ee: bool,
     version: Option<u8>,
+    model_key_mode: Option<String>,
     verify_first: bool,
+}
+
+impl ChatMode {
+    fn is_pq(&self) -> bool {
+        matches!(
+            self.receipt.signing_algo,
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87
+        )
+    }
 }
 
 /*
@@ -37,8 +48,9 @@ struct LiveCases {
     // golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
     receipts: Vec<ReceiptMode>,
-    systemone: Vec<nearai_inference_sdk::SigningAlgo>,
+    systemone: Vec<SigningAlgo>,
 }
+
 fn cases() -> LiveCases {
     serde_json::from_str(include_str!("../../e2e/live-cases.json")).unwrap()
 }
@@ -48,6 +60,10 @@ struct LiveModel {
     id: String,
     provider: String,
     endpoint: String,
+    #[serde(default)]
+    ephemeral: bool,
+    #[serde(default)]
+    pq: bool,
 }
 
 fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
@@ -195,7 +211,11 @@ fn main() -> io::Result<()> {
             for model in manifest {
                 for endpoint in model["endpoints"].as_array().unwrap() {
                     models.push(serde_json::json!({
-                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint
+                        "id": model["id"],
+                        "provider": model["provider"],
+                        "endpoint": endpoint,
+                        "ephemeral": model["ephemeral"].as_bool().unwrap_or(false),
+                        "pq": model["pq"].as_bool().unwrap_or(false),
                     }));
                 }
             }
@@ -231,6 +251,8 @@ fn main() -> io::Result<()> {
         let selected: Vec<_> = chat
             .iter()
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
+            .filter(|m| mode.model_key_mode.is_none() || m.ephemeral)
+            .filter(|m| !mode.is_pq() || (m.provider == "near" && m.pq))
             .collect();
         if selected.is_empty() {
             return Err(io::Error::other(format!(
@@ -240,19 +262,12 @@ fn main() -> io::Result<()> {
         }
         for (index, model) in selected.into_iter().enumerate() {
             let model = model.clone();
+            let mode = mode.clone();
+
             trials.push(live_test(
                 format!("chat/{}/{}", mode.receipt.id, model.id),
                 move || async move {
-                    integrated::verify_chat(
-                        &model,
-                        mode.e2ee,
-                        mode.receipt.signing_algo,
-                        mode.receipt.ohttp,
-                        version,
-                        mode.verify_first,
-                        index == 0,
-                    )
-                    .await
+                    integrated::verify_chat(&model, &mode, version, index == 0).await
                 },
             ));
         }

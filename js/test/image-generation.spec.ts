@@ -1,16 +1,16 @@
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
 import {
-  InferenceClient,
   type ImageGenerateParams,
   type ImagesResponse,
+  InferenceClient,
 } from '../src';
 import { decryptE2eeBytesWithSharedSecret } from '../src/core/e2ee';
 import {
   buildE2eeV4RequestAad,
   decodeE2eeV4RequestFrame,
-  encryptE2eeV4Blob,
   E2EE_V4_FRAME_KIND_RESPONSE,
+  encryptE2eeV4Blob,
 } from '../src/core/e2ee-v4';
 import {
   baseUrl,
@@ -66,6 +66,7 @@ test.each([false, true])(
   'encrypts the prompt and verifies the model receipt over wire bytes (OHTTP %s)',
   async (ohttp) => {
     const gateway = createTestGateway();
+    let malformed = true;
     const fetch = imageFetch(gateway, async (request) => {
       const keys = keyPair(2);
       expect(request.headers.get('x-encryption-version')).toBe('4');
@@ -99,7 +100,11 @@ test.each([false, true])(
         params,
       );
       const encrypted_response = encryptE2eeV4Blob({
-        payload: { ...image, id },
+        payload: {
+          ...image,
+          id,
+          data: malformed ? [...image.data, null] : image.data,
+        },
         replyKey,
         requestSharedSecret: decrypted.sharedSecret,
         requestNonce: frame.requestNonce,
@@ -122,6 +127,10 @@ test.each([false, true])(
       ohttp,
       signingAlgo: 'ed25519',
     });
+    await expect(
+      client.fetch(url, init).then((response) => response.json()),
+    ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
+    malformed = false;
     const result: ImagesResponse = await client.images.generate(params, {
       maxRetries: 1,
     });
@@ -235,4 +244,33 @@ test.each([
   await expect(
     client.fetch(url, init).then((r) => r.json()),
   ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
+});
+
+test('an invalid entry does not reserve a plaintext receipt ID', async () => {
+  const gateway = createTestGateway();
+  const valid = { url: 'https://example.test/image.png' };
+  const id = 'retry-id';
+  let malformed = true;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const request = new Request(input, options);
+    if (new URL(request.url).pathname !== endpointPath)
+      return gateway.fetch(request);
+    return jsonResponse({ id, data: malformed ? [valid, null] : [valid] });
+  });
+  const client = new InferenceClient({
+    ...inferenceClientOptions(gateway),
+    e2ee: false,
+  });
+  const send = () =>
+    client
+      .fetch(new URL(endpointPath, baseUrl), {
+        method: 'POST',
+        body: JSON.stringify(params),
+      })
+      .then((r) => r.json());
+  await expect(send()).rejects.toMatchObject({
+    failure: { code: 'api.invalid_response' },
+  });
+  malformed = false;
+  await expect(send()).resolves.toMatchObject({ id, data: [valid] });
 });

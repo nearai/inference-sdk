@@ -1,3 +1,4 @@
+import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import type { AttestationEvidence } from '../types/attestation-common';
 import type {
   AttestationPolicy,
@@ -6,13 +7,12 @@ import type {
   TcbStatus,
   VerifiedTdxQuote,
 } from '../types/verification';
-import { decodeTdxQuoteVerifierOutput } from '../boundaries/quote-verifier';
 import { requireByteLength } from '../utils/common';
 import { VerificationError, wrapVerificationError } from '../utils/errors';
 import { createDefaultIntelCpuVerifier } from '../utils/intel';
 import {
-  verifyReportDataClaim,
   verifyAppComposeMrConfigBinding,
+  verifyReportDataClaim,
   verifyReportedNonce,
 } from './attestation-common';
 import { verifyAndReplayRtmr3 } from './event-log';
@@ -159,7 +159,8 @@ export function verifySigningAddressLength(
 ): VerifiedDstackQuote['signer'] {
   requireByteLength({
     value: signingAddress,
-    byteLength: signingAlgo === 'ecdsa' ? 20 : 32,
+    byteLength:
+      signingAlgo === 'ecdsa' ? 20 : signingAlgo === 'ed25519' ? 32 : 64,
     label: 'attestation.signer.signingAddress',
   });
   return {

@@ -2,6 +2,7 @@ package nearai
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"slices"
 
@@ -19,7 +20,62 @@ type ChatCompletion = openai.ChatCompletion
 type ChatCompletionChunk = openai.ChatCompletionChunk
 type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
 type ImageGenerateParams = openai.ImageGenerateParams
-type ImagesResponse = openai.ImagesResponse
+
+// ImagesResponse exposes the receipt ID alongside the original OpenAI result.
+type ImagesResponse struct {
+	*openai.ImagesResponse
+	ID string `json:"id,omitempty"`
+}
+
+func (r *ImagesResponse) UnmarshalJSON(data []byte) error {
+	var result openai.ImagesResponse
+	if err := json.Unmarshal(data, &result); err != nil {
+		return err
+	}
+	return r.setResult(&result, "")
+}
+
+func (r *ImagesResponse) setResult(result *openai.ImagesResponse, id string) error {
+	if field, ok := result.JSON.ExtraFields["id"]; ok && id == "" {
+		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
+			return err
+		}
+	}
+	*r = ImagesResponse{ImagesResponse: result, ID: id}
+	return nil
+}
+
+type ImagesService struct {
+	api    openai.ImageService
+	client *inferenceClient
+}
+
+func (s ImagesService) Generate(ctx context.Context, params ImageGenerateParams, opts ...option.RequestOption) (*ImagesResponse, error) {
+	var id string
+	options := s.client.openAIOptions(ctx, opts)
+	if !s.client.options.E2EE && s.client.options.SigningAlgo.isMLDSA() {
+		options = append(options, option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			resp, err := next(req)
+			if resp != nil {
+				id = resp.Header.Get("Inference-Id")
+			}
+			return resp, err
+		}))
+	}
+	result, err := s.api.Generate(ctx, params, options...)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, failure("api.invalid_response", nil)
+	}
+	var response ImagesResponse
+	if err := response.setResult(result, id); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
 type ResponsesNewParams = responses.ResponseNewParams
 type Response = responses.Response
 type ResponseStreamEvent = responses.ResponseStreamEventUnion
@@ -38,16 +94,6 @@ type ChatService struct{ Completions ChatCompletionsService }
 type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion, ChatCompletionsStream, option.RequestOption]
 type ResponsesService = resource[ResponsesNewParams, Response, ResponsesStream, option.RequestOption]
 type MessagesService = resource[MessagesNewParams, Message, MessagesStream, aoption.RequestOption]
-
-// ImagesService exposes non-streaming image generation through the Gateway.
-type ImagesService struct {
-	api     openai.ImageService
-	options func(context.Context, []option.RequestOption) []option.RequestOption
-}
-
-func (s ImagesService) Generate(ctx context.Context, params ImageGenerateParams, opts ...option.RequestOption) (*ImagesResponse, error) {
-	return s.api.Generate(ctx, params, s.options(ctx, opts)...)
-}
 
 type resource[Params, Result, Stream, Option any] interface {
 	New(context.Context, Params, ...Option) (*Result, error)
@@ -117,12 +163,10 @@ func (c *InferenceClient) messageOptions(ctx context.Context, opts []aoption.Req
 	return slices.Concat([]aoption.RequestOption{initial}, opts, []aoption.RequestOption{aoption.WithBaseURL(c.BaseURL()), aoption.WithHTTPClient(c.HTTPClient()), hook})
 }
 
-func (c *inferenceClient) chatService() ChatService {
-	chat := openai.NewChatCompletionService()
-	return ChatService{Completions: verified(&chat, c.openAIOptions)}
-}
 func (c *InferenceClient) initGatewayServices() {
-	c.Images = ImagesService{api: openai.NewImageService(), options: c.openAIOptions}
+	chat := openai.NewChatCompletionService()
+	c.Chat = ChatService{Completions: verified(&chat, c.openAIOptions)}
+	c.Images = ImagesService{api: openai.NewImageService(), client: c.inferenceClient}
 	response := responses.NewResponseService()
 	c.Responses = verified(&response, c.openAIOptions)
 	messages := ant.NewMessageService()

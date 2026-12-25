@@ -27,7 +27,6 @@ ChatCompletion = openai.types.chat.ChatCompletion
 ChatCompletionChunk = openai.types.chat.ChatCompletionChunk
 ChatCompletionsStream = openai.AsyncStream[ChatCompletionChunk]
 ImageGenerateParams = openai.types.ImageGenerateParams
-ImagesResponse = openai.types.ImagesResponse
 ResponsesCreateParams = openai.types.responses.ResponseCreateParams
 Response = openai.types.responses.Response
 ResponseStreamEvent = openai.types.responses.ResponseStreamEvent
@@ -36,6 +35,10 @@ MessagesCreateParams = ant.types.MessageCreateParams
 Message = ant.types.Message
 RawMessageStreamEvent = ant.types.RawMessageStreamEvent
 MessagesStream = ant.AsyncStream[RawMessageStreamEvent]
+
+
+class ImagesResponse(openai.types.ImagesResponse):
+    id: str | None = None
 
 
 type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | None]

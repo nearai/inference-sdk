@@ -10,7 +10,6 @@ import pytest
 
 from nearai_inference_sdk import (
     ApiError,
-    DirectInferenceClient,
     E2eeModelKey,
     ImagesResponse,
     VerificationError,
@@ -70,7 +69,7 @@ def signed_response(gateway, request, payload):
     )
 
 
-def encrypted_image(gateway, request, expected, *, outer_id=ID):
+def encrypted_image(gateway, request, expected, *, outer_id=ID, image=IMAGE):
     assert request.headers['x-model-pub-key'] == gateway.public_key
     assert request.headers['x-encryption-version'] == '4'
     assert 'x-key-mode' not in request.headers
@@ -89,7 +88,7 @@ def encrypted_image(gateway, request, expected, *, outer_id=ID):
     frame = decode_e2ee_v4_request_frame(plaintext)
     assert json.loads(frame.inner_json_bytes) == expected
     ciphertext = encrypt_e2ee_v4_blob(
-        {**IMAGE, 'id': ID},
+        {**image, 'id': ID},
         reply_key,
         secret,
         frame.request_nonce,
@@ -216,12 +215,6 @@ async def test_invalid_image_requests_fail_before_preflight(
     assert gateway.gateway_requests == 0
 
 
-async def test_direct_client_rejects_image_generation():
-    async with DirectInferenceClient(BASE_URL) as client:
-        with pytest.raises(ApiError, match='api.invalid_input'):
-            await client.send(httpx.Request('POST', URL, json=PARAMS))
-
-
 @pytest.mark.parametrize(
     'response',
     [
@@ -238,3 +231,27 @@ async def test_rejects_invalid_image_responses(monkeypatch, response):
             await client.send(httpx.Request('POST', URL, json=PARAMS))
     assert raised.value.failure.code == 'api.invalid_response'
     assert raised.value.failure.details['path'] == 'images/generations'
+
+
+@pytest.mark.parametrize('encrypted', [False, True])
+async def test_invalid_image_data_does_not_claim_receipt(monkeypatch, encrypted):
+    gateway = Gateway()
+    image = {**IMAGE, 'id': ID}
+
+    def respond(request):
+        if encrypted:
+            return encrypted_image(gateway, request, PARAMS, image=image)
+        return signed_response(gateway, request, image)
+
+    install(monkeypatch, gateway, respond)
+    async with gateway.build_client(e2ee=encrypted) as client:
+        for invalid in (None, {}, {'url': '  '}, {'b64_json': ''}, {'url': 1}):
+            image['data'] = [*IMAGE['data'], invalid]
+            with pytest.raises(ApiError, match='api.invalid_response'):
+                await client.send(httpx.Request('POST', URL, json=PARAMS))
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response(ID)
+        assert gateway.signature_requests == 0
+        image['data'] = IMAGE['data']
+        result = await client.images.generate(**PARAMS)
+        assert (await client.verify_response(result.id)).id == ID

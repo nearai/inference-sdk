@@ -10,8 +10,6 @@ OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 
 async def main() -> None:
-    if SIGNING_ALGO not in ('ed25519', 'ecdsa'):
-        raise ValueError('NEARAI_SIGNING_ALGO must be ed25519 or ecdsa')
     async with InferenceClient(
         os.environ['NEARAI_API_KEY'],
         base_url=BASE_URL,
@@ -24,8 +22,8 @@ async def main() -> None:
             model=MODEL,
             prompt='A small sailboat on a calm lake',
         )
-        if receipt_id := getattr(result, 'id', None):
-            verified = await client.verify_response(receipt_id)
+        if result.id:
+            verified = await client.verify_response(result.id)
             print(f'Verified {verified.signature_kind} response.')
         print(f'Generated images: {len(result.data or [])}')
 

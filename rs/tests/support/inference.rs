@@ -62,8 +62,6 @@ pub(super) struct Fixture {
     pub(super) retry_signature: bool,
     pub(super) wrong_signer: bool,
     pub(super) wrong_algo: bool,
-    pub(super) direct: bool,
-    pub(super) alternate_direct_signer: bool,
     pub(super) header_auth: bool,
     pub(super) ecdsa: bool,
     pub(super) ohttp: Option<ohttp::KeyConfig>,
@@ -72,6 +70,7 @@ pub(super) struct Fixture {
     pub(super) bad_ohttp_config: bool,
     pub(super) tampered_ohttp_response: bool,
     pub(super) response_body: Option<Vec<u8>>,
+    pub(super) next_image_body: Mutex<Option<Vec<u8>>>,
     pub(super) response_provider_receipt: bool,
     pub(super) response_tamper: bool,
     pub(super) response_status: Option<u16>,
@@ -139,13 +138,7 @@ impl Fixture {
             } else {
                 config.encode().unwrap()
             };
-            let signer = key(if self.wrong_ohttp_signer {
-                8
-            } else if self.direct {
-                7
-            } else {
-                9
-            });
+            let signer = key(if self.wrong_ohttp_signer { 8 } else { 9 });
             value["ohttp_attestation"] = json!({"signing_algo":"ed25519","signing_key":hex::encode(signer.verifying_key().as_bytes()),"key_config":hex::encode(&bytes),"signature":hex::encode(signer.sign(&bytes).to_bytes())});
             if self.bad_ohttp_signature {
                 value["ohttp_attestation"]["signature"] = json!("00".repeat(64));
@@ -157,7 +150,7 @@ impl Fixture {
 impl Respond for Fixture {
     fn respond(&self, r: &Request) -> ResponseTemplate {
         if r.url.path() == "/v1/attestation/report"
-            && (self.direct || !r.url.query_pairs().any(|(name, _)| name == "model"))
+            && !r.url.query_pairs().any(|(name, _)| name == "model")
         {
             for name in ["authorization", "api-key", "x-api-key"] {
                 assert!(r.headers.get(name).is_none(), "attestation sent {name}");
@@ -180,29 +173,6 @@ impl Respond for Fixture {
                 let nonce = &q["nonce"];
 
                 assert_eq!(q["include_tls_fingerprint"], "false");
-                if self.direct {
-                    self.model.fetch_add(1, Ordering::SeqCst);
-                    let mut root = self.report(nonce, 7);
-                    root["info"]["instance_id"] = json!("serving");
-                    if self.alternate_direct_signer {
-                        root.as_object_mut().unwrap().remove("signing_public_key");
-                    }
-                    let mut value = root.clone();
-                    let mut other = self.report(nonce, 7);
-                    other["info"]["instance_id"] = json!("other");
-                    if self.alternate_direct_signer {
-                        other["signing_address"] = json!(format!(
-                            "0X{}",
-                            other["signing_address"].as_str().unwrap().to_uppercase()
-                        ));
-                    }
-                    if self.bad_model {
-                        other["intel_quote"] =
-                            json!(format!("debug:{}", other["intel_quote"].as_str().unwrap()));
-                    }
-                    value["all_attestations"] = json!([root, other]);
-                    return ResponseTemplate::new(200).set_body_json(self.with_ohttp(value));
-                }
                 if q.contains_key("model") {
                     let generation = self.model.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(r.headers.get("x-no-aliasing").unwrap(), "true");
@@ -368,6 +338,12 @@ impl Respond for Fixture {
                 let public = hex::encode(key(7).verifying_key().as_bytes());
                 assert_eq!(r.headers["x-model-pub-key"], public.as_str());
                 let request: Value = serde_json::from_slice(&r.body).unwrap();
+                let body = self
+                    .next_image_body
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| IMAGE_RESPONSE.as_bytes().to_vec());
                 let (wire, kind) = if let Some(reply) = r.headers.get("x-client-pub-key") {
                     assert_eq!(r.headers["x-encryption-version"], "4");
                     assert_eq!(request.as_object().unwrap().len(), 2);
@@ -375,7 +351,7 @@ impl Respond for Fixture {
                     let encrypted = encryption::image_response(
                         request["encrypted_request"].as_str().unwrap(),
                         reply.to_str().unwrap(),
-                        IMAGE_RESPONSE.as_bytes(),
+                        &body,
                     );
                     let id = if self.response_tamper {
                         "wrong"
@@ -383,16 +359,17 @@ impl Respond for Fixture {
                         "img-test"
                     };
                     (
-                        format!(r#"{{ "id": "{id}", "encrypted_response": "{encrypted}" }}"#),
+                        format!(r#"{{ "id": "{id}", "encrypted_response": "{encrypted}" }}"#)
+                            .into_bytes(),
                         "provider_tee",
                     )
                 } else {
                     assert_eq!(request, image_request_body());
-                    (IMAGE_RESPONSE.to_owned(), "gateway")
+                    (body, "gateway")
                 };
                 self.receipts.lock().unwrap().insert(
                     "img-test".into(),
-                    (r.body.clone(), wire.as_bytes().to_vec(), kind.into()),
+                    (r.body.clone(), wire.clone(), kind.into()),
                 );
                 ResponseTemplate::new(200).set_body_raw(wire, "application/json")
             }
@@ -578,16 +555,12 @@ impl Respond for Fixture {
                 } else {
                     7
                 });
-                let mut value = json!({"text":text,"signature":hex::encode(signer.sign(text.as_bytes()).to_bytes()),"signing_address":hex::encode(signer.verifying_key().as_bytes()),"signing_algo":"ed25519"});
+                let mut value = json!({"text":text,"signature_kind":kind,"signature":hex::encode(signer.sign(text.as_bytes()).to_bytes()),"signing_address":hex::encode(signer.verifying_key().as_bytes()),"signing_algo":"ed25519"});
                 if self.ecdsa {
                     let seed = if kind == "gateway" { 9 } else { 7 };
                     value["signing_algo"] = json!("ecdsa");
                     value["signing_address"] = json!(encryption::ecdsa_identity(seed).0);
                     value["signature"] = json!(encryption::ecdsa_signature(&text, seed));
-                }
-
-                if !self.direct {
-                    value["signature_kind"] = json!(kind);
                 }
 
                 if self.wrong_algo {

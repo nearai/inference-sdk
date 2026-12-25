@@ -1,9 +1,9 @@
-import type { TcbStatus } from '../types/verification';
 import type { ComposeManagerDeploymentFailureReason } from '../types/compose-manager';
 import type {
   DeploymentImagesFailureReason,
   ImageProvenanceFailureReason,
 } from '../types/provenance';
+import type { TcbStatus } from '../types/verification';
 
 type ApiResource =
   | 'completion'
@@ -119,8 +119,7 @@ export type VerificationFailure =
           | 'wrong_length'
           | 'invalid_jwt'
           | 'invalid_url'
-          | 'invalid_collateral'
-          | 'not_in_attestation_set';
+          | 'invalid_collateral';
         expected?: string;
         expectedBytes?: number;
         actualBytes?: number;
@@ -380,7 +379,7 @@ export type VerificationFailure =
     }
   | {
       code: 'signature.invalid';
-      details: { signingAlgo: 'ecdsa' | 'ed25519' };
+      details: { signingAlgo: 'ecdsa' | 'ed25519' | 'ml-dsa-65' | 'ml-dsa-87' };
     }
   | {
       code: 'signature.signer_mismatch';
@@ -700,7 +699,5 @@ function formatInputFailure(
       return `${subject} must be ${details.expected ?? 'an absolute HTTP(S) URL'}`;
     case 'invalid_collateral':
       return `${subject} is missing or invalid`;
-    case 'not_in_attestation_set':
-      return `${subject} must be one of the supplied attestations`;
   }
 }

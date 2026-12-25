@@ -60,7 +60,7 @@ Use the client as an asynchronous context manager, or close it with
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
+| Signing algorithm | Ed25519 by default. ECDSA and [ML-DSA](../docs/post-quantum.md) are also supported. |
 | E2EE for supported Chat and image generation models | Off by default. Enable with `e2ee=True`. |
 | OHTTP for Chat, image generation, Responses, and Messages | Off by default. Enable with `ohttp=True` and Ed25519. |
 
@@ -72,12 +72,14 @@ attestation policies and deployment checks.
 
 ## Documentation
 
+- [Post-quantum inference](https://github.com/nearai/inference-sdk/blob/main/docs/post-quantum.md)
+  covers encrypted requests, streaming, and receipt recovery.
 - [Verification guide](https://github.com/nearai/inference-sdk/blob/main/py/docs/verification-guide.md):
   streaming, official SDK integration, encryption, deployment policies, and standalone verification.
 - [API reference](https://github.com/nearai/inference-sdk/blob/main/py/docs/api-reference.md):
   options, methods, and result fields.
-- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup):
-  Gateway and experimental Direct workflows.
+- [Runnable examples](https://github.com/nearai/inference-sdk/blob/main/examples/README.md#python-setup)
+  for Gateway inference and standalone verification.
 - [Live E2E tests](https://github.com/nearai/inference-sdk/blob/main/e2e/README.md).
 
 ## Development checks

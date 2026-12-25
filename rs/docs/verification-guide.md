@@ -64,14 +64,17 @@ from verified fingerprints.
 
 Chat and [image generation](api-reference.md#image-generation) use E2EE v4
 to encrypt the full request and response payloads. The model name and any
-Chat stream flag remain visible for routing. Image generation requires the
-default model key. For Chat, set `e2ee_version: E2eeVersion::V3` to use v3
-field encryption.
+Chat stream flag remain visible for routing. For image generation, leave
+`model_key_mode` unset. With ML-DSA, the SDK selects ephemeral keys automatically.
+Only Chat supports v3 field encryption with `e2ee_version: E2eeVersion::V3`.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 `prepare_e2ee_chat_request(request, &verified_model_key)` returns the encrypted
 request and `decrypt_json` / `decrypt_sse` helpers. Retain the encrypted request
 and response bytes for standalone signature verification.
+
+For ML-DSA, keep the endpoint and request nonce alongside the encrypted bytes.
+See [standalone ML-DSA receipts](./api-reference.md#standalone-ml-dsa-receipts).
 
 Set `ohttp: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
 the outer HTTP request. OHTTP requires Ed25519 and an endpoint serving `/ohttp`;
@@ -356,8 +359,8 @@ async fn verify_with_proxies(
 }
 ```
 
-Standalone verification borrows the verifiers. Inference clients share
-instances using `Arc`. Both Gateway and Direct clients accept `model_verification`.
+Standalone verification borrows the verifiers. `InferenceClient` shares
+verifier instances through `Arc` in `model_verification`.
 To share a PCCS proxy across Gateway and model verification, configure both
 independently.
 
@@ -506,15 +509,6 @@ On Gateway inference clients, set `model_verification.deployment`.
 The policy runs for every model report and requires Compose Manager evidence in
 each one. See the [API reference](./api-reference.md#image-build-provenance)
 for file selection, GitHub access, and standalone verification options.
-
-## Experimental direct endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-rs/src/direct/chat_completions.rs) · [Standalone verification example](../../examples/example-rs/src/direct/chat_completions_bare.rs)
 
 ## Signature lookup access and retries
 

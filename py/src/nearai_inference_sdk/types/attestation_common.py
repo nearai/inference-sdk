@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-SigningAlgo = Literal['ecdsa', 'ed25519']
+ClassicalSigningAlgo = Literal['ecdsa', 'ed25519']
+SigningAlgo = Literal['ecdsa', 'ed25519', 'ml-dsa-65', 'ml-dsa-87']
 TcbStatus = Literal[
     'UpToDate',
     'SWHardeningNeeded',

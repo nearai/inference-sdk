@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type * as openai from 'openai';
+import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import type {
   AttestationVerificationResult,
   SigningAlgo,
   VerifiedCompletionResult,
 } from '../dist/node.js';
 import { InferenceClient } from '../dist/node.js';
-import { InferenceClient as GenericInferenceClient } from '../dist/index.js';
 import {
   cases,
   requiredEnv,
@@ -28,15 +28,28 @@ const CHAT_REQUEST = {
   max_completion_tokens: 1024,
 } satisfies openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
-for (const { id: model, provider } of MODELS) {
+assert.ok(
+  MODELS.some((m) => m.provider === 'near' && m.ephemeral),
+  'Expected a NEAR Chat model for ephemeral keys',
+);
+assert.ok(
+  MODELS.some((m) => m.provider === 'near' && m.pq),
+  'Expected a NEAR Chat model for post-quantum cases',
+);
+for (const { id: model, provider, ephemeral, pq } of MODELS) {
   for (const mode of cases.chat) {
+    const postQuantum = isPostQuantum(mode.signing_algo);
+    if (postQuantum && (!pq || provider !== 'near')) continue;
     if (mode.e2ee && provider !== 'near') continue;
+    if (mode.model_key_mode && !ephemeral) continue;
+    const expectsModel = provider === 'near' && (!postQuantum || mode.e2ee);
     test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
       const inferenceClient = new InferenceClient({
         apiKey: API_KEY,
         baseUrl: BASE_URL,
         maxRetries: 2,
         e2ee: mode.e2ee,
+        modelKeyMode: mode.model_key_mode,
         ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }
@@ -45,21 +58,21 @@ for (const { id: model, provider } of MODELS) {
       await verifyClientCompletions({
         inferenceClient,
         verifyFirst: mode.verify_first,
-        expectsModel: provider === 'near',
+        modelKeyMode: mode.model_key_mode,
+        expectsModel,
         tlsBinding: 'attested',
         model,
         signingAlgo: mode.signing_algo,
         streaming: provider !== 'chutes',
-        expectedSignatureKind:
-          provider !== 'near'
-            ? 'gateway'
-            : (mode.version ?? 4) === 4 ||
-                (model === MODEL &&
-                  mode.e2ee &&
-                  mode.signing_algo === 'ed25519' &&
-                  !mode.ohttp)
-              ? 'provider_tee'
-              : undefined,
+        expectedSignatureKind: !expectsModel
+          ? 'gateway'
+          : (mode.version ?? 4) === 4 ||
+              (model === MODEL &&
+                mode.e2ee &&
+                mode.signing_algo === 'ed25519' &&
+                !mode.ohttp)
+            ? 'provider_tee'
+            : undefined,
       });
     });
   }
@@ -91,9 +104,14 @@ for (const e2eeVersion of [3, 4] as const) {
   });
 }
 
+function isPostQuantum(algorithm: SigningAlgo): boolean {
+  return algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87';
+}
+
 type VerifyClientCompletionsParams = {
   inferenceClient: Pick<InferenceClient, 'verify' | 'verifyResponse' | 'chat'>;
   verifyFirst: boolean;
+  modelKeyMode?: 'ephemeral';
   expectsModel: boolean;
   tlsBinding: 'attested' | 'none';
   signingAlgo: SigningAlgo;
@@ -105,6 +123,7 @@ type VerifyClientCompletionsParams = {
 async function verifyClientCompletions({
   inferenceClient,
   verifyFirst,
+  modelKeyMode,
   expectsModel,
   tlsBinding,
   signingAlgo,
@@ -112,33 +131,69 @@ async function verifyClientCompletions({
   streaming,
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
-  const explicit = verifyFirst
-    ? await inferenceClient.verify(model)
-    : undefined;
+  const pq = isPostQuantum(signingAlgo);
+  const encryptedPQ = pq && expectsModel;
+  const ephemeral = encryptedPQ || modelKeyMode === 'ephemeral';
+  let preflight = verifyFirst ? await inferenceClient.verify(model) : undefined;
+
+  async function checkReceipt(id: string, stream: boolean): Promise<void> {
+    const receipt = await retryReceipt(() =>
+      inferenceClient.verifyResponse(id),
+    );
+
+    // A retry can replace the cached evidence even for the same signer.
+    if (ephemeral || !preflight) {
+      preflight = await inferenceClient.verify(model);
+    }
+    if (!stream || ephemeral) {
+      assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
+      if (pq) {
+        assert.equal(preflight.gateway.signer.signingAlgo, signingAlgo);
+        assert.ok(preflight.gateway.report.signingPublicKey);
+      }
+      if (encryptedPQ) {
+        assert.equal(preflight.models.length, 1);
+      } else {
+        assert.equal(preflight.models.length > 0, expectsModel);
+      }
+      for (const report of preflight.models) {
+        assert.equal(report.gpuEvidence, 'verified');
+        if (ephemeral) {
+          assert.equal(report.report.keyMode, 'ephemeral');
+          assert.equal(report.report.modelName, model);
+          assert.equal(report.signer.signingAlgo, signingAlgo);
+          assert.ok(report.signingPublicKey);
+        }
+        if (encryptedPQ) {
+          assert.ok(report.report.encryptionPublicKey);
+          assert.ok(report.modelKeyId);
+        }
+      }
+      const again = await inferenceClient.verify(model);
+      assert.deepEqual(again.gateway, preflight.gateway);
+      assert.deepEqual(again.models, preflight.models);
+      if (!encryptedPQ) assert.equal(again.verifiedAt, preflight.verifiedAt);
+    }
+
+    assert.deepEqual(await inferenceClient.verifyResponse(id), receipt);
+    assert.equal(receipt.id, id);
+    assert.equal(receipt.signature.signer.signingAlgo, signingAlgo);
+    assertReceiptEvidence(receipt, preflight, ephemeral);
+    if (pq && !expectsModel) {
+      assert.ok(sameSigner(receipt.signature.signer, preflight.gateway.signer));
+    }
+    if (expectedSignatureKind) {
+      assert.equal(receipt.signatureKind, expectedSignatureKind);
+      assert.equal(receipt.signature.kind, expectedSignatureKind);
+    }
+  }
+
   const request = { ...CHAT_REQUEST, model };
   const completion = await inferenceClient.chat.completions.create(request);
   assert.ok(completion.id);
   assert.equal(completion.choices[0]?.finish_reason, 'stop');
   assert.ok(completion.choices[0]?.message.content?.trim());
-  const verified = await retryReceipt(() =>
-    inferenceClient.verifyResponse(completion.id),
-  );
-  const preflight = explicit ?? (await inferenceClient.verify(model));
-  assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
-  assert.equal(preflight.models.length > 0, expectsModel);
-  for (const report of preflight.models)
-    assert.equal(report.gpuEvidence, 'verified');
-  assert.deepEqual(await inferenceClient.verify(model), preflight);
-  assert.deepEqual(
-    await inferenceClient.verifyResponse(completion.id),
-    verified,
-  );
-  assert.equal(verified.id, completion.id);
-  assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verified, preflight);
-  if (expectedSignatureKind) {
-    assert.equal(verified.signature.kind, expectedSignatureKind);
-  }
+  await checkReceipt(completion.id, false);
 
   if (!streaming) return;
   const stream = await inferenceClient.chat.completions.create({
@@ -158,31 +213,20 @@ async function verifyClientCompletions({
   assert.ok(completionId, 'SSE must contain a completion ID');
   assert.equal(finishReason, 'stop', 'SSE must complete without truncation');
   assert.ok(content.trim(), 'Expected non-empty Chat content');
-  const streamedId = completionId;
-  const verifiedStream = await retryReceipt(() =>
-    inferenceClient.verifyResponse(streamedId),
-  );
-  assert.deepEqual(
-    await inferenceClient.verifyResponse(streamedId),
-    verifiedStream,
-  );
-  assert.equal(verifiedStream.id, streamedId);
-  assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verifiedStream, preflight);
-  if (expectedSignatureKind) {
-    assert.equal(verifiedStream.signature.kind, expectedSignatureKind);
-  }
+  await checkReceipt(completionId, true);
 }
 
 function assertReceiptEvidence(
   receipt: VerifiedCompletionResult,
   preflight: AttestationVerificationResult,
+  ephemeral: boolean,
 ): void {
   if (receipt.signatureKind === 'provider_tee') {
     const selected = preflight.models.find(
       (report) =>
         report.signer.signingAlgo === receipt.signature.signer.signingAlgo &&
-        report.signingPublicKey !== undefined,
+        report.signingPublicKey !== undefined &&
+        (!ephemeral || sameSigner(report.signer, receipt.signature.signer)),
     );
     assert.ok(selected);
     const expected = preflight.models.filter((report) =>
