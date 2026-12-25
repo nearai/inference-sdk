@@ -354,23 +354,37 @@ preserves the callback error in `source`. See [Error handling](verification-guid
 
 ## Migration
 
-- Replace the client's `*_request` builders with the corresponding `create_*`
-  methods. For [native HTTP](verification-guide.md#native-http), build a
-  `reqwest::Request` and pass it to `client.send`.
-- Replace `client.verify(model)` with `client.verify_deployment(model)`.
+For decoded responses, replace the 0.6.0 request builders and `send` with a
+single client call.
+
+| 0.6.0 builder | JSON | Streaming |
+| --- | --- | --- |
+| `chat_request` | `create_chat_completion` | `create_chat_completion_stream` |
+| `embedding_request` | `create_embedding` | — |
+| `response_request` | `create_response` | `create_response_stream` |
+| `message_request` | `create_message` | `create_message_stream` |
+
+For [native HTTP](verification-guide.md#native-http), build a `reqwest::Request`
+and pass it to `client.send`. Use this path to read the receipt header for
+[plaintext ML-DSA embeddings](verification-guide.md#embeddings-and-system-one).
+For [ML-DSA images](../../MIGRATION.md#embeddings-and-image-generation),
+use `client.send` in place of `generate_image` or `image_generation_request`.
+
+- Replace `client.verify(model).await` with `client.verify_deployment(model).await`.
   For individual lookups, use the [standalone functions](#manual-verification)
   with `CloudApiOptions` in place of `AttestationClient`.
-- Move `tdx_quote` and `gpu_evidence` to `cpu.intel` and `gpu.nvidia`.
-  Use `GatewayAttestationVerifiers` for Gateway reports and
-  `ModelAttestationVerifiers` for model reports.
-- Convert an existing client policy with `Some(policy.into())`. Use
-  `gateway_verification.policy.deployment` for Gateway checks and
-  `model_verification.policy.deployment` for model checks. Model callbacks
-  receive the requested model ID and the measured deployment.
-  [Deployment policies](verification-guide.md#deployment-policies)
-- Handle `InferenceError::DeploymentVerification` when matching errors. Match
-  `ApiError::HttpStatus { status, .. }` if you only need the HTTP status.
-  Deployment callback errors now surface as `VerificationError::DeploymentRejected`.
-- Direct inference and Image Provenance have been removed. Use the Gateway
-  for inference. Inspect `evidence.deployment` for authenticated measurements.
-  The `deployment_provenance` flag and `DeploymentProvenanceStatus` are gone.
+- Convert an existing Gateway or model policy with `Some(policy.into())`.
+  Move deployment checks to `gateway_verification.policy.deployment` or
+  `model_verification.policy.deployment`. The [model callback](verification-guide.md#deployment-policies)
+  receives the requested model ID and the measured deployment.
+- Handle `InferenceError::DeploymentVerification` in exhaustive matches.
+  Use `partial_result()` for evidence already verified and `root_error()`
+  for the underlying error. Deployment policy failures now return
+  `VerificationError::DeploymentRejected`. Match `ApiError::HttpStatus { status, .. }`
+  if you only need the status, or read `retryable` for the retry decision.
+- Pass `&ModelKey` to the encryption helpers in place of `E2eeModelKeys`.
+  For ML-DSA, the key includes `xwing: Some(XWingKey { model, public_key })`.
+  For a manual classical key with no declared mode, set `key_mode` and
+  `xwing` to `None`. Replace `PreparedE2eeChatRequest` with `PreparedE2eeRequest`.
+- The `deployment_provenance` field and `DeploymentProvenanceStatus` are gone.
+  Use `evidence.deployment` for authenticated deployment measurements.

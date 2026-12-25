@@ -408,26 +408,27 @@ describe the failure. `PartialResult` can hold verified evidence for diagnostics
 
 ## Migration
 
-Replace `E2EEModelKey` with `ModelKey` and `PreparedE2EEChatRequest` with
-`PreparedE2EERequest`. The old names remain deprecated aliases and require
-no conversion. Use named fields when constructing `ModelKey` because
-the struct now includes key mode and X-Wing fields. `VerifyModelResponse`
-and `VerifyGatewayResponse` accept additional variadic context. Existing
-calls still compile, but function values with a fixed signature need a wrapper.
-
-Use `VerifyDeployment` in place of `Verify` and `VerifyWithOptions`. The standalone
-fetch functions replace `NewAttestationClient` for reports and signatures. Prefer the
-typed inference methods above to the deprecated `Create*` client methods.
-Use `CPU.Intel` and `GPU.NVIDIA` in place of `QuoteVerifier` and `GPUVerifier`.
-
 For `InferenceOptions.GatewayVerification` and `VerifyGatewayAttestation`,
 replace `VerificationOptions` with `GatewayVerificationOptions` and
-`AttestationPolicy` with `GatewayVerificationPolicy`. Use `*GatewayCollateral`
-for offline checks. Configure `GPU.NVIDIA` and `Policy.RequireGPUEvidence`
-only on the model. The old type names remain aliases for
-`ModelVerificationOptions` and `ModelVerificationPolicy`.
+`AttestationPolicy` with `GatewayVerificationPolicy`. The old names are
+aliases for `ModelVerificationOptions` and `ModelVerificationPolicy`.
+Use `*GatewayCollateral` for offline Gateway checks.
 
-Move `DeploymentPolicy` to `ModelVerification.Policy.Deployment`. Replace
-`DeploymentVerifier` on the Gateway or model with the corresponding
-`Policy.Deployment` callback, which takes a model ID after the context.
-When both are configured, legacy checks run first and either can reject a report.
+- Rename `EmbeddingNewParams` to `EmbeddingsNewParams`. The result is now
+  the OpenAI response type. Read the optional body ID from
+  `result.JSON.ExtraFields["id"]` in place of `result.ID`. For plaintext ML-DSA,
+  [read the receipt ID from the header](verification-guide.md#verify-embeddings).
+- For ML-DSA images, replace `client.Images.Generate` with
+  [`client.HTTPClient().Do(req)`](../../MIGRATION.md#embeddings-and-image-generation).
+- Use `client.VerifyDeployment(ctx, model)` in place of `Verify`. For
+  `VerifyWithOptions`, pass the options as the third argument to `VerifyDeployment`.
+  The [standalone functions](#manual-verification) replace
+  `NewAttestationClient` for reports and signatures.
+- Move `DeploymentPolicy` to `ModelVerification.Policy.Deployment`. Replace
+  each `DeploymentVerifier` with the corresponding `Policy.Deployment`
+  callback. It receives the context, model ID and measured deployment.
+  The Gateway check receives an empty model ID.
+- Use named fields in `ModelKey` literals. For ML-DSA, pass the selected
+  `ModelKey` to the encryption helpers in place of `E2EEModelKeys`.
+  `E2EEModelKey` and `PreparedE2EEChatRequest` remain deprecated aliases
+  for `ModelKey` and `PreparedE2EERequest`.

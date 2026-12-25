@@ -404,22 +404,26 @@ A failed deployment check may expose accepted reports in `partial_result`.
 
 ## Migration
 
-- Pass `http_client=client.httpx2_client` to `AsyncAnthropic` and `AsyncOpenAI`.
-  Use `client.http_client` for integrations that accept HTTPX.
-- Replace `client.verify(model)` with `client.verify_deployment(model)`.
-- Replace the deprecated aliases `E2eeModelKey` and `PreparedE2eeChatRequest`
-  with `ModelKey` and `PreparedE2eeRequest`, respectively.
-- Replace `AttestationClient` report and signature methods with the [standalone functions](#manual-verification).
-  `verify_deployment` checks model attestation capabilities automatically.
-  `AttestationClient.fetch_model_metadata` and the `ModelMetadata` alias for
-  `ModelAttestationCapabilities` remain available for compatibility.
-- Use `client.system_one(...)` for TypeSafe decisions.
-- Use `GatewayAttestationVerifiers` for the Gateway and `ModelAttestationVerifiers` for models.
+Use OpenAI 3.x and Anthropic 2.x. Pass `http_client=client.httpx2_client` to
+`AsyncOpenAI` and `AsyncAnthropic`. Use `client.http_client` for integrations
+that accept HTTPX.
+
+- [Embeddings](#embeddings) now return `CreateEmbeddingResponse` for both
+  formats. Remove imports of `Base64EmbeddingResponse` and use
+  `getattr(result, 'id', None)` for the optional body ID.
+- Use [`client.send`](../../MIGRATION.md#embeddings-and-image-generation)
+  to read the receipt ID for plaintext ML-DSA embeddings or to replace
+  `client.images.generate` for ML-DSA images.
+- Replace `await client.verify(model)` with `await client.verify_deployment(model)`.
+  For individual reports and signatures, replace `AttestationClient` with
+  the [standalone functions](#manual-verification).
+- Replace `AttestationVerifiers` with `GatewayAttestationVerifiers` for the
+  Gateway. Keep `ModelAttestationVerifiers` for models.
 - Move `deployment_policy` to `model_verification.policy.deployment`. Move
   `verifiers.deployment` to the corresponding [deployment policy](./verification-guide.md#set-deployment-policy).
-  A model callback now takes the requested model ID before the deployment.
-  During migration, the SDK runs existing checks before the new policy.
-- Move `tdx_quote` and `gpu_evidence` verifier callbacks to `cpu.intel` and `gpu.nvidia`.
-- For model signatures, prefer `attestations` over the deprecated single
-  `attestation` field and `find_model_attestations_for_signature` over the
-  first-match helper.
+  The model callback receives the requested model ID before the deployment.
+  If both checks are configured, the legacy check runs first.
+- For manual encryption, replace `E2eeModelKey` with `ModelKey` for Ed25519
+  or ECDSA. For ML-DSA, use the `PqModelKey` returned in `deployment.model_key`.
+  It includes the X-Wing key and `model_key_id`. Replace
+  `PreparedE2eeChatRequest` with `PreparedE2eeRequest`.

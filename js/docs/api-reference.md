@@ -383,30 +383,27 @@ reports that passed. `toJSON()` omits them. [Error handling](./verification-guid
 
 ## Migration
 
-`E2eeModelKey` and `PreparedE2eeChatRequest` are deprecated aliases of
-`ModelKey` and `PreparedE2eeRequest`.
+In Node.js, the root import now enables Gateway TLS key pinning by
+default. Use `@nearai/inference-sdk/browser` to keep the Fetch behavior
+of the 0.6.0 root import.
 
-- The Node.js client and `verifyDeployment` pin the Gateway TLS key by default.
-  Import from `@nearai/inference-sdk/browser` to keep the previous Fetch behavior.
-- Replace `ant` with `anthropic` and `@nearai/inference-sdk/ant` with
-  `@nearai/inference-sdk/anthropic`.
-- Use `GatewayAttestationVerifiers` in place of `AttestationVerifiers`.
-- Move `deploymentPolicy` to `modelVerification.policy.deployment` with the same callback.
-  Move `gatewayVerification.verifiers.deployment` to `gatewayVerification.policy.deployment`.
-  For `modelVerification.verifiers.deployment`, change the callback to receive
-  `{ model, deployment }` under `modelVerification.policy.deployment`. Existing checks
-  still run before the new policy when both are configured.
-- `client.verify` is deprecated. Use `client.verifyDeployment` with the same arguments.
-- `AttestationClient` and `AttestationClientOptions` are deprecated.
-  Pass settings directly to the [standalone functions](#manual-verification),
-  for example `fetchModelAttestations({ model, apiKey, baseUrl })`.
-  `verifyDeployment` checks model capabilities automatically.
-  For the two fields used by `supportsNearModelAttestation`, replace
-  `ModelMetadata` with `ModelAttestationCapabilities`.
-- Move `verifiers.tdxQuote` and `verifiers.gpuEvidence` to `verifiers.cpu.intel`
-  and `verifiers.gpu.nvidia`. The new callbacks take precedence.
-- Read `id` in place of `completionId` on verified responses. For model signatures,
-  `attestations` includes every report for the signer. The old `attestation`
-  identified the report selected for the request.
-- Use `findModelAttestationsForSignature` to get all matching reports.
-  `findModelAttestationForSignature` returns only the first match.
+- Use `anthropic` and `@nearai/inference-sdk/anthropic` in place of the
+  `ant` namespace and `/ant` alias.
+- Include `model` in `ResponsesCreateParams`.
+- For [Embeddings](#embeddings), `encoding_format: 'base64'` returns
+  `Base64EmbeddingResponse`. Use `.withResponse()` to read the receipt ID
+  for plaintext ML-DSA.
+- For ML-DSA images, replace `client.images.generate` with
+  [`client.fetch`](../../MIGRATION.md#embeddings-and-image-generation).
+- Replace `client.verify(model)` with `client.verifyDeployment(model)`.
+  For individual reports and signatures, replace `AttestationClient` with
+  [standalone functions](#manual-verification) such as
+  `fetchModelAttestations({ model, apiKey, baseUrl })`.
+- Replace `AttestationVerifiers` with `GatewayAttestationVerifiers` for the
+  Gateway. Keep `ModelAttestationVerifiers` for models.
+- Move `deploymentPolicy` to `modelVerification.policy.deployment` with the same
+  callback. Move each `verifiers.deployment` to the corresponding
+  `policy.deployment`. The model callback now receives `{ model, deployment }`.
+  If both checks are configured, the legacy check runs first.
+- Replace the deprecated aliases `E2eeModelKey` and `PreparedE2eeChatRequest`
+  with `ModelKey` and `PreparedE2eeRequest`.

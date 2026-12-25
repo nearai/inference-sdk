@@ -1,59 +1,66 @@
-# Migrating from 0.5.0
+# Migrating from 0.6.0
 
-## Update dependencies and imports
+## Update your client
 
-- In **JavaScript**, the root import selects the Node.js or browser entry.
-  The Node.js client and `verifyDeployment` now pin the Gateway TLS key by default. Use
-  `@nearai/inference-sdk/browser` to keep the previous Fetch behavior or
-  `@nearai/inference-sdk/node` to select Node.js explicitly. Replace the
-  `/ant` import with `/anthropic`.
-- In **Python**, update OpenAI 2.x to `>=3.74.1,<4` and Anthropic 0.x to
-  `>=2.23.0,<3`. When supplying the SDK transport to either provider, use
-  `http_client=client.httpx2_client`. The [Anthropic example](examples/example-py/messages_with_anthropic_sdk.py)
-  shows how to set the base URL and avoid a second layer of retries.
-- The **Go** module requires Go 1.27.3 or later.
-- In **Rust**, replace `chat_request`, `response_request` or `message_request`
-  followed by `send` with `create_chat_completion`, `create_response` or
-  `create_message`. Use the `_stream` variants for streaming. For raw HTTP,
-  [build a request with `reqwest`](rs/docs/verification-guide.md#native-http)
-  and pass it to `client.send`.
+- **JavaScript** — In Node.js, importing `@nearai/inference-sdk` now enables
+  Gateway TLS key pinning by default. To keep the previous Fetch behavior,
+  import from `@nearai/inference-sdk/browser`. Existing `/node` imports still work.
+- **Python** — Update to [OpenAI 3.x and Anthropic 2.x](py/pyproject.toml).
+  When using either provider directly, pass
+  [`http_client=client.httpx2_client`](examples/example-py/messages_with_anthropic_sdk.py).
+- **Go** — Use `GatewayVerificationOptions` and `GatewayVerificationPolicy` for
+  Gateway checks. The old names `VerificationOptions` and `AttestationPolicy`
+  now refer to the model types.
+- **Rust** — Replace the request builders for Chat, Embeddings, Responses
+  and Messages with [their `create_*` methods](rs/docs/api-reference.md#migration).
+  For [raw HTTP](rs/docs/verification-guide.md#native-http), build a
+  `reqwest::Request` and pass it to `client.send`.
 
-## Move inference to the Gateway
+## Verify deployments
 
-Direct inference and Image Provenance have been removed. Replace Direct
-clients with an `InferenceClient` configured for the Gateway. Applications
-that require image build provenance need a separate check for that guarantee.
-[Golden Measurements](GOLDEN_MEASUREMENTS.md) checks attested deployments
-against a signed catalog and requires both Gateway and model evidence.
+`InferenceClient` still verifies deployments before inference. For explicit
+checks, switch to the calls below. The old methods remain as deprecated aliases.
 
-Use the deployment check below to verify a model before sending a prompt.
-For individual reports, use the standalone fetch functions in place of
-`AttestationClient`. Move deployment callbacks into the corresponding
-Gateway or model policy. The model callback receives the requested model ID.
+| SDK | 0.6.0 | Recommended call |
+| --- | --- | --- |
+| [JavaScript](js/docs/api-reference.md#migration) | `client.verify(model)` | `client.verifyDeployment(model)` |
+| [Python](py/docs/api-reference.md#migration) | `await client.verify(model)` | `await client.verify_deployment(model)` |
+| [Go](go/docs/api-reference.md#migration) | `client.Verify(ctx, model)` | `client.VerifyDeployment(ctx, model)` |
+| [Rust](rs/docs/api-reference.md#migration) | `client.verify(model).await` | `client.verify_deployment(model).await` |
 
-| SDK | Previous call | Current call | Policy changes |
-| --- | --- | --- | --- |
-| [JavaScript](js/docs/api-reference.md#migration) | `client.verify(model)` | `client.verifyDeployment(model)` | Move `deploymentPolicy` to `modelVerification.policy.deployment`. |
-| [Python](py/docs/api-reference.md#migration) | `await client.verify(model)` | `await client.verify_deployment(model)` | Move `deployment_policy` to `model_verification.policy.deployment`. |
-| [Go](go/docs/api-reference.md#migration) | `client.Verify(ctx, model)` | `client.VerifyDeployment(ctx, model)` | Use `GatewayVerificationOptions` and `GatewayVerificationPolicy` for the Gateway. The old names refer to the model types. |
-| [Rust](rs/docs/api-reference.md#migration) | `client.verify(model).await` | `client.verify_deployment(model).await` | Convert an existing client policy with `Some(policy.into())`. |
+Move deployment callbacks into the corresponding Gateway or model policy.
+The model callback receives the requested model ID. For individual reports
+and signatures, use the standalone fetch functions in place of `AttestationClient`.
 
-In Rust, handle `InferenceError::DeploymentVerification` when matching errors. Use
-`partial_result()` for evidence already verified and `root_error()` for the
-underlying error. Match `ApiError::HttpStatus { status, .. }` if you only need
-the status, or read `retryable` for the retry decision. Deployment policy
-failures now return `VerificationError::DeploymentRejected`.
+**Image Provenance has been removed.** If you need proof of how a container
+image was built, verify its build provenance separately.
+[Golden Measurements](GOLDEN_MEASUREMENTS.md) checks both Gateway and model
+attestations against a signed catalog.
 
-## Model keys
+## Embeddings and image generation
 
-Use the model key returned by deployment verification. It now carries the
-key mode and, for [encrypted ML-DSA requests](docs/post-quantum.md), a
-separate X-Wing encryption key. If you construct classical keys yourself,
-use named fields in Go. In Rust, set `key_mode` and `xwing` to `None`
-for a key with no declared mode.
+For **plaintext ML-DSA embeddings**, read the receipt ID from the `Inference-Id`
+response header. In 0.6.0 the SDK copied that value into the result ID. The
+result now keeps the ID from the body, which can differ or be absent.
 
-## Check the upgrade
+For **image generation**, replace the 0.6.0 client methods with a JSON
+`POST /v1/images/generations` through the client HTTP adapter. This path
+requires ML-DSA. There is no equivalent client call for Ed25519 or ECDSA.
 
-Run the [Chat example](examples/README.md) with a model you use. Verify the
-response by ID after reading the entire body or stream. If you use a custom
-policy, also check that rejecting a deployment prevents the inference request.
+| SDK | Access embedding headers | Send an ML-DSA image request |
+| --- | --- | --- |
+| JavaScript | `client.embeddings.create(...).withResponse()` | `client.fetch(url, init)` |
+| Python | `await client.send(request)` | `await client.send(request)` |
+| Go | [`option.WithResponseInto(&response)`](go/docs/verification-guide.md#verify-embeddings) | `client.HTTPClient().Do(req)` |
+| Rust | `client.send(request).await?` | `client.send(request).await?` |
+
+For both endpoints, [verify ML-DSA receipts](docs/post-quantum.md#verify-the-response)
+with `Inference-Id` for plaintext requests and the decrypted response ID for E2EE v4.
+
+## Low-level requests
+
+If you prepare requests yourself, pass the model key returned by deployment
+verification. It carries the selected key mode and, for ML-DSA, the X-Wing
+encryption key.
+
+The HTTP adapters and E2EE v4 helpers no longer accept `/v1/rerank` or `/v1/score`.
