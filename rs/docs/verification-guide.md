@@ -70,6 +70,9 @@ Set `e2ee_version: E2eeVersion::V3` to use v3 field encryption.
 request and `decrypt_json` / `decrypt_sse` helpers. Retain the encrypted request
 and response bytes for standalone signature verification.
 
+For ML-DSA, keep the endpoint and request nonce alongside the encrypted bytes.
+See [standalone ML-DSA receipts](./api-reference.md#standalone-ml-dsa-receipts).
+
 Set `ohttp: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
 the outer HTTP request. OHTTP requires Ed25519 and an endpoint serving `/ohttp`;
 it can be enabled independently of E2EE.

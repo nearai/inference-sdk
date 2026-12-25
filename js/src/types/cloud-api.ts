@@ -19,7 +19,7 @@ import type {
   UpcomingCatalogPricingSchema,
   UpcomingModelPricingSchema,
 } from '../schemas';
-import type { SigningAlgo } from './attestation-common';
+import type { SigningIdentity } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
 import type { CompletionSignatureReference } from './chat';
@@ -84,7 +84,7 @@ export type ModelMetadata = v.InferOutput<
 export type FetchModelAttestationsParams = {
   readonly keyMode?: 'ephemeral';
   readonly model: string;
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly signingAddress?: string;
 };
 
@@ -99,7 +99,7 @@ export type FindModelAttestationForSignatureParams =
   FindModelAttestationsForSignatureParams;
 
 export type FetchGatewayAttestationParams = {
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   /**
    * The generic client cannot observe the TLS peer certificate, so this may
    * only be disabled. It defaults to `false`.
@@ -109,7 +109,7 @@ export type FetchGatewayAttestationParams = {
 
 /** Gateway-attestation options supported by the Node-specific client. */
 export type NodeFetchGatewayAttestationParams = {
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   /**
    * Request a TLS SPKI fingerprint in the Gateway attestation. Defaults to
    * `true`; the Node client captures the matching peer fingerprint.
@@ -119,7 +119,7 @@ export type NodeFetchGatewayAttestationParams = {
 
 export type FetchCompletionSignatureParams = {
   readonly completionId: string;
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
 };
 export type CloudApiModelAttestation = v.InferOutput<
   typeof CloudApiModelAttestationSchema

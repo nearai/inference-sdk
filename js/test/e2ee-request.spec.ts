@@ -8,7 +8,7 @@ import {
   encryptE2eeText,
 } from '../src/core/e2ee';
 import { decodeChatRequest } from '../src/core/e2ee-request';
-import type { SigningAlgo } from '../src/types/attestation-common';
+import type { ClassicalSigningAlgo } from '../src/types/attestation-common';
 
 const endpoint = 'https://gateway.test/v1/chat/completions';
 // A, é, €, and 🌍 exercise 1-, 2-, 3-, and 4-byte UTF-8 sequences.
@@ -18,7 +18,7 @@ const prompt = {
   messages: [{ role: 'user', content: utf8Sample }],
 };
 
-function createModelKeys(signingAlgo: SigningAlgo = 'ed25519') {
+function createModelKeys(signingAlgo: ClassicalSigningAlgo = 'ed25519') {
   const keyPair = createE2eeClientKeyPair(signingAlgo);
   const modelKey = { signingAlgo, publicKey: keyPair.publicKey };
   return { modelKey, keyPair };

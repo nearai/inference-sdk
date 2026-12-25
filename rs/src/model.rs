@@ -61,6 +61,7 @@ pub async fn verify_model_attestation<'a>(
         Some(c),
     )
     .await
+    .map(|(verified, _)| verified)
 }
 
 pub(crate) async fn verify_model_with_binding(
@@ -79,16 +80,23 @@ pub(crate) async fn verify_model_with_binding(
         None,
     )
     .await
+    .map(|(verified, _)| verified)
 }
 
-async fn verify_model(
+pub(crate) async fn verify_model(
     attestation: &ModelAttestation,
     client_binding: &ModelClientBinding,
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
     local: Option<&crate::ModelCollateral>,
-) -> Result<VerifiedModelAttestation, VerificationError> {
+) -> Result<
+    (
+        VerifiedModelAttestation,
+        Option<crate::pq::e2ee_v4::ModelKeys>,
+    ),
+    VerificationError,
+> {
     let expected = if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
         Some((
             client_binding
@@ -135,6 +143,7 @@ async fn verify_model(
         attestation.reported_quote_data.as_deref(),
         &hardware.report_data,
     )?;
+    let mut model_keys = None;
     let verified_key = if let Some((model, algo)) = expected {
         if signer.signing_algo != algo {
             return Err(VerificationError::ReportDataMismatch {
@@ -146,15 +155,35 @@ async fn verify_model(
                 binding: "ephemeral_model",
             },
         )?;
-        crate::bindings::verify_ephemeral_model_binding(
-            &hardware.report_data,
-            &client_binding.nonce,
-            &key,
-            model,
-            algo,
-        )?;
+        if let Some(profile) = algo.pq_profile() {
+            let keys = profile.verify_model_keys(
+                attestation,
+                model,
+                &client_binding.nonce,
+                None,
+                &hardware.report_data,
+            )?;
+            model_keys = Some(keys);
+        } else {
+            crate::bindings::verify_ephemeral_model_binding(
+                &hardware.report_data,
+                &client_binding.nonce,
+                &key,
+                model,
+                algo,
+            )?;
+        }
         Some(key)
     } else {
+        if signer.signing_algo.pq_profile().is_some()
+            || client_binding
+                .signing_algo
+                .is_some_and(|algo| algo.pq_profile().is_some())
+        {
+            return Err(VerificationError::ReportDataMismatch {
+                binding: "ephemeral_model",
+            });
+        }
         verify_report_data_binding(
             &hardware.report_data,
             &client_binding.nonce,
@@ -211,15 +240,18 @@ async fn verify_model(
         verifiers.gpu.nvidia,
     )
     .await?;
-    Ok(VerifiedModelAttestation {
+    let verified = VerifiedModelAttestation {
+        model_key_id: model_keys.as_ref().map(|keys| keys.pin()),
         report: std::sync::Arc::new(attestation.clone()),
         signing_public_key: verified_key,
         evidence,
         gpu_evidence,
-    })
+    };
+
+    Ok((verified, model_keys))
 }
 
-async fn verify_gpu_evidence(
+pub(crate) async fn verify_gpu_evidence(
     payload: Option<&str>,
     nonce: &str,
     requirement: GpuEvidenceRequirement,
@@ -269,6 +301,7 @@ fn verify_signing_public_key(
     let signer = &attestation.evidence.signer;
     let address = decode_hex(&signer.signing_address).map_err(|_| invalid())?;
     let matches = match signer.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => sha2::Sha512::digest(&key)[..] == address,
         SigningAlgo::Ed25519 => key.len() == 32 && key == address,
         SigningAlgo::Ecdsa => {
             if key.len() == 65 && key[0] == 4 {

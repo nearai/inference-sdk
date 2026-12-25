@@ -9,9 +9,16 @@ type ReceiptMode = { id: string } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
+type PostQuantumMode = {
+  id: string;
+  signing_algo: 'ml-dsa-65' | 'ml-dsa-87';
+  ohttp: false;
+  version: 4;
+};
+
 export const cases: {
   golden_measurements: { base_url: string; model: string };
-  chat: (ReceiptMode & {
+  chat: ((ReceiptMode | PostQuantumMode) & {
     e2ee: boolean;
     version?: 3 | 4;
     model_key_mode?: 'ephemeral';
@@ -77,6 +84,7 @@ export function selectedModels(
 ): {
   id: string;
   ephemeral?: boolean;
+  pq?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
 }[] {

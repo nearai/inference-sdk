@@ -19,6 +19,8 @@ from nearai_inference_sdk import (
     VerifiedCompletionResult,
 )
 
+PQ_ALGORITHMS = ('ml-dsa-65', 'ml-dsa-87')
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -27,13 +29,22 @@ from nearai_inference_sdk import (
         pytest.param(mode, model, provider, id=f'{mode["id"]}/{model}')
         for mode in CASES['chat']
         for model, provider in endpoint_models(
-            'chat', ephemeral=mode.get('model_key_mode') == 'ephemeral'
+            'chat',
+            ephemeral=mode.get('model_key_mode') == 'ephemeral',
+            pq=mode['signing_algo'] in PQ_ALGORITHMS,
         )
         if not mode['e2ee'] or provider == 'near'
     ],
 )
 async def test_chat(mode, model, provider):
+    pq = mode['signing_algo'] in PQ_ALGORITHMS
+    pq_encrypted = pq and mode['e2ee']
+    expects_model = provider == 'near' and (not pq or mode['e2ee'])
     key_mode = mode.get('model_key_mode')
+    # Encrypted ML-DSA requests select ephemeral keys automatically.
+    evidence_mode = 'ephemeral' if pq_encrypted else key_mode
+    model_verification = chat_model_verification(provider) if expects_model else None
+
     async with (
         asyncio.timeout(180),
         InferenceClient(
@@ -45,7 +56,7 @@ async def test_chat(mode, model, provider):
             model_key_mode=key_mode,
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
-            model_verification=chat_model_verification(provider),
+            model_verification=model_verification,
         ) as client,
     ):
         preflight = await client.verify(model) if mode['verify_first'] else None
@@ -54,22 +65,39 @@ async def test_chat(mode, model, provider):
                 client, model, mode['signing_algo'], stream
             )
             preflight = await verify_chat_evidence(
-                client, model, receipt, preflight, key_mode
+                client, model, receipt, preflight, evidence_mode
             )
-            if not stream or key_mode == 'ephemeral':
+            if not stream or evidence_mode == 'ephemeral':
                 assert preflight.gateway.tls_binding.kind == 'attested'
-                assert bool(preflight.models) == (provider == 'near')
+                if pq:
+                    assert preflight.gateway.signer.signing_algo == mode['signing_algo']
+                    assert preflight.gateway.report.signing_public_key
+                if pq_encrypted:
+                    assert len(preflight.models) == 1
+                else:
+                    assert bool(preflight.models) == expects_model
+
                 for report in preflight.models:
                     assert report.gpu_evidence == 'verified'
-                    if key_mode == 'ephemeral':
+                    if evidence_mode == 'ephemeral':
                         assert report.report.key_mode == 'ephemeral'
                         assert report.report.reported_model_name == model
                         assert report.signer.signing_algo == mode['signing_algo']
                         assert report.signing_public_key
-                assert await client.verify(model) == preflight
+                    if pq_encrypted:
+                        assert report.report.encryption_public_key
+                        assert report.model_key_id
 
-            if provider != 'near':
+                again = await client.verify(model)
+                assert again.gateway == preflight.gateway
+                assert again.models == preflight.models
+                if not pq_encrypted:
+                    assert again.verified_at == preflight.verified_at
+
+            if not expects_model:
                 assert receipt.signature_kind == 'gateway'
+                if pq:
+                    assert receipt.signature.signer == preflight.gateway.signer
             elif mode.get('version', 4) == 4 or (
                 model == selected_models('chat', 'near')[0]
                 and mode['e2ee']

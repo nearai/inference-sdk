@@ -131,7 +131,7 @@ export type InferenceEncryptionOptions =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
-      /** Signing and field-encryption algorithm. Defaults to ed25519. */
+      /** Defaults to ed25519. ML-DSA selects Gateway receipts for plaintext or X-Wing model receipts with E2EE v4. */
       readonly signingAlgo?: SigningAlgo;
     }
   | {

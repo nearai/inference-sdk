@@ -130,7 +130,7 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 | `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
-| `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
+| `SigningAlgo` | Defaults to `nearai.Ed25519`. Also accepts `nearai.ECDSA`, `nearai.MLDSA65` and `nearai.MLDSA87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
 | `E2EE`, `E2EEVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption. |
 | `OHTTP` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
@@ -230,6 +230,39 @@ Use `ParseModelCollateralParams(ctx, report)` to get separate lookup parameters 
 - `PrepareE2EEV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `NewOHTTPTransport` to create an OHTTP transport.
 - `NewPinnedTransport` pins an HTTPS transport to a single verified SPKI fingerprint.
+
+### Standalone ML-DSA receipts
+
+Select `ml-dsa-65` or `ml-dsa-87` when fetching model evidence. The SDK
+requests ephemeral keys automatically. Take both the signing public key
+and the X-Wing encryption public key from the same verified model report.
+Use v4 for ML-DSA. V3 supports only Ed25519 and ECDSA.
+
+Pass both keys to `PrepareE2EEChatRequest` or `PrepareE2EEV4Request`.
+Existing Ed25519 and ECDSA callers can keep passing `E2EEModelKey`.
+
+```go
+keys := nearai.E2EEModelKeys{
+    E2EEModelKey: nearai.E2EEModelKey{
+        SigningAlgo: verified.Signer.SigningAlgo,
+        PublicKey:   verified.SigningPublicKey,
+    },
+    EncryptionPublicKey: verified.Report.EncryptionPublicKey,
+}
+prepared, err := nearai.PrepareE2EEV4Request(request, keys, "")
+if err != nil {
+    return err
+}
+```
+
+After reading the entire response and fetching the signature, call
+`VerifyModelResponse` with the original encrypted bytes and the saved context.
+
+```go
+return nearai.VerifyModelResponse(
+    requestBody, responseBody, signature, verified, prepared.ResponseContext(),
+)
+```
 
 ## Image build provenance
 

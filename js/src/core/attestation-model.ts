@@ -4,10 +4,13 @@ import type {
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
+import { sha512 } from '@noble/hashes/sha512';
+import { bytesToHex } from '@noble/hashes/utils';
+import { verifyPQModelBinding } from './pq-model';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
-import type { SigningAlgo } from '../types/attestation-common';
+import type { ClassicalSigningAlgo } from '../types/attestation-common';
 import { getIntelCpuVerifier, localQuoteVerifier } from '../utils/intel';
 import { localAmdCpuVerifier } from '../utils/amd';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
@@ -121,30 +124,61 @@ async function verifyModelCpuAttestation(
     nonce,
     signingAddress: signer.signingAddress,
   };
-  const signingPublicKey = verifySigningPublicKey({
-    attestation,
-    signingAlgo: signer.signingAlgo,
-    signingAddress: signer.signingAddress,
-  });
-  if (clientBinding.ephemeralModel !== undefined) {
+  let signingPublicKey = attestation.signingPublicKey;
+  let modelKeyId: string | undefined;
+  if (
+    signer.signingAlgo === 'ml-dsa-65' ||
+    signer.signingAlgo === 'ml-dsa-87'
+  ) {
+    const model = clientBinding.ephemeralModel;
     if (
+      !model ||
+      attestation.modelName !== model ||
       attestation.keyMode !== 'ephemeral' ||
-      attestation.modelName !== clientBinding.ephemeralModel ||
-      signer.signingAlgo !==
-        (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
-      signingPublicKey === undefined
+      clientBinding.ephemeralSigningAlgo !== signer.signingAlgo ||
+      !signingPublicKey ||
+      !attestation.encryptionPublicKey
     )
       throw modelKeyBindingMismatch();
-    await verifyEphemeralModelReportData(
-      hardware.reportData,
-      nonce,
-      signingPublicKey,
-      clientBinding.ephemeralModel,
-      signer.signingAlgo,
-    );
+    const signing = hexToBuffer(signingPublicKey);
+    if (bytesToHex(sha512(signing)) !== signer.signingAddress)
+      throw modelKeyBindingMismatch();
+    modelKeyId = verifyPQModelBinding({
+      algorithm: signer.signingAlgo,
+      signing,
+      model,
+      encryption: hexToBuffer(attestation.encryptionPublicKey),
+      nonce: hexToBuffer(nonce),
+      reportData: hardware.reportData,
+    });
   } else {
-    if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
-    verifyReportDataBinding(binding);
+    if (clientBinding.ephemeralSigningAlgo?.startsWith('ml-dsa-'))
+      throw modelKeyBindingMismatch();
+    signingPublicKey = verifySigningPublicKey({
+      attestation,
+      signingAlgo: signer.signingAlgo,
+      signingAddress: signer.signingAddress,
+    });
+    if (clientBinding.ephemeralModel !== undefined) {
+      if (
+        attestation.keyMode !== 'ephemeral' ||
+        attestation.modelName !== clientBinding.ephemeralModel ||
+        signer.signingAlgo !==
+          (clientBinding.ephemeralSigningAlgo ?? 'ed25519') ||
+        signingPublicKey === undefined
+      )
+        throw modelKeyBindingMismatch();
+      await verifyEphemeralModelReportData(
+        hardware.reportData,
+        nonce,
+        signingPublicKey,
+        clientBinding.ephemeralModel,
+        signer.signingAlgo,
+      );
+    } else {
+      if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
+      verifyReportDataBinding(binding);
+    }
   }
   const composeManager =
     attestation.composeManagerAttestation === undefined ||
@@ -181,6 +215,7 @@ async function verifyModelCpuAttestation(
     advisoryIds: hardware.advisoryIds,
     deployment,
     deploymentProvenance,
+    ...(modelKeyId === undefined ? {} : { modelKeyId }),
     ...(signingPublicKey === undefined ? {} : { signingPublicKey }),
   };
 }
@@ -268,7 +303,7 @@ async function verifyModelGpuEvidence({
 
 type VerifySigningPublicKeyParams = {
   readonly attestation: VerifyModelAttestationParams['attestation'];
-  readonly signingAlgo: SigningAlgo;
+  readonly signingAlgo: ClassicalSigningAlgo;
   readonly signingAddress: string;
 };
 

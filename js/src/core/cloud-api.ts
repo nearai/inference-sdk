@@ -7,7 +7,7 @@ import {
   decodeModelList,
   decodeModelMetadata,
 } from '../boundaries/cloud-api';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type { SigningIdentity } from '../types/attestation-common';
 import type {
   CompletionSignature,
   CompletionSignatureReference,
@@ -56,7 +56,7 @@ type GetGatewayAttestationJsonParams = {
   readonly capturePeerSpkiFingerprint: boolean;
 };
 type FetchGatewayAttestationRequestParams = {
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly includeSpkiFingerprint: boolean;
 };
 type GatewayAttestationJson = {
@@ -86,7 +86,7 @@ type ReadCloudApiJsonParams = {
 };
 type ValidateApiSigningAddressParams = {
   readonly signingAddress: string;
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly field: string;
 };
 
@@ -248,6 +248,8 @@ export class CloudApiClient {
         },
       });
     }
+    if (signingAlgo === 'ml-dsa-65' || signingAlgo === 'ml-dsa-87')
+      keyMode = 'ephemeral';
     if (keyMode === 'ephemeral') signingAlgo ??= 'ed25519';
 
     if (signingAddress !== undefined) {
@@ -646,7 +648,9 @@ function validateApiSigningAddress({
     );
   }
   const allowedLengths =
-    signingAlgo === undefined ? [20, 32] : [signingAlgo === 'ecdsa' ? 20 : 32];
+    signingAlgo === undefined
+      ? [20, 32]
+      : [signingAlgo === 'ecdsa' ? 20 : signingAlgo === 'ed25519' ? 32 : 64];
   if (!allowedLengths.includes(address.length)) {
     const expected =
       allowedLengths.length === 1

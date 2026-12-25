@@ -8,22 +8,22 @@ import {
   ModelCatalogSchema,
   ModelListSchema,
 } from '../schemas';
-import type { GatewayAttestation } from '../types/attestation-gateway';
-import type { ModelAttestation } from '../types/attestation-model';
 import type {
   AttestationEvidence,
-  SigningAlgo,
+  SigningIdentity,
 } from '../types/attestation-common';
+import type { GatewayAttestation } from '../types/attestation-gateway';
+import type { ModelAttestation } from '../types/attestation-model';
+import type { CompletionSignature } from '../types/chat';
 import type {
+  CloudApiCompletionSignatureResult,
   CloudApiGatewayAttestation,
   CloudApiModelAttestation,
-  CloudApiCompletionSignatureResult,
   ModelCatalog,
   ModelCatalogEntry,
   ModelList,
   ModelMetadata,
 } from '../types/cloud-api';
-import type { CompletionSignature } from '../types/chat';
 import type {
   OhttpAttestation,
   OhttpAttestationResponse,
@@ -31,8 +31,11 @@ import type {
 import { trimHexPrefix } from '../utils/common';
 import { ApiError } from '../utils/errors';
 
-type CloudApiAttestation =
-  CloudApiGatewayAttestation | CloudApiModelAttestation;
+type ModelReport = Omit<CloudApiModelAttestation, 'signing_algo'> & {
+  signing_algo: SigningIdentity['signingAlgo'];
+};
+
+type CloudApiAttestation = CloudApiGatewayAttestation | ModelReport;
 
 type MapAttestationEvidenceParams = {
   attestation: CloudApiAttestation;
@@ -41,7 +44,7 @@ type MapAttestationEvidenceParams = {
 
 type ValidateWireSigningAddressParams = {
   signingAddress: string;
-  signingAlgo: SigningAlgo;
+  signingAlgo: SigningIdentity['signingAlgo'];
   label: string;
 };
 
@@ -241,7 +244,7 @@ function mapCompletionSignature(
   };
 }
 
-function mapModelAttestation(
+export function mapModelAttestation(
   attestation: CloudApiModelAttestation,
   label: string,
 ): ModelAttestation {
@@ -261,6 +264,9 @@ function mapModelAttestation(
     ...(attestation.dstack_attestation === undefined
       ? {}
       : { dstackAttestation: attestation.dstack_attestation }),
+    ...(attestation.encryption_public_key === undefined
+      ? {}
+      : { encryptionPublicKey: attestation.encryption_public_key }),
     ...(attestation.model_name === undefined
       ? {}
       : { modelName: attestation.model_name }),
@@ -305,6 +311,9 @@ function mapGatewayAttestation(
   return {
     ...mapAttestationEvidence({ attestation, label }),
     reportedQuoteData: attestation.report_data,
+    ...(attestation.signing_public_key === undefined
+      ? {}
+      : { signingPublicKey: attestation.signing_public_key }),
     ...(attestation.tls_cert_fingerprint === undefined
       ? {}
       : { spkiFingerprint: attestation.tls_cert_fingerprint }),
@@ -354,7 +363,8 @@ function validateWireSigningAddress({
   label,
 }: ValidateWireSigningAddressParams): string {
   const normalized = trimHexPrefix(signingAddress);
-  const expectedBytes = signingAlgo === 'ecdsa' ? 20 : 32;
+  const expectedBytes =
+    signingAlgo === 'ecdsa' ? 20 : signingAlgo === 'ed25519' ? 32 : 64;
   if (
     normalized.length !== expectedBytes * 2 ||
     !/^[0-9a-fA-F]+$/.test(normalized)

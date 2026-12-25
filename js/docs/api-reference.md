@@ -103,7 +103,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `maxRetries` | Extra inference attempts (default `0`). Chat, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
-| `signingAlgo` | `ed25519` by default, or `ecdsa`. |
+| `signingAlgo` | Defaults to `ed25519`. Also accepts `ecdsa`, `ml-dsa-65` and `ml-dsa-87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
 | `e2ee`, `e2eeVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2eeVersion: 3` to use v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
@@ -190,6 +190,15 @@ Use `await parseModelCollateralParams(report)` to get separate lookup parameters
 - `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
 - `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
+
+Both preparation helpers support Ed25519, ECDSA, ML-DSA-65 and ML-DSA-87
+with v4. For ML-DSA, supply the verified signing key as `modelKey.publicKey`
+and the X-Wing key as `modelKey.encryptionPublicKey`. The SDK selects ephemeral
+keys automatically. V3 supports only Ed25519 and ECDSA.
+
+For ML-DSA receipts, pass the prepared `endpointPath` and `requestNonce` to
+`verifyModelResponse` along with the encrypted bodies, signature and verified
+model attestation.
 
 ## Image build provenance
 

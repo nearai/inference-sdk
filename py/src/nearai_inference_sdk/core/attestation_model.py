@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
+from dataclasses import dataclass
+from hashlib import sha256, sha512
 from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from eth_utils.crypto import keccak
 
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo
 from ..types.attestation_model import ModelAttestation
 from ..types.collateral import ModelCollateral
 from ..types.verification import (
@@ -89,7 +90,11 @@ async def verify_model_attestation(
         )
     evidence, gpu_evidence = await gather_cancel_on_error(
         verify_model_cpu_attestation(
-            attestation, client_binding, policy, verifiers, local=collateral
+            attestation,
+            client_binding,
+            policy,
+            verifiers,
+            local=collateral,
         ),
         _verify_gpu_evidence(
             payload=attestation.nvidia_payload,
@@ -107,8 +112,16 @@ async def verify_model_attestation(
         deployment=evidence.deployment,
         deployment_provenance=evidence.deployment_provenance,
         gpu_evidence=gpu_evidence,
-        signing_public_key=_verify_signing_public_key(attestation),
+        signing_public_key=attestation.signing_public_key
+        if evidence.model_key_id
+        else _verify_signing_public_key(attestation),
+        model_key_id=evidence.model_key_id,
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ModelEvidence(VerifiedAttestationEvidence):
+    model_key_id: str | None
 
 
 async def verify_model_cpu_attestation(
@@ -118,13 +131,14 @@ async def verify_model_cpu_attestation(
     verifiers: ModelAttestationVerifiers,
     *,
     local: ModelCollateral | None = None,
-) -> VerifiedAttestationEvidence:
+) -> _ModelEvidence:
     nonce = client_binding.nonce
     verify_reported_nonce(attestation.nonce, nonce)
     signer = attestation.signer
+    algorithm = signer.signing_algo
     require_byte_length(
         signer.signing_address,
-        20 if signer.signing_algo == 'ecdsa' else 32,
+        20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64,
         'attestation.signer.signing_address',
     )
     cpu = verifiers._cpu_verifiers()
@@ -132,7 +146,47 @@ async def verify_model_cpu_attestation(
         attestation, policy, cpu
     )
     verify_report_data_claim(attestation.reported_quote_data, data)
-    if client_binding.ephemeral_model is None:
+    pin = None
+    if algorithm in ('ml-dsa-65', 'ml-dsa-87'):
+        from .pq_model import _verify_model_binding
+
+        model = client_binding.ephemeral_model
+        if (
+            not model
+            or attestation.reported_model_name != model
+            or attestation.key_mode != 'ephemeral'
+            or client_binding.ephemeral_signing_algo != algorithm
+            or not attestation.encryption_public_key
+            or not attestation.signing_public_key
+        ):
+            raise verification_failure('binding.model_public_key_mismatch')
+        signing = hex_to_bytes(
+            attestation.signing_public_key, 'attestation.signing_public_key'
+        )
+        if sha512(signing).hexdigest() != signer.signing_address:
+            raise verification_failure('binding.model_public_key_mismatch')
+        try:
+            pin = _verify_model_binding(
+                algorithm=algorithm,
+                model=model,
+                signing=signing,
+                encryption=hex_to_bytes(
+                    attestation.encryption_public_key,
+                    'attestation.encryption_public_key',
+                ),
+                nonce=bytes.fromhex(nonce),
+                report_data=data,
+            )
+        except ValueError as exc:
+            raise verification_failure(
+                'binding.model_public_key_mismatch', cause=exc
+            ) from exc
+    elif algorithm not in (
+        'ecdsa',
+        'ed25519',
+    ) or client_binding.ephemeral_signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+        raise verification_failure('binding.model_public_key_mismatch')
+    elif client_binding.ephemeral_model is None:
         if attestation.key_mode is not None:
             raise verification_failure('binding.model_public_key_mismatch')
         verify_report_data_binding(report_data=data, nonce=nonce, signer=signer)
@@ -186,7 +240,8 @@ async def verify_model_cpu_attestation(
         compose_manager=manager,
     )
     provenance = await run_deployment_verifier(deployment, verifiers.deployment)
-    return VerifiedAttestationEvidence(
+    return _ModelEvidence(
+        model_key_id=pin,
         signer=signer,
         boot_measurements=boot,
         tcb_status=status,
@@ -212,7 +267,7 @@ def verify_ephemeral_model_report_data(
     nonce: str,
     public_key: str,
     model: str,
-    signing_algo: SigningAlgo = 'ed25519',
+    signing_algo: ClassicalSigningAlgo = 'ed25519',
 ) -> None:
     _verify_quote_report_data_length_and_nonce(report_data, nonce)
     if signing_algo not in ('ed25519', 'ecdsa'):

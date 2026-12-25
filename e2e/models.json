@@ -1,12 +1,13 @@
 [
   {
-    "id": "z-ai/glm-5.3-flash",
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "provider": "near",
     "endpoints": ["chat", "responses"]
   },
   {
     "id": "Qwen/Qwen3.8-27B",
     "ephemeral": true,
+    "pq": true,
     "provider": "near",
     "endpoints": ["chat"]
   },

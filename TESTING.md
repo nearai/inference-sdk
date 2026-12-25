@@ -21,10 +21,16 @@ to the [original envelope](rs/src/dstack/fixtures/turin.scale). Both contain the
 ## Chat verification
 
 The [live cases](e2e/live-cases.json) exercise E2EE v3 and v4 in two ways.
-ECDSA calls `verify` before Chat. Ed25519 lets the first request trigger
+With default model keys, ECDSA calls `verify` before Chat. Ed25519 lets the first request trigger
 verification. The v4 Ed25519 case without OHTTP uses the SDK default.
-Repeated lookups check that signatures, evidence and verification timestamps
-stay stable. Offline tests check request counts and use [malformed streams](test-fixtures/stream-receipts.json)
+Repeated lookups check that signatures and evidence stay stable.
+
+Both ML-DSA profiles cover plaintext Gateway receipts and encrypted model
+receipts. Encrypted ML-DSA lookups timestamp each call to `verify`, so the tests
+compare the cached Gateway and model evidence directly. Other Chat cases
+also check that the verification timestamp stays stable.
+
+Offline tests check request counts and use [malformed streams](test-fixtures/stream-receipts.json)
 to test receipt handling across Chat, Responses and Messages.
 
 ## Browser-compatible entry

@@ -17,6 +17,15 @@ pub(crate) struct Attempt {
 }
 
 impl Attempt {
+    pub async fn wait_for_retry(self, retries: u32, max_retries: u32) -> bool {
+        let Some(delay) = self.delay.filter(|_| retries < max_retries) else {
+            return false;
+        };
+
+        delay.sleep(retries).await;
+        true
+    }
+
     pub fn transport(&mut self, error: reqwest::Error, resource: ApiResource) -> ApiError {
         let mut source = error.source();
         let mut transient = error.is_timeout();

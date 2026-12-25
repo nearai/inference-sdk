@@ -460,6 +460,9 @@ For applications that own HTTP requests, use the standalone APIs in this order:
 6. Fetch the completion signature and verify its kind with `VerifyModelResponse`
    or `VerifyGatewayResponse` against the corresponding authenticated evidence.
 
+For ML-DSA, keep the endpoint and request nonce alongside the encrypted bytes.
+See [standalone ML-DSA receipts](./api-reference.md#standalone-ml-dsa-receipts).
+
 For example, this Gateway preflight rebuilds the evidence client after pinning.
 Add `"errors"` and `"net/http"` to your imports:
 

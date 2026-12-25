@@ -1,6 +1,6 @@
 import { Buffer } from 'buffer';
 import nacl from 'tweetnacl';
-import type { E2eeModelKey, E2eeV4EndpointPath } from '../types/e2ee';
+import type { ClassicalE2eeModelKey, E2eeV4EndpointPath } from '../types/e2ee';
 import type { SecureChatJsonObject } from '../types/inference-client';
 import { hexToBuffer, utf8 } from '../utils/common';
 import {
@@ -50,7 +50,7 @@ const RESPONSE_FRAME_HEADER_BYTES = 4;
 const AUTH_TAG_BYTES = 16;
 const SHARED_SECRET_BYTES = 32;
 
-const STREAM_ENDPOINTS = new Set<string>([
+export const STREAM_ENDPOINTS = new Set<string>([
   '/v1/chat/completions',
   '/v1/completions',
 ]);
@@ -64,7 +64,7 @@ const ALLOWED_OUTER_METADATA_KEYS = new Set<string>([
   'usage',
 ]);
 
-function validateV4OuterEnvelope(
+export function validateV4OuterEnvelope(
   obj: SecureChatJsonObject,
   allowedCiphertextKeys: readonly string[],
   isSse: boolean,
@@ -214,7 +214,7 @@ export function paddedFrameLen(unpaddedLen: number, minBlock: number): number {
 }
 
 export type BuildE2eeV4RequestAadParams = {
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly endpointPath: string;
   readonly outerModel: string;
   readonly outerStream: boolean;
@@ -244,7 +244,7 @@ export function buildE2eeV4RequestAad({
 export type DeriveE2eeV4ResponseKeyParams = {
   readonly sharedSecret: Uint8Array;
   readonly responseSalt: Uint8Array;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly requestNonce: Uint8Array;
 };
 
@@ -280,7 +280,7 @@ export function deriveE2eeV4ResponseKey({
 }
 
 export type BuildE2eeV4ResponseAadParams = {
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly requestNonce: Uint8Array;
   readonly responseSalt: Uint8Array;
   readonly endpointPath: string;
@@ -443,7 +443,7 @@ export type EncryptE2eeV4RequestParams = {
   readonly body: SecureChatJsonObject;
   readonly rawBodyBytes?: Uint8Array;
   readonly endpointPath: E2eeV4EndpointPath;
-  readonly modelKey: E2eeModelKey;
+  readonly modelKey: ClassicalE2eeModelKey;
   readonly clientKeyPair: E2eeClientKeyPair;
   readonly clientUnixSecs?: number | bigint;
   readonly requestNonce?: Uint8Array;
@@ -541,7 +541,7 @@ export function encryptE2eeV4Request({
 export type EncryptE2eeV4BlobParams = {
   readonly payload: SecureChatJsonObject;
   readonly rawPayloadBytes?: Uint8Array;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly responseSalt: Uint8Array;
@@ -603,7 +603,7 @@ export function encryptE2eeV4Blob({
 
 export type DecryptE2eeV4PayloadParams = {
   readonly ciphertext: string;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly endpointPath: string;
@@ -705,7 +705,7 @@ export function decryptE2eeV4Payload({
 
 export type DecryptE2eeV4ResponseParams = {
   readonly body: SecureChatJsonObject;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly endpointPath: string;
@@ -774,7 +774,7 @@ function formatSseDataRecord(rawText: string): string {
 }
 
 export type CreateE2eeV4SseTransformParams = {
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ClassicalE2eeModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly endpointPath: string;

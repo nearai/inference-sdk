@@ -230,6 +230,8 @@ class AttestationClient:
                 'api.invalid_input',
                 {'field': 'key_mode', 'reason': 'unsupported_value'},
             )
+        if signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+            key_mode = 'ephemeral'
         if key_mode == 'ephemeral' and signing_algo is None:
             signing_algo = 'ed25519'
 
@@ -510,6 +512,7 @@ def _map_model_attestation(
         reported_quote_data=raw.report_data,
         nvidia_payload=raw.nvidia_payload,
         signing_public_key=raw.signing_public_key,
+        encryption_public_key=raw.encryption_public_key,
         reported_model_name=raw.model_name,
         key_mode=raw.key_mode,
         compose_manager_attestation=(
@@ -534,6 +537,7 @@ def _map_gateway_attestation(
     ohttp_attestation: OhttpAttestation | None = None,
 ) -> GatewayAttestation:
     return GatewayAttestation(
+        signing_public_key=raw.signing_public_key,
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
         signer=_api_signer(raw.signing_algo, raw.signing_address, label),
         intel_quote=raw.intel_quote,
@@ -692,7 +696,9 @@ def _validate_input_signing_address(
         valid_lengths = (20, 32)
         expected = 'a 20- or 32-byte hexadecimal signing address'
     else:
-        expected_length = 20 if algorithm == 'ecdsa' else 32
+        expected_length = (
+            20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64
+        )
         valid_lengths = (expected_length,)
         expected = f'{expected_length}-byte hexadecimal signing address'
     if len(address_bytes) not in valid_lengths:
@@ -715,7 +721,9 @@ def _input_hex_to_bytes(value: str, field: str) -> bytes:
 def _validate_api_signing_address(
     address: str, algorithm: SigningAlgo, label: str
 ) -> None:
-    expected_bytes = 20 if algorithm == 'ecdsa' else 32
+    expected_bytes = (
+        20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64
+    )
     if len(_api_hex_to_bytes(address, label)) != expected_bytes:
         raise _invalid_response(
             label, f'{expected_bytes}-byte hexadecimal signing address', address
