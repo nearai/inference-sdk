@@ -2,16 +2,17 @@ import asyncio
 import os
 import sys
 
-from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk import DEFAULT_NEAR_AI_CLOUD_BASE_URL, InferenceClient
 
-BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
+BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
     chat = '--chat' in sys.argv[1:]
+    api_key = os.environ['NEARAI_API_KEY'] if chat else None
     async with InferenceClient(
-        api_key=os.environ['NEARAI_API_KEY'] if chat else None,
+        api_key=api_key,
         base_url=BASE_URL,
         golden_measurements=True,
     ) as client:

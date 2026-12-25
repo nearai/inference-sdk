@@ -34,7 +34,9 @@ MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
-    api_key = os.environ['NEARAI_API_KEY'] if '--chat' in sys.argv[1:] else None
+    chat = '--chat' in sys.argv[1:]
+    api_key = os.environ['NEARAI_API_KEY'] if chat else None
+
     materials = await fetch_attestation_materials()
     gateway, models = await verify_attestations_offline(materials)
 
@@ -45,8 +47,6 @@ async def main() -> None:
     if api_key is None:
         return
 
-    # This separate Chat request does not pin a particular verified model.
-    # Its signature identifies the signer of the captured bytes.
     receipt, signature = await fetch_response_materials(api_key, gateway)
     verified = await verify_response(
         receipt, gateway=gateway, models=models, signature=signature

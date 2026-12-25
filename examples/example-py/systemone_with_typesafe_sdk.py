@@ -1,16 +1,14 @@
-"""Use the TypeSafe SDK through NEAR's verified transport."""
-
 import asyncio
 import os
 from urllib.parse import urljoin, urlsplit
 
-from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk import DEFAULT_NEAR_AI_CLOUD_BASE_URL, InferenceClient
 from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy, Score
 
 
 async def main() -> None:
     api_key = os.environ['NEARAI_API_KEY']
-    base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
+    base_url = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
     model = os.environ['NEARAI_MODEL']
     if not urlsplit(base_url).path.rstrip('/').endswith('/v1'):
         raise ValueError(
@@ -19,7 +17,7 @@ async def main() -> None:
 
     async with (
         asyncio.timeout(120),
-        InferenceClient(api_key, base_url=base_url) as inference,
+        InferenceClient(api_key=api_key, base_url=base_url) as inference,
         AsyncTypeSafeClient(
             api_key=api_key,
             base_url=urljoin(inference.base_url, '../'),

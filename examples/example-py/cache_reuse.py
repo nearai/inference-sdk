@@ -18,6 +18,7 @@ from nearai_inference_sdk import (
     verify_deployment,
 )
 
+BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
@@ -31,7 +32,7 @@ async def main() -> None:
     golden_measurements = create_default_golden_measurements_verifier()
 
     shared = {
-        'base_url': os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL),
+        'base_url': BASE_URL,
         'gateway_verification': GatewayVerificationOptions(
             verifiers=GatewayAttestationVerifiers(cpu=cpu)
         ),

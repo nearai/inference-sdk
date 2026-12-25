@@ -1,9 +1,31 @@
-use example_rs::utils::{gateway, nonempty_env, Result, MODEL};
+use example_rs::utils::{base_url, Result};
 use nearai_inference_sdk::*;
 
-async fn verify(model: &str) -> Result<()> {
+#[tokio::main]
+async fn main() -> Result<()> {
+    let selected = std::env::var("NEARAI_MODEL").unwrap_or_default();
+    let models = if selected.is_empty() {
+        vec!["z-ai/glm-5.3-flash", "deepseek-ai/DeepSeek-V4.1-Flash-1214"]
+    } else {
+        vec![selected.as_str()]
+    };
+
+    let mut failed = false;
+    for model in models {
+        if let Err(error) = verify_model(model).await {
+            eprintln!("Attestation rejected for {model}: {error}");
+            failed = true;
+        }
+    }
+    if failed {
+        return Err("One or more model checks failed".into());
+    }
+    Ok(())
+}
+
+async fn verify_model(model: &str) -> Result<()> {
     let cloud = CloudApiOptions {
-        base_url: gateway(),
+        base_url: base_url(),
         ..Default::default()
     };
     let fetched =
@@ -15,38 +37,25 @@ async fn verify(model: &str) -> Result<()> {
         let collateral =
             fetch_model_collateral(report, &fetched.client_binding, &HardwareSources::default())
                 .await?;
-        let checked = verify_model_attestation(
+        let verified = verify_model_attestation(
             report,
             &fetched.client_binding,
             ModelAttestationOptions::offline(&collateral),
             ModelAttestationVerifiers::default(),
         )
         .await?;
+        let cpu = match collateral.cpu {
+            CpuCollateral::Intel(_) => "intel",
+            CpuCollateral::Amd(_) => "amd",
+            _ => "unknown",
+        };
         println!(
-            "{model}    TCB {:?}    GPU {:?}    Compose Manager verified {}",
-            checked.evidence.tcb_status,
-            checked.gpu_evidence,
-            checked.evidence.deployment.compose_manager.is_some()
+            "{model}: CPU {cpu}, TCB {:?}, GPU {:?}, Compose Manager verified: {}",
+            verified.evidence.tcb_status,
+            verified.gpu_evidence,
+            verified.evidence.deployment.compose_manager.is_some()
         );
-        println!("{:#?}", checked.evidence.deployment.runtime_measurements);
-    }
-    Ok(())
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
-    if let Some(model) = nonempty_env("NEARAI_MODEL") {
-        return verify(&model).await;
-    }
-    let mut failed = false;
-    for model in [MODEL, "deepseek-ai/DeepSeek-V4.1-Flash-1214"] {
-        if let Err(error) = verify(model).await {
-            eprintln!("Attestation rejected for {model}: {error}");
-            failed = true;
-        }
-    }
-    if failed {
-        return Err("One or more model checks failed".into());
+        println!("{:#?}", verified.evidence.deployment.runtime_measurements);
     }
     Ok(())
 }

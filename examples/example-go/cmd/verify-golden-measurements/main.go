@@ -5,10 +5,9 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"os"
 
+	"example.com/nearai-inference-example/internal/utils"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
 )
 
 func main() {
@@ -22,21 +21,19 @@ func main() {
 func run(ctx context.Context, chat bool) error {
 	var apiKey string
 	if chat {
-		apiKey = os.Getenv("NEARAI_API_KEY")
-		if apiKey == "" {
-			return fmt.Errorf("NEARAI_API_KEY is required for Chat")
+		var err error
+		apiKey, err = utils.APIKey()
+		if err != nil {
+			return err
 		}
 	}
-	model := os.Getenv("NEARAI_MODEL")
-	if model == "" {
-		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-	}
+	model := utils.ModelOr("deepseek-ai/DeepSeek-V4.1-Flash-1017")
 	verifier, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		return err
 	}
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-		ClientOptions:      nearai.ClientOptions{APIKey: apiKey, BaseURL: os.Getenv("NEARAI_BASE_URL")},
+		ClientOptions:      nearai.ClientOptions{APIKey: apiKey, BaseURL: utils.BaseURL()},
 		GoldenMeasurements: verifier,
 	})
 	if err != nil {
@@ -56,11 +53,7 @@ func run(ctx context.Context, chat bool) error {
 		return nil
 	}
 
-	completion, err := client.Chat.Completions.New(ctx, nearai.ChatCompletionsNewParams{
-		Model:               model,
-		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
-		MaxCompletionTokens: openai.Int(1024),
-	})
+	completion, err := client.Chat.Completions.New(ctx, utils.ChatParams(model))
 	if err != nil {
 		return err
 	}

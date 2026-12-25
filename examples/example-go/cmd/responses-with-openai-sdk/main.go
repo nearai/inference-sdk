@@ -1,4 +1,3 @@
-// Responses creation through the official OpenAI Go client and verified transport.
 package main
 
 import (
@@ -7,54 +6,83 @@ import (
 	"log"
 	"time"
 
-	"example.com/nearai-inference-example/internal/demo"
+	"example.com/nearai-inference-example/internal/utils"
 	nearai "github.com/nearai/inference-sdk/go"
-	openai "github.com/openai/openai-go/v3"
-	openaioption "github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
 	"github.com/openai/openai-go/v3/responses"
 )
 
-func run() error {
-	c, err := demo.ConfigurationForModel("z-ai/glm-5.3-flash")
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	apiKey, err := utils.APIKey()
 	if err != nil {
 		return err
 	}
-
+	model := utils.ModelOr("z-ai/glm-5.3-flash")
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
+		ClientOptions: nearai.ClientOptions{APIKey: apiKey, BaseURL: utils.BaseURL()},
 	})
 	if err != nil {
 		return err
 	}
 	defer client.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	api := openai.NewClient(
-		openaioption.WithAPIKey(c.Key),
-		openaioption.WithBaseURL(client.BaseURL()),
-		openaioption.WithHTTPClient(client.HTTPClient()),
-		openaioption.WithMaxRetries(0),
-	)
-	request := responses.ResponseNewParams{
-		Model:           c.Model,
-		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word ok.")},
-		Store:           openai.Bool(false),
-		MaxOutputTokens: openai.Int(1024),
-	}
-	response, err := api.Responses.New(ctx, request)
-	if err != nil {
-		return err
-	}
-	receipt, err := client.VerifyResponse(ctx, response.ID)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Verified %s response.\n", receipt.SignatureKind)
-	fmt.Println(response.OutputText())
 
-	stream := api.Responses.NewStreaming(ctx, request)
+	api := openai.NewClient(
+		option.WithAPIKey(apiKey),
+		option.WithBaseURL(client.BaseURL()),
+		option.WithHTTPClient(client.HTTPClient()),
+		option.WithMaxRetries(0),
+	)
+
+	params := responses.ResponseNewParams{
+		Model:           model,
+		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String("Reply with the word ok.")},
+		MaxOutputTokens: openai.Int(1024),
+		Store:           openai.Bool(false),
+	}
+
+	if err := runNonStreamingExample(ctx, &api, client, params); err != nil {
+		return err
+	}
+	return runStreamingExample(ctx, &api, client, params)
+}
+
+func runNonStreamingExample(
+	ctx context.Context,
+	api *openai.Client,
+	client *nearai.InferenceClient,
+	params responses.ResponseNewParams,
+) error {
+	response, err := api.Responses.New(ctx, params)
+	if err != nil {
+		return err
+	}
+	verified, err := client.VerifyResponse(ctx, response.ID)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
+	fmt.Println(response.OutputText())
+	return nil
+}
+
+func runStreamingExample(
+	ctx context.Context,
+	api *openai.Client,
+	client *nearai.InferenceClient,
+	params responses.ResponseNewParams,
+) error {
+	stream := api.Responses.NewStreaming(ctx, params)
 	defer stream.Close()
-	id := ""
+	var id string
 	for stream.Next() {
 		event := stream.Current()
 		if event.Type == "response.created" {
@@ -65,23 +93,16 @@ func run() error {
 		}
 	}
 	fmt.Println()
-	if err = stream.Err(); err != nil {
+	if err := stream.Err(); err != nil {
 		return err
 	}
 	if id == "" {
 		return fmt.Errorf("stream returned no response ID")
 	}
-	// Verify the receipt after consuming the complete stream.
-	receipt, err = client.VerifyResponse(ctx, id)
+	verified, err := client.VerifyResponse(ctx, id)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Verified %s streaming response.\n", receipt.SignatureKind)
+	fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
 	return nil
-}
-
-func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
-	}
 }

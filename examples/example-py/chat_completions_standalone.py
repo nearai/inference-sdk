@@ -72,8 +72,7 @@ async def run_non_streaming_example(
         http_client=options.http_client,
     )
     print(f'Verified {verified.signature_kind} response.')
-    if completion.choices:
-        print(completion.choices[0].message.content or '')
+    print((completion.choices[0].message.content or '') if completion.choices else '')
 
 
 async def run_streaming_example(

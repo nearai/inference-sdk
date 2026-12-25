@@ -1,4 +1,3 @@
-// Official Anthropic SDK with Gateway preflight and JSON/SSE receipt verification.
 package main
 
 import (
@@ -8,87 +7,109 @@ import (
 	"strings"
 	"time"
 
-	"example.com/nearai-inference-example/internal/demo"
-	ant "github.com/anthropics/anthropic-sdk-go/v2"
-	antoption "github.com/anthropics/anthropic-sdk-go/v2/option"
+	"example.com/nearai-inference-example/internal/utils"
+	anthropic "github.com/anthropics/anthropic-sdk-go/v2"
+	"github.com/anthropics/anthropic-sdk-go/v2/option"
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
-func run() error {
-	c, err := demo.ConfigurationForModel("anthropic/claude-haiku-4-5")
+func main() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	if err := run(ctx); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context) error {
+	apiKey, err := utils.APIKey()
 	if err != nil {
 		return err
 	}
-
-	inference, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
+	model := utils.ModelOr("anthropic/claude-haiku-4-5")
+	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+		ClientOptions: nearai.ClientOptions{APIKey: apiKey, BaseURL: utils.BaseURL()},
 	})
 	if err != nil {
 		return err
 	}
-	defer inference.Close()
-	client := ant.NewClient(
-		antoption.WithAPIKey(c.Key),
-		// The official SDK appends /v1/messages to this API root.
-		antoption.WithBaseURL(strings.TrimSuffix(inference.BaseURL(), "v1/")),
-		antoption.WithHTTPClient(inference.HTTPClient()),
-		antoption.WithMaxRetries(0),
+	defer client.Close()
+
+	api := anthropic.NewClient(
+		option.WithAPIKey(apiKey),
+		// Anthropic appends /v1/messages to the API root.
+		option.WithBaseURL(strings.TrimSuffix(client.BaseURL(), "v1/")),
+		option.WithHTTPClient(client.HTTPClient()),
+		option.WithMaxRetries(0),
 	)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	request := ant.MessageNewParams{
-		Model:     ant.Model(c.Model),
-		MaxTokens: 128,
-		Messages: []ant.MessageParam{
-			ant.NewUserMessage(ant.NewTextBlock("Reply with the word ok.")),
+
+	params := anthropic.MessageNewParams{
+		Model: anthropic.Model(model),
+		Messages: []anthropic.MessageParam{
+			anthropic.NewUserMessage(anthropic.NewTextBlock("Reply with the word ok.")),
 		},
+		MaxTokens: 128,
 	}
-	message, err := client.Messages.New(ctx, request)
+
+	if err := runNonStreamingExample(ctx, &api, client, params); err != nil {
+		return err
+	}
+	return runStreamingExample(ctx, &api, client, params)
+}
+
+func runNonStreamingExample(
+	ctx context.Context,
+	api *anthropic.Client,
+	client *nearai.InferenceClient,
+	params anthropic.MessageNewParams,
+) error {
+	response, err := api.Messages.New(ctx, params)
 	if err != nil {
 		return err
 	}
-	receipt, err := inference.VerifyResponse(ctx, message.ID)
+	verified, err := client.VerifyResponse(ctx, response.ID)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Verified %s response.\n", receipt.SignatureKind)
-	for _, block := range message.Content {
+	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
+	for _, block := range response.Content {
 		if block.Type == "text" {
 			fmt.Print(block.Text)
 		}
 	}
 	fmt.Println()
+	return nil
+}
 
-	stream := client.Messages.NewStreaming(ctx, request)
+func runStreamingExample(
+	ctx context.Context,
+	api *anthropic.Client,
+	client *nearai.InferenceClient,
+	params anthropic.MessageNewParams,
+) error {
+	stream := api.Messages.NewStreaming(ctx, params)
 	defer stream.Close()
-	var messageID string
-	// Display deltas as they arrive; verify the receipt after stream completion.
+	var id string
 	for stream.Next() {
 		event := stream.Current()
+		if event.Type == "message_start" {
+			id = event.Message.ID
+		}
 		if event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
 			fmt.Print(event.Delta.Text)
-		}
-		if event.Type == "message_start" {
-			messageID = event.Message.ID
 		}
 	}
 	fmt.Println()
 	if err := stream.Err(); err != nil {
 		return err
 	}
-	if messageID == "" {
+	if id == "" {
 		return fmt.Errorf("stream returned no response ID")
 	}
-	receipt, err = inference.VerifyResponse(ctx, messageID)
+	verified, err := client.VerifyResponse(ctx, id)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Verified %s streaming response.\n", receipt.SignatureKind)
+	fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
 	return nil
-}
-
-func main() {
-	if err := run(); err != nil {
-		log.Fatal(err)
-	}
 }

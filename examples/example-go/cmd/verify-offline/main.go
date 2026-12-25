@@ -5,58 +5,58 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"os"
 
+	"example.com/nearai-inference-example/internal/utils"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
 )
 
 func main() {
 	chat := flag.Bool("chat", false, "send a Chat request and verify the response offline")
 	flag.Parse()
+	if err := run(context.Background(), *chat); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context, chat bool) error {
 	var apiKey string
-	if *chat {
-		apiKey = os.Getenv("NEARAI_API_KEY")
-		if apiKey == "" {
-			log.Fatal("NEARAI_API_KEY is required for Chat")
+	if chat {
+		var err error
+		apiKey, err = utils.APIKey()
+		if err != nil {
+			return err
 		}
 	}
-	model := os.Getenv("NEARAI_MODEL")
-	if model == "" {
-		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-	}
-	ctx := context.Background()
-	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
+	model := utils.ModelOr("deepseek-ai/DeepSeek-V4.1-Flash-1017")
+	options := nearai.ClientOptions{BaseURL: utils.BaseURL()}
 
 	materials, err := fetchAttestationMaterials(ctx, model, options)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	gateway, models, err := verifyAttestationsOffline(ctx, materials)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 
 	// The verified reports determine which Compose files to download.
 	catalog, err := nearai.FetchGoldenMeasurementsCatalog(ctx, gateway, models)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	result, err := nearai.VerifyGoldenMeasurements(ctx, gateway, models, catalog)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Printf("%+v\n", result)
-	if !*chat {
-		return
+	if !chat {
+		return nil
 	}
 
-	// This unpinned request verifies the response signer independently.
-	// Checking the candidate reports above does not select a serving replica.
 	options.APIKey = apiKey
 	receipt, signature, err := fetchResponseMaterials(ctx, model, options, gateway.Signer.SigningAlgo)
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
 		Signature: signature,
@@ -64,9 +64,10 @@ func main() {
 		Models:    models,
 	})
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	fmt.Printf("Verified %s response offline.\n", verified.SignatureKind)
+	return nil
 }
 
 type modelInput struct {
@@ -144,11 +145,10 @@ func fetchResponseMaterials(
 	ctx context.Context, model string, options nearai.ClientOptions, algo nearai.SigningAlgo,
 ) (*nearai.ResponseReceipt, *nearai.CompletionSignature, error) {
 	receipt := nearai.NewResponseReceipt()
-	_, err := nearai.NewChatCompletion(ctx, nearai.ChatCompletionsNewParams{
-		Model:               model,
-		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
-		MaxCompletionTokens: openai.Int(1024),
-	}, nearai.ChatCompletionOptions{ClientOptions: options, Receipt: receipt})
+	_, err := nearai.NewChatCompletion(ctx, utils.ChatParams(model), nearai.ChatCompletionOptions{
+		ClientOptions: options,
+		Receipt:       receipt,
+	})
 	if err != nil {
 		return nil, nil, err
 	}

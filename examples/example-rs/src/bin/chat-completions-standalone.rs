@@ -1,4 +1,4 @@
-use example_rs::utils::*;
+use example_rs::utils::{api_key, base_url, chat_params, model_or, Result};
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::*;
 use std::io::{self, Write};
@@ -7,10 +7,9 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() -> Result<()> {
     let api_key = api_key()?;
-    let model = golden_model();
-    let base_url = gateway();
+    let model = model_or("deepseek-ai/DeepSeek-V4.1-Flash-1017");
+    let base_url = base_url();
 
-    // Verify once and explicitly reuse this deployment for both requests.
     let deployment_options = VerifyDeploymentOptions {
         base_url: base_url.clone(),
         golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
@@ -27,13 +26,16 @@ async fn main() -> Result<()> {
         golden_measurements.digest
     );
 
-    let GatewayTlsBinding::Attested { spki_fingerprint } = deployment.gateway.tls_binding.clone()
-    else {
-        return Err("Missing Gateway TLS binding".into());
+    let GatewayTlsBinding::Attested { spki_fingerprint } = &deployment.gateway.tls_binding else {
+        return Err("Missing verified Gateway TLS pin".into());
     };
+    if deployment.model_key.is_none() {
+        return Err("Missing verified model key".into());
+    }
+    let pinned = create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?;
     let connection = CloudApiOptions {
         base_url,
-        http_client: Some(create_pinned_tls_client(&[spki_fingerprint])?),
+        http_client: Some(pinned),
         ..CloudApiOptions::new(api_key)
     };
     let options = ChatCompletionOptions {
@@ -59,7 +61,7 @@ async fn run_non_streaming_example(
 ) -> Result<()> {
     let receipt = ResponseReceipt::new();
     let completion =
-        create_chat_completion(chat_params_for(model), options.with_receipt(&receipt)).await?;
+        create_chat_completion(chat_params(model), options.with_receipt(&receipt)).await?;
     let verified = verify_response(&receipt, verification).await?;
     println!("Verified {:?} response.", verified.signature_kind());
     println!(
@@ -78,8 +80,7 @@ async fn run_streaming_example(
 ) -> Result<()> {
     let receipt = ResponseReceipt::new();
     let mut stream =
-        create_chat_completion_stream(chat_params_for(model), options.with_receipt(&receipt))
-            .await?;
+        create_chat_completion_stream(chat_params(model), options.with_receipt(&receipt)).await?;
     // Streamed text is provisional until the stream ends and the receipt verifies.
     while let Some(chunk) = stream.try_next().await? {
         if let Some(text) = chunk["choices"][0]["delta"]["content"].as_str() {

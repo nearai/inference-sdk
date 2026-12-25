@@ -7,40 +7,48 @@ import (
 	"net/http"
 	"time"
 
-	"example.com/nearai-inference-example/internal/demo"
+	"example.com/nearai-inference-example/internal/utils"
 	nearai "github.com/nearai/inference-sdk/go"
-	"github.com/openai/openai-go/v3"
 )
 
 func main() {
-	c, err := demo.ConfigurationForModel("deepseek-ai/DeepSeek-V4.1-Flash-1017")
-	if err != nil {
-		log.Fatal(err)
-	}
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
-	if err := run(ctx, c); err != nil {
+	if err := run(ctx); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, c demo.Config) error {
+func run(ctx context.Context) error {
+	apiKey, err := utils.APIKey()
+	if err != nil {
+		return err
+	}
+	model := utils.ModelOr("deepseek-ai/DeepSeek-V4.1-Flash-1017")
+	baseURL := utils.BaseURL()
 	verifier, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		return err
 	}
-	deployment, err := nearai.VerifyDeployment(ctx, c.Model, nearai.VerifyDeploymentOptions{
-		ClientOptions:      nearai.ClientOptions{BaseURL: c.BaseURL},
+	deployment, err := nearai.VerifyDeployment(ctx, model, nearai.VerifyDeploymentOptions{
+		ClientOptions:      nearai.ClientOptions{BaseURL: baseURL},
 		GoldenMeasurements: verifier,
 	})
 	if err != nil {
 		return err
 	}
-	if deployment.GoldenMeasurements == nil || deployment.Gateway == nil || deployment.ModelKey == nil {
-		return fmt.Errorf("missing verified Gateway, model key or Golden Measurements result")
+	golden := deployment.GoldenMeasurements
+	if golden == nil {
+		return fmt.Errorf("missing Golden Measurements result")
 	}
 	fmt.Printf("Verified the Gateway and %d model reports against Golden catalog %s.\n",
-		len(deployment.GoldenMeasurements.Models), deployment.GoldenMeasurements.Digest)
+		len(golden.Models), golden.Digest)
+	if deployment.Gateway == nil || deployment.Gateway.SPKIFingerprint == "" {
+		return fmt.Errorf("missing verified Gateway TLS pin")
+	}
+	if deployment.ModelKey == nil {
+		return fmt.Errorf("missing verified model key")
+	}
 
 	// Pin both inference and signature lookups to the verified Gateway.
 	pinned, err := nearai.NewPinnedTransport(nil, deployment.Gateway.SPKIFingerprint)
@@ -49,61 +57,59 @@ func run(ctx context.Context, c demo.Config) error {
 	}
 	defer pinned.CloseIdleConnections()
 	connection := nearai.ClientOptions{
-		APIKey: c.Key, BaseURL: c.BaseURL, HTTPClient: &http.Client{Transport: pinned},
-	}
-	params := nearai.ChatCompletionsNewParams{
-		Model:               c.Model,
-		MaxCompletionTokens: openai.Int(1024),
-		Messages:            []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Reply with the word ok.")},
+		APIKey:     apiKey,
+		BaseURL:    baseURL,
+		HTTPClient: &http.Client{Transport: pinned},
 	}
 
-	chat := nearai.ChatCompletionOptions{
+	options := nearai.ChatCompletionOptions{
 		ClientOptions: connection,
 		E2EE:          true,
 		ModelKey:      deployment.ModelKey,
 	}
-	verify := nearai.VerifyResponseOptions{
+	verification := nearai.VerifyResponseOptions{
 		ClientOptions: connection,
 		Gateway:       deployment.Gateway,
 		Models:        deployment.Models,
 	}
 
-	if err := runNonStreamingExample(ctx, params, chat, verify); err != nil {
+	if err := runNonStreamingExample(ctx, model, options, verification); err != nil {
 		return err
 	}
-	return runStreamingExample(ctx, params, chat, verify)
+	return runStreamingExample(ctx, model, options, verification)
 }
 
 func runNonStreamingExample(
 	ctx context.Context,
-	params nearai.ChatCompletionsNewParams,
-	chat nearai.ChatCompletionOptions,
-	verify nearai.VerifyResponseOptions,
+	model string,
+	options nearai.ChatCompletionOptions,
+	verification nearai.VerifyResponseOptions,
 ) error {
-	chat.Receipt = nearai.NewResponseReceipt()
-	completion, err := nearai.NewChatCompletion(ctx, params, chat)
+	options.Receipt = nearai.NewResponseReceipt()
+	completion, err := nearai.NewChatCompletion(ctx, utils.ChatParams(model), options)
 	if err != nil {
 		return err
 	}
-	verified, err := nearai.VerifyResponse(ctx, chat.Receipt, verify)
+	verified, err := nearai.VerifyResponse(ctx, options.Receipt, verification)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
 	if len(completion.Choices) > 0 {
-		fmt.Println(completion.Choices[0].Message.Content)
+		fmt.Print(completion.Choices[0].Message.Content)
 	}
+	fmt.Println()
 	return nil
 }
 
 func runStreamingExample(
 	ctx context.Context,
-	params nearai.ChatCompletionsNewParams,
-	chat nearai.ChatCompletionOptions,
-	verify nearai.VerifyResponseOptions,
+	model string,
+	options nearai.ChatCompletionOptions,
+	verification nearai.VerifyResponseOptions,
 ) error {
-	chat.Receipt = nearai.NewResponseReceipt()
-	stream := nearai.NewChatCompletionStreaming(ctx, params, chat)
+	options.Receipt = nearai.NewResponseReceipt()
+	stream := nearai.NewChatCompletionStreaming(ctx, utils.ChatParams(model), options)
 	defer stream.Close()
 	// Streamed text is provisional until the stream ends and the receipt verifies.
 	for stream.Next() {
@@ -111,12 +117,12 @@ func runStreamingExample(
 			fmt.Print(choices[0].Delta.Content)
 		}
 	}
+	fmt.Println()
 	if err := stream.Err(); err != nil {
 		return err
 	}
-	fmt.Println()
 
-	verified, err := nearai.VerifyResponse(ctx, chat.Receipt, verify)
+	verified, err := nearai.VerifyResponse(ctx, options.Receipt, verification)
 	if err != nil {
 		return err
 	}

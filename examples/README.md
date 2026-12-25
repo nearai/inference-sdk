@@ -67,7 +67,7 @@ deployment check. The verified model key carries them into each request.
 | --- | --- | --- |
 | [TypeScript](example-js/chat-completions.ts) | `signingAlgo: 'ml-dsa-65'` | [`modelKeyMode: 'ephemeral'`](example-js/chat-completions-standalone.ts) |
 | [Python](example-py/chat_completions.py) | `signing_algo='ml-dsa-65'` | [`model_key_mode='ephemeral'`](example-py/chat_completions_standalone.py) |
-| [Go](example-go/internal/demo/demo.go) | `SigningAlgo: nearai.MLDSA65` | [`ModelKeyMode: "ephemeral"`](example-go/cmd/chat-completions-standalone/main.go) |
+| [Go](example-go/cmd/chat-completions/main.go) | `SigningAlgo: nearai.MLDSA65` | [`ModelKeyMode: "ephemeral"`](example-go/cmd/chat-completions-standalone/main.go) |
 | [Rust](example-rs/src/bin/chat-completions.rs) | `signing_algo: SigningAlgo::MlDsa65` | [`model_key_mode: Some(ModelKeyMode::Ephemeral)`](example-rs/src/bin/chat-completions-standalone.rs) |
 
 For ML-DSA-87, change the algorithm suffix from `65` to `87`.

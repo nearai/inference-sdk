@@ -1,11 +1,27 @@
 import asyncio
 import os
 
-from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk import DEFAULT_NEAR_AI_CLOUD_BASE_URL, InferenceClient
 from openai import AsyncOpenAI
 
-BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
+BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
+
+
+async def main() -> None:
+    api_key = os.environ['NEARAI_API_KEY']
+    async with (
+        asyncio.timeout(120),
+        InferenceClient(api_key=api_key, base_url=BASE_URL) as inference_client,
+        AsyncOpenAI(
+            api_key=api_key,
+            base_url=inference_client.base_url,
+            http_client=inference_client.httpx2_client,
+            max_retries=0,
+        ) as api,
+    ):
+        await run_non_streaming_example(api, inference_client)
+        await run_streaming_example(api, inference_client)
 
 
 async def run_non_streaming_example(
@@ -33,7 +49,7 @@ async def run_streaming_example(
         stream=True,
     )
     response_id = None
-    # Stream text as it arrives; verify the receipt after full consumption.
+    # Verify the receipt after reading the full stream.
     async with stream:
         async for event in stream:
             if event.type == 'response.created':
@@ -45,22 +61,6 @@ async def run_streaming_example(
         raise RuntimeError('Stream returned no response ID')
     verified = await inference_client.verify_response(response_id)
     print(f'Verified {verified.signature_kind} streaming response.')
-
-
-async def main() -> None:
-    api_key = os.environ['NEARAI_API_KEY']
-    async with (
-        asyncio.timeout(120),
-        InferenceClient(api_key, base_url=BASE_URL) as inference_client,
-        AsyncOpenAI(
-            api_key=api_key,
-            base_url=inference_client.base_url,
-            http_client=inference_client.httpx2_client,
-            max_retries=0,
-        ) as api,
-    ):
-        await run_non_streaming_example(api, inference_client)
-        await run_streaming_example(api, inference_client)
 
 
 if __name__ == '__main__':

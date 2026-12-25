@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"log"
-	"os"
 
+	"example.com/nearai-inference-example/internal/utils"
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
@@ -15,10 +15,7 @@ func main() {
 }
 
 func run(ctx context.Context) error {
-	model := os.Getenv("NEARAI_MODEL")
-	if model == "" {
-		model = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-	}
+	model := utils.ModelOr("deepseek-ai/DeepSeek-V4.1-Flash-1017")
 
 	// Both clients and standalone deployment checks share the same verifier caches.
 	cpu := nearai.CPUVerifiers{
@@ -26,16 +23,16 @@ func run(ctx context.Context) error {
 		AMD:   nearai.CreateDefaultAMDCPUVerifier(),
 	}
 	gpu := nearai.GPUVerifiers{NVIDIA: nearai.CreateDefaultNVIDIAGPUVerifier()}
-	golden, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
+	goldenMeasurements, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		return err
 	}
 
 	options := nearai.InferenceOptions{
-		ClientOptions:       nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")},
+		ClientOptions:       nearai.ClientOptions{BaseURL: utils.BaseURL()},
 		GatewayVerification: nearai.GatewayVerificationOptions{CPU: cpu},
 		ModelVerification:   nearai.ModelVerificationOptions{CPU: cpu, GPU: gpu},
-		GoldenMeasurements:  golden,
+		GoldenMeasurements:  goldenMeasurements,
 	}
 
 	clientA, err := nearai.NewInferenceClient(options)
@@ -60,7 +57,7 @@ func run(ctx context.Context) error {
 		ClientOptions:       options.ClientOptions,
 		GatewayVerification: options.GatewayVerification,
 		ModelVerification:   options.ModelVerification,
-		GoldenMeasurements:  golden,
+		GoldenMeasurements:  goldenMeasurements,
 	}
 	for range 2 {
 		if _, err := nearai.VerifyDeployment(ctx, model, deploymentOptions); err != nil {

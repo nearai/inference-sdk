@@ -1,4 +1,4 @@
-use example_rs::utils::{api_key, chat_params_for, gateway, golden_model, Result};
+use example_rs::utils::{api_key, base_url, chat_params, model_or, Result};
 use nearai_inference_sdk::*;
 
 #[tokio::main]
@@ -6,10 +6,10 @@ async fn main() -> Result<()> {
     let chat = std::env::args().any(|arg| arg == "--chat");
     let chat_key = if chat { Some(api_key()?) } else { None };
     let cloud = CloudApiOptions {
-        base_url: gateway(),
+        base_url: base_url(),
         ..Default::default()
     };
-    let model = golden_model();
+    let model = model_or("deepseek-ai/DeepSeek-V4.1-Flash-1017");
     let materials = fetch_attestation_materials(&model, &cloud).await?;
     let (gateway, models) = verify_attestations_offline(materials).await?;
 
@@ -20,26 +20,25 @@ async fn main() -> Result<()> {
     let result = verify_golden_measurements(&gateway, &models, Some(&catalog)).await?;
     println!("{result:#?}");
 
-    // This separate Chat call checks the receipt signer. It does not pin a model replica.
-    if let Some(key) = chat_key {
-        let connection = CloudApiOptions {
-            api_key: Some(key),
-            ..cloud
-        };
-        let (receipt, signature) =
-            fetch_response_materials(&model, &connection, gateway.evidence.signer.signing_algo)
-                .await?;
-        let verified = verify_response(
-            &receipt,
-            VerifyResponseOptions {
-                signature: SignatureSource::Offline(&signature),
-                gateway: &gateway,
-                models: &models,
-            },
-        )
-        .await?;
-        println!("Verified {:?} response offline.", verified.signature_kind());
-    }
+    let Some(key) = chat_key else {
+        return Ok(());
+    };
+    let connection = CloudApiOptions {
+        api_key: Some(key),
+        ..cloud
+    };
+    let (receipt, signature) =
+        fetch_response_materials(&model, &connection, gateway.evidence.signer.signing_algo).await?;
+    let verified = verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            signature: SignatureSource::Offline(&signature),
+            gateway: &gateway,
+            models: &models,
+        },
+    )
+    .await?;
+    println!("Verified {:?} response offline.", verified.signature_kind());
     Ok(())
 }
 
@@ -113,7 +112,7 @@ async fn fetch_response_materials(
         receipt: Some(&receipt),
         ..Default::default()
     };
-    create_chat_completion(chat_params_for(model), options).await?;
+    create_chat_completion(chat_params(model), options).await?;
     let signature = fetch_completion_signature(
         cloud,
         CompletionSignatureQuery {

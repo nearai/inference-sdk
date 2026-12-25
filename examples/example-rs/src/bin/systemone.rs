@@ -1,14 +1,25 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use example_rs::utils::*;
+use example_rs::utils::{api_key, base_url, Result};
 use nearai_inference_sdk::*;
 use serde_json::json;
 
+#[tokio::main]
+async fn main() -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(120), run()).await?
+}
+
 async fn run() -> Result<()> {
-    let model = nonempty_env("NEARAI_MODEL").ok_or("NEARAI_MODEL is required")?;
-    let image_path = nonempty_env("NEARAI_IMAGE_PATH");
+    let api_key = api_key()?;
+    let model = std::env::var("NEARAI_MODEL")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .ok_or("NEARAI_MODEL is required")?;
+    let image_path = std::env::var("NEARAI_IMAGE_PATH")
+        .ok()
+        .filter(|value| !value.is_empty());
     let client = InferenceClient::with_options(InferenceClientOptions {
-        api_key: Some(api_key()?),
-        base_url: gateway(),
+        api_key: Some(api_key),
+        base_url: base_url(),
         ..Default::default()
     })?;
     let mut request = SystemOneParams {
@@ -79,10 +90,10 @@ async fn run() -> Result<()> {
         .into();
     }
     let result = client.system_one(&request).await?;
-    let receipt = client.verify_response(&result.decision_id).await?;
+    let verified = client.verify_response(&result.decision_id).await?;
     println!(
         "Verified {:?} receipt {}.",
-        receipt.signature_kind(),
+        verified.signature_kind(),
         result.decision_id
     );
     println!(
@@ -90,8 +101,4 @@ async fn run() -> Result<()> {
         serde_json::to_string_pretty(&json!({"answers": result.answers, "usage": result.usage}))?
     );
     Ok(())
-}
-#[tokio::main]
-async fn main() -> Result<()> {
-    tokio::time::timeout(std::time::Duration::from_secs(120), run()).await?
 }

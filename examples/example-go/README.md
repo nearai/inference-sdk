@@ -36,8 +36,6 @@ apply to both Chat examples.
 | [Messages with Anthropic](cmd/messages-with-anthropic-sdk/main.go) | `go run ./cmd/messages-with-anthropic-sdk` |
 | [System One](cmd/systemone/main.go) | `go run ./cmd/systemone` |
 
-`go run .` runs the OpenAI Chat example.
-
 ## Local checks
 
 ```sh

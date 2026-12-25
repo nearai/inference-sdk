@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 
+	"example.com/nearai-inference-example/internal/utils"
 	nearai "github.com/nearai/inference-sdk/go"
 )
 
@@ -27,25 +28,35 @@ func main() {
 }
 
 func verifyModel(ctx context.Context, model string) error {
-	options := nearai.ClientOptions{BaseURL: os.Getenv("NEARAI_BASE_URL")}
+	options := nearai.ClientOptions{BaseURL: utils.BaseURL()}
 	fetched, err := nearai.FetchModelAttestations(ctx, model, options, nearai.ModelAttestationFetchOptions{})
 	if err != nil {
 		return err
 	}
 	if len(fetched.Attestations) == 0 {
-		return fmt.Errorf("no attestation returned for %s", model)
+		return fmt.Errorf("no model attestation returned")
 	}
 	for _, report := range fetched.Attestations {
 		collateral, err := nearai.FetchModelCollateral(ctx, report, fetched.ClientBinding)
 		if err != nil {
 			return err
 		}
-		verified, err := nearai.VerifyModelAttestation(ctx, report, fetched.ClientBinding, nearai.ModelVerificationOptions{Collateral: collateral})
+		verified, err := nearai.VerifyModelAttestation(ctx, report, fetched.ClientBinding, nearai.ModelVerificationOptions{
+			Collateral: collateral,
+		})
 		if err != nil {
 			return err
 		}
-		fmt.Printf("%s: CPU %T, TCB %s, GPU %s, Compose Manager verified: %t\n%+v\n",
-			model, collateral.CPU, verified.TCBStatus, verified.GPUEvidence, verified.Deployment.ComposeManager != nil, verified.Deployment.RuntimeMeasurements)
+		cpu := "unknown"
+		switch collateral.CPU.(type) {
+		case *nearai.IntelTDXCollateral:
+			cpu = "intel"
+		case *nearai.AMDSNPCollateral:
+			cpu = "amd"
+		}
+		fmt.Printf("%s: CPU %s, TCB %s, GPU %s, Compose Manager verified: %t\n",
+			model, cpu, verified.TCBStatus, verified.GPUEvidence, verified.Deployment.ComposeManager != nil)
+		fmt.Printf("%+v\n", verified.Deployment.RuntimeMeasurements)
 	}
 	return nil
 }

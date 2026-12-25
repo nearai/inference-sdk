@@ -13,6 +13,24 @@ from nearai_inference_sdk import (
 )
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
+MODEL = os.environ.get('NEARAI_MODEL')
+
+
+async def main() -> None:
+    models = (
+        [MODEL]
+        if MODEL
+        else ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214']
+    )
+    failed = False
+    for model in models:
+        try:
+            await verify_model(model)
+        except (ApiError, VerificationError, RuntimeError) as error:
+            print(f'Attestation rejected for {model}: {error}', file=sys.stderr)
+            failed = True
+    if failed:
+        raise SystemExit(1)
 
 
 async def verify_model(model: str) -> None:
@@ -36,24 +54,6 @@ async def verify_model(model: str) -> None:
                 'compose_manager_verified': deployment.compose_manager is not None,
             }
         )
-
-
-async def main() -> None:
-    selected = os.environ.get('NEARAI_MODEL')
-    models = (
-        [selected]
-        if selected
-        else ['z-ai/glm-5.3-flash', 'deepseek-ai/DeepSeek-V4.1-Flash-1214']
-    )
-    failed = False
-    for model in models:
-        try:
-            await verify_model(model)
-        except (ApiError, VerificationError, RuntimeError) as error:
-            print(f'Attestation rejected for {model}: {error}', file=sys.stderr)
-            failed = True
-    if failed:
-        raise SystemExit(1)
 
 
 if __name__ == '__main__':

@@ -1,15 +1,18 @@
-"""System One decisions: verify captured bytes before using the answers."""
-
 import asyncio
 import os
 from pathlib import Path
 
-from nearai_inference_sdk import InferenceClient, SystemOneParams, typesafe
+from nearai_inference_sdk import (
+    DEFAULT_NEAR_AI_CLOUD_BASE_URL,
+    InferenceClient,
+    SystemOneParams,
+    typesafe,
+)
 
 
 async def main() -> None:
     api_key = os.environ['NEARAI_API_KEY']
-    base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
+    base_url = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
     model = os.environ['NEARAI_MODEL']
     image_path = os.environ.get('NEARAI_IMAGE_PATH')
 
@@ -44,7 +47,7 @@ async def main() -> None:
         }
     async with (
         asyncio.timeout(120),
-        InferenceClient(api_key, base_url=base_url) as client,
+        InferenceClient(api_key=api_key, base_url=base_url) as client,
     ):
         result = await client.system_one(**request)
         verified = await client.verify_response(result.decision_id)

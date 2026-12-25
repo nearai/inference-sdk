@@ -1,17 +1,34 @@
 import asyncio
 import os
 
-from nearai_inference_sdk import InferenceClient
+from nearai_inference_sdk import DEFAULT_NEAR_AI_CLOUD_BASE_URL, InferenceClient
 from openai import AsyncOpenAI
 
-BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
+BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
 
 
+async def main() -> None:
+    api_key = os.environ['NEARAI_API_KEY']
+    async with (
+        InferenceClient(
+            api_key=api_key, base_url=BASE_URL, e2ee=True
+        ) as inference_client,
+        AsyncOpenAI(
+            api_key=api_key,
+            base_url=inference_client.base_url,
+            http_client=inference_client.httpx2_client,
+            max_retries=0,
+        ) as api,
+    ):
+        await run_non_streaming_example(api, inference_client)
+        await run_streaming_example(api, inference_client)
+
+
 async def run_non_streaming_example(
-    openai_client: AsyncOpenAI, inference_client: InferenceClient
+    api: AsyncOpenAI, inference_client: InferenceClient
 ) -> None:
-    completion = await openai_client.chat.completions.create(
+    completion = await api.chat.completions.create(
         model=MODEL,
         messages=[{'role': 'user', 'content': 'Reply with the word ok.'}],
         max_completion_tokens=1024,
@@ -22,9 +39,9 @@ async def run_non_streaming_example(
 
 
 async def run_streaming_example(
-    openai_client: AsyncOpenAI, inference_client: InferenceClient
+    api: AsyncOpenAI, inference_client: InferenceClient
 ) -> None:
-    stream = await openai_client.chat.completions.create(
+    stream = await api.chat.completions.create(
         model=MODEL,
         messages=[{'role': 'user', 'content': 'Reply with the word ok.'}],
         max_completion_tokens=1024,
@@ -43,23 +60,6 @@ async def run_streaming_example(
         raise RuntimeError('Stream returned no completion ID')
     verified = await inference_client.verify_response(completion_id)
     print(f'Verified {verified.signature_kind} streaming response.')
-
-
-async def main() -> None:
-    api_key = os.environ['NEARAI_API_KEY']
-    async with (
-        InferenceClient(
-            api_key=api_key, base_url=BASE_URL, e2ee=True
-        ) as inference_client,
-        AsyncOpenAI(
-            api_key=api_key,
-            base_url=inference_client.base_url,
-            http_client=inference_client.httpx2_client,
-            max_retries=0,
-        ) as openai_client,
-    ):
-        await run_non_streaming_example(openai_client, inference_client)
-        await run_streaming_example(openai_client, inference_client)
 
 
 if __name__ == '__main__':

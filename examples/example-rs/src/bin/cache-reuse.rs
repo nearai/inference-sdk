@@ -1,22 +1,35 @@
-use example_rs::utils::*;
+use example_rs::utils::{base_url, model_or, Result};
 use nearai_inference_sdk::*;
 use std::sync::Arc;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Cloning the options shares the same verifier instances through Arc.
-    let mut shared = InferenceClientOptions {
-        base_url: gateway(),
-        golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
+    // Both clients and standalone calls share the same verifier instances.
+    let cpu: CpuVerifiers = CpuVerifiers {
+        intel: Some(Arc::new(DefaultIntelCpuVerifier::default())),
+        amd: Some(Arc::new(DefaultAmdCpuVerifier::default())),
+    };
+    let gpu: GpuVerifiers = GpuVerifiers {
+        nvidia: Some(Arc::new(DefaultNvidiaGpuVerifier::default())),
+    };
+    let golden_measurements = Arc::new(DefaultGoldenMeasurementsVerifier::default());
+
+    let shared = InferenceClientOptions {
+        base_url: base_url(),
+        gateway_verification: GatewayVerificationOptions {
+            cpu: cpu.clone(),
+            ..Default::default()
+        },
+        model_verification: ModelVerificationOptions {
+            cpu,
+            gpu,
+            ..Default::default()
+        },
+        golden_measurements: Some(golden_measurements),
         ..Default::default()
     };
-    let intel = Arc::new(DefaultIntelCpuVerifier::default());
-    shared.gateway_verification.cpu.intel = Some(intel.clone());
-    shared.model_verification.cpu.intel = Some(intel);
-    shared.model_verification.cpu.amd = Some(Arc::new(DefaultAmdCpuVerifier::default()));
-    shared.model_verification.gpu.nvidia = Some(Arc::new(DefaultNvidiaGpuVerifier::default()));
 
-    let model = golden_model();
+    let model = model_or("deepseek-ai/DeepSeek-V4.1-Flash-1017");
     let client_a = InferenceClient::with_options(shared.clone())?;
     let client_b = InferenceClient::with_options(shared.clone())?;
 
