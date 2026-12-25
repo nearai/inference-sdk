@@ -1,14 +1,14 @@
 //! Per-model sessions and pending lookups shared by one client's request handles.
 mod candidates;
+mod deployment;
 mod gateway;
-mod preflight;
 #[cfg(test)]
 pub(crate) mod tests;
 
 use candidates::select_model_index;
+pub use deployment::{AttestationVerificationResult, DeploymentEvidence};
 use gateway::create_session;
 pub(crate) use gateway::Session;
-pub use preflight::{AttestationVerificationResult, DeploymentEvidence};
 
 use crate::{cloud_api::CloudApiClient, utils::errors::protocol, *};
 use futures_util::{

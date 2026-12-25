@@ -395,7 +395,7 @@ func TestGoldenZeroTTLAndWrappedRefresh(t *testing.T) {
 func TestGoldenRequiresModelBeforeDownloadingOrCallingVerifier(t *testing.T) {
 	blockGoldenDownloads(t)
 	f := newFakeCloud(t)
-	if result, err := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(f.options())); err != nil || result.GoldenMeasurements != nil {
+	if result, err := VerifyDeployment(t.Context(), "canonical/model", testDeploymentOptions(f.options())); err != nil || result.GoldenMeasurements != nil {
 		t.Fatalf("expected Gateway-only deployment without Golden verification: %v", err)
 	}
 	for _, v := range []GoldenMeasurementsVerifier{testGoldenVerifier(t), goldenCatalog(t), GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
@@ -409,7 +409,7 @@ func TestGoldenRequiresModelBeforeDownloadingOrCallingVerifier(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, standaloneErr := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(options))
+		_, standaloneErr := VerifyDeployment(t.Context(), "canonical/model", testDeploymentOptions(options))
 		_, clientErr := client.Chat.Completions.New(t.Context(), typedChatRequest())
 		client.Close()
 		for _, err := range []error{standaloneErr, clientErr} {

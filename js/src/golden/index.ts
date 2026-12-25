@@ -11,7 +11,7 @@ export {
   runGoldenVerifier,
   type VerifyGoldenMeasurementsParams,
   verifyGoldenMeasurements,
-} from './preflight';
+} from './verifier';
 export {
   type CreateDefaultGoldenMeasurementsVerifierParams,
   fetchGoldenMeasurementsCatalog,

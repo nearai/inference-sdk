@@ -69,7 +69,7 @@ impl<N> Default for GpuVerifiers<N> {
 pub struct GatewayAttestationVerifiers<'a> {
     pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
     #[deprecated(
-        note = "use GatewayVerificationPolicy.deployment during preflight or check the returned deployment"
+        note = "use GatewayVerificationPolicy.deployment in verify_deployment or check the returned deployment"
     )]
     pub deployment: Option<&'a dyn DeploymentVerifier>,
     #[deprecated(note = "use cpu.intel")]
@@ -85,7 +85,7 @@ pub struct ModelAttestationVerifiers<'a> {
     pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
     pub gpu: GpuVerifiers<&'a dyn NvidiaGpuVerifier>,
     #[deprecated(
-        note = "use ModelVerificationPolicy.deployment during preflight or check the returned deployment"
+        note = "use ModelVerificationPolicy.deployment in verify_deployment or check the returned deployment"
     )]
     pub deployment: Option<&'a dyn DeploymentVerifier>,
     #[deprecated(note = "use cpu.intel")]
@@ -94,7 +94,7 @@ pub struct ModelAttestationVerifiers<'a> {
     pub gpu_evidence: Option<&'a dyn NvidiaGpuVerifier>,
 }
 
-/// Normalize legacy fields once, keeping single-report callbacks distinct from preflight policy.
+/// Normalize legacy fields once, keeping single-report callbacks distinct from deployment policy.
 pub(super) struct ResolvedVerifiers<'a> {
     pub cpu: CpuVerifiers<&'a dyn IntelCpuVerifier, &'a dyn AmdCpuVerifier>,
     pub nvidia: Option<&'a dyn NvidiaGpuVerifier>,

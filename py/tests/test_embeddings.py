@@ -13,7 +13,7 @@ import pytest
 import nearai_inference_sdk as sdk
 from nearai_inference_sdk import (
     ApiError,
-    E2eeModelKey,
+    ModelKey,
     VerificationError,
 )
 from nearai_inference_sdk.inference.e2ee import decrypt_e2ee_bytes_with_shared_secret
@@ -89,7 +89,7 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
         envelope = json.loads(request.content)
         assert set(envelope) == {'model', 'encrypted_request'}
         assert envelope['model'] == MODEL
-        reply_key = E2eeModelKey(
+        reply_key = ModelKey(
             signing_algo='ed25519', public_key=request.headers['x-client-pub-key']
         )
         plaintext, secret = decrypt_e2ee_bytes_with_shared_secret(
@@ -151,7 +151,9 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
 
 async def prepare_standalone(monkeypatch, gateway, *, e2ee=False):
     gateway.install_direct(monkeypatch)
-    deployment = await sdk.verify_deployment(MODEL, options=gateway.preflight_options())
+    deployment = await sdk.verify_deployment(
+        MODEL, options=gateway.deployment_options()
+    )
     options = sdk.EmbeddingOptions(
         api_key='test-key',
         base_url=BASE_URL,

@@ -10,8 +10,8 @@ import anthropic as ant
 import openai.types.chat
 import openai.types.responses
 
+from ..inference.model_key import ModelKey
 from .chat import CompletionSignature
-from .e2ee import ModelKey
 from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
     AttestationPolicy,

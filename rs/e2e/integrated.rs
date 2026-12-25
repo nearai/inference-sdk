@@ -37,7 +37,7 @@ pub(super) async fn verify_chat(
         ..Default::default()
     })?;
 
-    let mut preflight = if mode.verify_first {
+    let mut deployment = if mode.verify_first {
         Some(client.verify_deployment(&model.id).await?)
     } else {
         None
@@ -66,10 +66,10 @@ pub(super) async fn verify_chat(
         };
         let receipt = verify_receipt_with_retry(&client, &id).await?;
 
-        if preflight.is_none() {
-            preflight = Some(client.verify_deployment(&model.id).await?);
+        if deployment.is_none() {
+            deployment = Some(client.verify_deployment(&model.id).await?);
         }
-        let verified = preflight.as_ref().unwrap();
+        let verified = deployment.as_ref().unwrap();
         if !stream {
             assert!(matches!(
                 verified.gateway.tls_binding,

@@ -121,7 +121,7 @@ func TestDeploymentIsolationAndPartialEvidence(t *testing.T) {
 	f.tee = true
 	c, _ := fakeClient(t, f, nil)
 	for range 2 {
-		result, err := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(c.options))
+		result, err := VerifyDeployment(t.Context(), "canonical/model", testDeploymentOptions(c.options))
 		if err != nil || len(result.Models) != 1 || result.ModelKey == nil || result.ModelKey.PublicKey != f.a.SigningPublicKey || result.ModelKey.SigningAlgo != Ed25519 {
 			t.Fatalf("deployment did not select the verified model key: %v", err)
 		}
@@ -129,7 +129,7 @@ func TestDeploymentIsolationAndPartialEvidence(t *testing.T) {
 	if f.modelReports.Load() != 2 || f.chats.Load() != 0 {
 		t.Fatal("shared standalone sessions or sent a prompt")
 	}
-	o := testPreflightOptions(c.options)
+	o := testDeploymentOptions(c.options)
 	o.ModelVerification.Policy.Deployment = func(context.Context, string, MeasuredDeployment) error { return errors.New("rejected") }
 	_, err := VerifyDeployment(t.Context(), "canonical/model", o)
 	requireCode(t, err, "policy.deployment_rejected")
@@ -139,10 +139,10 @@ func TestDeploymentIsolationAndPartialEvidence(t *testing.T) {
 	}
 }
 
-func TestStandalonePreflightRequiresEphemeralEvidence(t *testing.T) {
+func TestStandaloneVerifyDeploymentRequiresEphemeralEvidence(t *testing.T) {
 	f := newFakeCloud(t)
 	f.authorization = ""
-	o := testPreflightOptions(f.options())
+	o := testDeploymentOptions(f.options())
 	o.APIKey = ""
 	o.ModelKeyMode = "unsupported"
 	_, err := VerifyDeployment(t.Context(), "canonical/model", o)
@@ -195,14 +195,14 @@ func TestStandaloneChatNeedsOnlyAPIKey(t *testing.T) {
 func TestStandaloneVerificationUsesCallerConnectionAndEvidence(t *testing.T) {
 	f := newFakeCloud(t)
 	f.useECDSA()
-	preflight := testPreflightOptions(f.options())
-	preflight.SigningAlgo = ECDSA
-	deployment, err := VerifyDeployment(t.Context(), "canonical/model", preflight)
+	deploymentOpts := testDeploymentOptions(f.options())
+	deploymentOpts.SigningAlgo = ECDSA
+	deployment, err := VerifyDeployment(t.Context(), "canonical/model", deploymentOpts)
 	if err != nil || deployment.ModelKey != nil {
 		t.Fatalf("gateway-only deployment: %v", err)
 	}
 	o := ChatCompletionOptions{
-		ClientOptions: preflight.ClientOptions, Receipt: NewResponseReceipt(),
+		ClientOptions: deploymentOpts.ClientOptions, Receipt: NewResponseReceipt(),
 		ModelKey: &ModelKey{SigningAlgo: ECDSA, PublicKey: f.a.SigningPublicKey},
 	}
 	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
@@ -347,25 +347,25 @@ func TestStandaloneE2EEWithExplicitOHTTPTransport(t *testing.T) {
 	}))
 	defer server.Close()
 
-	preflight := testPreflightOptions(f.options())
-	preflight.BaseURL, preflight.HTTPClient = server.URL+"/v1", server.Client()
-	preflight.OHTTP = true
+	deploymentOpts := testDeploymentOptions(f.options())
+	deploymentOpts.BaseURL, deploymentOpts.HTTPClient = server.URL+"/v1", server.Client()
+	deploymentOpts.OHTTP = true
 	var checks int
-	preflight.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+	deploymentOpts.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(context.Context, VerifiedAttestation, []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
 		checks++
 		return &GoldenMeasurementsResult{}, nil
 	})
-	deployment, err := VerifyDeployment(t.Context(), "canonical/model", preflight)
+	deployment, err := VerifyDeployment(t.Context(), "canonical/model", deploymentOpts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	transport, err := NewOHTTPTransport(deployment.OHTTPKeyConfig, preflight.BaseURL, nil, nil)
+	transport, err := NewOHTTPTransport(deployment.OHTTPKeyConfig, deploymentOpts.BaseURL, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	verify := VerifyResponseOptions{ClientOptions: preflight.ClientOptions, Gateway: deployment.Gateway, Models: deployment.Models}
+	verify := VerifyResponseOptions{ClientOptions: deploymentOpts.ClientOptions, Gateway: deployment.Gateway, Models: deployment.Models}
 	o := ChatCompletionOptions{
-		ClientOptions: preflight.ClientOptions, E2EE: true, E2EEVersion: E2EEVersion3,
+		ClientOptions: deploymentOpts.ClientOptions, E2EE: true, E2EEVersion: E2EEVersion3,
 		ModelKey: deployment.ModelKey, Receipt: NewResponseReceipt(),
 	}
 	o.HTTPClient = &http.Client{Transport: transport}

@@ -28,7 +28,7 @@ from nearai_inference_sdk import (
     verify_golden_measurements,
 )
 from nearai_inference_sdk.golden import compose, match, policy, signed_catalog, source
-from nearai_inference_sdk.golden import preflight as golden
+from nearai_inference_sdk.golden import verifier as golden
 from nearai_inference_sdk.golden.source import _compose_url
 from nearai_inference_sdk.session import candidates
 from nearai_inference_sdk.session import gateway as session
@@ -1342,7 +1342,7 @@ async def test_default_catalog_is_cached_and_refreshed_per_client(monkeypatch, l
 
 async def test_standalone_golden_owns_a_fresh_verifier_per_call(monkeypatch, latest):
     gw = install_gateway(monkeypatch)
-    preflight = gw.preflight_options(golden_measurements=True)
+    preflight = gw.deployment_options(golden_measurements=True)
     gw.install_direct(monkeypatch)
     inference = ChatCompletionOptions(api_key='test-key')
     for _ in range(2):

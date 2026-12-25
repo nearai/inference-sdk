@@ -6,6 +6,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
+from nearai_inference_sdk import ModelKey
 from nearai_inference_sdk.inference.e2ee import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
@@ -20,7 +21,6 @@ from nearai_inference_sdk.inference.e2ee_chat import (
     decrypt_e2ee_chat_sse,
     parse_e2ee_chat_response,
 )
-from nearai_inference_sdk.types.e2ee import E2eeModelKey
 from nearai_inference_sdk.utils.errors import VerificationError
 
 from .support.paths import SHARED_FIXTURES
@@ -47,7 +47,7 @@ def test_v3_vectors(vector):
     )
     aad = e2ee_field_aad(
         build_e2ee_request_aad(
-            E2eeModelKey(signing_algo=algo, public_key=vector['reply_public'])
+            ModelKey(signing_algo=algo, public_key=vector['reply_public'])
         ),
         'messages[].content',
     )
@@ -60,21 +60,19 @@ def test_v3_vectors(vector):
         assert (
             e2ee_field_aad(
                 build_e2ee_request_aad(
-                    E2eeModelKey(
-                        signing_algo=algo, public_key=vector['reply_public'][2:]
-                    )
+                    ModelKey(signing_algo=algo, public_key=vector['reply_public'][2:])
                 ),
                 'messages[].content',
             )
             == aad
         )
-    model = E2eeModelKey(signing_algo=algo, public_key=vector['model_public'])
+    model = ModelKey(signing_algo=algo, public_key=vector['model_public'])
     for wrong in [
         b'',
         e2ee_field_aad(build_e2ee_request_aad(model), 'messages[].content'),
         e2ee_field_aad(
             build_e2ee_request_aad(
-                E2eeModelKey(signing_algo=algo, public_key=vector['reply_public'])
+                ModelKey(signing_algo=algo, public_key=vector['reply_public'])
             ),
             'tool_choice.function.name',
         ),
@@ -103,7 +101,7 @@ def test_v3_vectors(vector):
 @pytest.mark.parametrize('streaming', [False, True])
 def test_v3_validates_rich_content_parts(algo, streaming):
     key = create_e2ee_client_key_pair(algo)
-    model = E2eeModelKey(signing_algo=algo, public_key=key.public_key)
+    model = ModelKey(signing_algo=algo, public_key=key.public_key)
     part = {'type': 'text', 'text': encrypt_e2ee_text('answer', model)}
     field = 'delta' if streaming else 'message'
 

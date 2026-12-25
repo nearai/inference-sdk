@@ -165,7 +165,7 @@ func TestE2EEV4PadmeAndFraming(t *testing.T) {
 		t.Fatalf("expected invalid E2EEVersion to fail NewInferenceClient")
 	}
 	req, _ := http.NewRequest("POST", "https://example.test/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
-	if _, err := PrepareE2EEChatRequestWithVersion(req, E2EEModelKey{Ed25519, ed.ModelPublicKeyHex}, E2EEVersion(99)); err == nil {
+	if _, err := PrepareE2EEChatRequestWithVersion(req, ModelKey{Ed25519, ed.ModelPublicKeyHex}, E2EEVersion(99)); err == nil {
 		t.Fatalf("expected invalid E2EEVersion to fail PrepareE2EEChatRequestWithVersion")
 	}
 }

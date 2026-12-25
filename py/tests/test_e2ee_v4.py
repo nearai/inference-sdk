@@ -12,7 +12,6 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
-    E2eeModelKey,
     InferenceClient,
     ModelKey,
     PreparedE2eeChatRequest,
@@ -148,7 +147,7 @@ def test_shared_v4_vectors(suite: dict[str, Any]) -> None:
     model_pair = _pair_from_secret(
         algo, suite['model_private_key_hex'], suite['model_public_key_hex']
     )
-    reply_key = E2eeModelKey(
+    reply_key = ModelKey(
         signing_algo=algo, public_key=suite['client_public_key_header_hex']
     )
     req_nonce = bytes.fromhex(suite['request_nonce_hex'])
@@ -292,12 +291,13 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         },
     )
     prepared_json = await prepare_e2ee_chat_request(json_req, model_key)
+    assert isinstance(prepared_json, PreparedE2eeChatRequest)
     assert prepared_json.request.headers['x-encryption-version'] == '4'
     assert 'x-encrypt-all-fields' not in prepared_json.request.headers
     wire_json = json.loads(prepared_json.request.content.decode('utf-8'))
     assert sorted(wire_json.keys()) == ['encrypted_request', 'model', 'stream']
     assert wire_json['stream'] is False
-    reply_key = E2eeModelKey(
+    reply_key = ModelKey(
         signing_algo=algo, public_key=prepared_json.request.headers['x-client-pub-key']
     )
     req_frame, req_secret = decrypt_e2ee_bytes_with_shared_secret(
@@ -434,7 +434,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     )
     prepared_sse = await prepare_e2ee_chat_request(sse_req, model_key, version=4)
     wire_sse = json.loads(prepared_sse.request.content.decode('utf-8'))
-    sse_reply_key = E2eeModelKey(
+    sse_reply_key = ModelKey(
         signing_algo=algo, public_key=prepared_sse.request.headers['x-client-pub-key']
     )
     sse_frame, sse_secret = decrypt_e2ee_bytes_with_shared_secret(
@@ -635,10 +635,9 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
     )
     prepared_emb = await prepare_e2ee_v4_request(emb_req, model_key)
     assert isinstance(prepared_emb, PreparedE2eeRequest)
-    assert isinstance(prepared_emb, PreparedE2eeChatRequest)
     wire_emb = json.loads(prepared_emb.request.content.decode('utf-8'))
     assert sorted(wire_emb.keys()) == ['encrypted_request', 'model']
-    emb_reply_key = E2eeModelKey(
+    emb_reply_key = ModelKey(
         signing_algo=algo, public_key=prepared_emb.request.headers['x-client-pub-key']
     )
     emb_frame, emb_secret = decrypt_e2ee_bytes_with_shared_secret(

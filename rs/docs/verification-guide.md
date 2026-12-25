@@ -35,7 +35,7 @@ use a standalone check. For a client you plan to reuse, call
 `client.verify_deployment(model).await?` to populate its session cache.
 
 ```rust
-let report = verify_deployment(model, PreflightOptions::default()).await?;
+let report = verify_deployment(model, VerifyDeploymentOptions::default()).await?;
 println!("Gateway TCB status: {:?}", report.gateway.evidence.tcb_status);
 println!("Verified model reports: {}", report.models.len());
 ```
@@ -90,7 +90,7 @@ signature succeeds.
 ```rust
 use futures_util::TryStreamExt;
 
-let deployment = verify_deployment(model, PreflightOptions::default()).await?;
+let deployment = verify_deployment(model, VerifyDeploymentOptions::default()).await?;
 let GatewayTlsBinding::Attested { spki_fingerprint } = &deployment.gateway.tls_binding else {
     return Err("missing Gateway TLS binding".into());
 };
@@ -204,12 +204,13 @@ when using E2EE. Re-encoding decoded JSON can change those bytes.
   returns `ApiError::StaleModelKey` (HTTP 409), run a new deployment check
   to select a replacement.
 - **OHTTP** encapsulates the inference exchange to the Gateway. Set
-  `ohttp: true` and use Ed25519 on the client or preflight. For standalone
-  inference, pass the verified `ohttp_key_config` to `create_ohttp_client`
-  and set `options.ohttp_client`. Evidence, model and signature lookups use
-  the Gateway connection outside the OHTTP exchange. Responses and Messages
-  support OHTTP with E2EE off. System One requires both options off.
-- **TLS binding** is enabled by default on the client and preflight.
+  `ohttp: true` and use Ed25519 on the client or in `VerifyDeploymentOptions`.
+  For standalone inference, pass the verified `ohttp_key_config` to
+  `create_ohttp_client` and set `options.ohttp_client`. Evidence, model and
+  signature lookups use the Gateway connection outside the OHTTP exchange.
+  Responses and Messages support OHTTP with E2EE off. System One requires
+  both options off.
+- **TLS binding** is enabled by default for client and standalone deployment checks.
   Standalone calls use the HTTP client you supply. A proxy that terminates
   TLS presents its own public key. Setting `gateway_verification.include_spki_fingerprint`
   to `false` allows an unbound connection. In that case your application must
@@ -245,7 +246,7 @@ lets you inspect the measured deployment directly.
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
 Gateway and every verified model report with the signed catalog before
 each client inference attempt, including cache hits. For standalone calls,
-configure `PreflightOptions.golden_measurements` for the explicit
+configure `VerifyDeploymentOptions.golden_measurements` for the explicit
 deployment check.
 
 ```rust
@@ -424,7 +425,7 @@ When model or Golden verification fails, `partial_result()` can expose
 authenticated reports for diagnostics. The deployment remains blocked.
 
 ```rust
-if let Err(error) = verify_deployment(model, PreflightOptions::default()).await {
+if let Err(error) = verify_deployment(model, VerifyDeploymentOptions::default()).await {
     eprintln!("Deployment check failed: {}", error.code());
     if let Some(partial) = error.partial_result() {
         eprintln!("Model reports verified so far: {}", partial.models.len());

@@ -119,8 +119,8 @@ from `create_ohttp_client(deployment.ohttp_key_config, ...)` to a supported endp
 Pass the verified `deployment.model_key` (a `ModelKey`) to pin routing across
 retries, even with E2EE off (the default). Omit it for Gateway-only deployments.
 E2EE requires an explicit key. For ephemeral Chat, set `model_key_mode='ephemeral'`
-in both `PreflightOptions` and `ChatCompletionOptions`, and enable E2EE v4 in
-`ChatCompletionOptions`.
+in both `VerifyDeploymentOptions` and `ChatCompletionOptions`. Enable E2EE v4
+in `ChatCompletionOptions`.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 ## Inference endpoints
@@ -203,31 +203,32 @@ from the retry policy. Streaming, E2EE and OHTTP are unsupported.
 
 ## Client options
 
-`InferenceClient` accepts all settings below. Standalone `PreflightOptions`
+`InferenceClient` accepts all settings below. Standalone `VerifyDeploymentOptions`
 omits `e2ee` and `e2ee_version`. Set encryption when sending the request.
 
 | Option | Behavior |
 | --- | --- |
-| `api_key`, `headers` | An optional API key takes precedence over an Authorization header. Preflight uses it for model metadata and model reports. Gateway attestation omits authentication headers. |
+| `api_key`, `headers` | An optional API key takes precedence over an Authorization header. Deployment verification uses it for model metadata and model reports. Gateway attestation omits authentication headers. |
 | `base_url` | Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra attempts per Cloud API request. Defaults to `0`. |
 | `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`. |
 | `e2ee`, `e2ee_version` | Off by default. Version 4 encrypts the full Chat or Embeddings payload. Only Chat supports version 3. |
 | `model_key_mode` | `'ephemeral'` requires model evidence and selects a process key. Inference with that key requires Chat E2EE v4 and a model signature. |
-| `ohttp` | Off by default. Preflight verifies the Gateway's OHTTP key and requires Ed25519. The client also encapsulates supported inference requests. |
+| `ohttp` | Off by default. Deployment verification checks the Gateway's OHTTP key and requires Ed25519. The client also encapsulates supported inference requests. |
 | `gateway_verification`, `model_verification` | Set policies and verifiers with `GatewayVerificationOptions` and `ModelVerificationOptions`. Gateway TLS binding defaults to enabled. |
 | `golden_measurements` | Off by default. Use `True` for the signed production catalog or pass a `GoldenMeasurementsVerifier`. Requires model evidence. |
 | `gateway_verification.policy.deployment` | Receives the verified Gateway deployment before model lookup. |
 | `model_verification.policy.deployment` | Receives the requested model ID and each verified model deployment. Requires model evidence. |
 
 `client.with_options(max_retries=n)` overrides inference retries for those calls.
-The client's setting still governs shared preflight and signature lookups.
+The client's setting still governs shared deployment checks and signature lookups.
 See [retry behavior](./verification-guide.md#signature-lookup-access-and-retries).
 
 ## Deployments and receipts
 
 `await client.verify_deployment(model)` checks the deployment without sending a
-prompt. For a one-time check, use `await verify_deployment(model, options=PreflightOptions(...))`.
+prompt. For a one-time check, use
+`await verify_deployment(model, options=VerifyDeploymentOptions(...))`.
 Both return `gateway`, `models`, `verified_at` in Unix milliseconds and optional
 `golden_measurements`. The result also includes the selected `model_key` when
 one is available and the authenticated `ohttp_key_config` when OHTTP is enabled.
@@ -355,9 +356,8 @@ model CPU parameters. Neither helper authenticates evidence or uses the network.
 
 Use `await prepare_e2ee_chat_request(request, model_key)` for Chat or
 `await prepare_e2ee_v4_request(request, model_key)` for any supported v4 endpoint.
-Both return a `PreparedE2eeRequest` with an encrypted HTTPX `request` and its
-matching `decrypt_response` callable. The original names `E2eeModelKey` and
-`PreparedE2eeChatRequest` remain aliases of `ModelKey` and `PreparedE2eeRequest`.
+Both accept a `ModelKey` and return a `PreparedE2eeRequest` with an encrypted
+HTTPX `request` and its matching `decrypt_response` callable.
 
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the returned bytes to `create_ohttp_client`.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified TLS public key fingerprints.
@@ -378,6 +378,8 @@ A failed deployment check may expose accepted reports in `partial_result`.
 - Pass `http_client=client.httpx2_client` to `AsyncAnthropic` and `AsyncOpenAI`.
   Use `client.http_client` for integrations that accept HTTPX.
 - Replace `client.verify(model)` with `client.verify_deployment(model)`.
+- Replace the deprecated aliases `E2eeModelKey` and `PreparedE2eeChatRequest`
+  with `ModelKey` and `PreparedE2eeRequest`, respectively.
 - Replace `AttestationClient` report and signature methods with the [standalone functions](#manual-verification).
   `verify_deployment` checks model attestation capabilities automatically.
   `AttestationClient.fetch_model_metadata` and the `ModelMetadata` alias for

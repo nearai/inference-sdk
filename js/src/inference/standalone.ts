@@ -7,7 +7,6 @@ import { createOpenAiResources } from '../cloud-api/inference/openai';
 import type { ProviderOptions } from '../cloud-api/inference/provider';
 import { systemOne as createDecision } from '../cloud-api/inference/typesafe';
 import { claimReceipt } from '../receipts/receipt';
-import type { ModelKey } from '../types/e2ee';
 import type {
   ChatCompletion,
   CreateEmbeddingResponse,
@@ -17,11 +16,11 @@ import type {
   Message,
 } from '../types/inference-client';
 import type {
-  ChatCompletionOptions,
   ChatCompletionInput,
+  ChatCompletionOptions,
   EmbeddingOptions,
-  MessageOptions,
   MessageInput,
+  MessageOptions,
   ResponseInput,
   ResponseOptions,
   StandaloneOptions,
@@ -34,8 +33,8 @@ import type {
 } from '../types/streams';
 import type { SystemOneDecision, SystemOneParams } from '../types/systemone';
 import { invalidInput, VerificationError } from '../utils/errors';
-import { modelKeyPin } from './e2ee';
 import { createSender } from './execute';
+import { type ModelKey, modelKeyPin } from './model-key';
 import { resolveE2ee } from './options';
 
 function resolveModelKey(key: ModelKey): ModelKey {

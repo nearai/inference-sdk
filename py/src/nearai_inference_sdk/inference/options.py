@@ -10,7 +10,7 @@ from typing import Literal
 import httpx
 
 from ..cloud_api.connection import _validate_base_url
-from ..golden.preflight import (
+from ..golden.verifier import (
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
 )
@@ -18,14 +18,14 @@ from ..receipts.receipt import ResponseReceipt
 from ..transport.retry import validate_retries
 from ..types.attestation_common import SigningAlgo
 from ..types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL
-from ..types.e2ee import E2eeVersion, ModelKey
+from ..types.e2ee import E2eeVersion
 from ..types.inference_client import (
     DeploymentPolicy,
     GatewayVerificationOptions,
     ModelVerificationOptions,
 )
 from ..utils.errors import VerificationError, api_failure, verification_failure
-from .e2ee import model_key_pin
+from .model_key import ModelKey, model_key_pin
 
 
 @dataclass(kw_only=True)
@@ -37,7 +37,7 @@ class _ConnectionOptions:
 
 
 @dataclass(kw_only=True)
-class PreflightOptions(_ConnectionOptions):
+class VerifyDeploymentOptions(_ConnectionOptions):
     """Gateway connection and verification policy for one deployment check."""
 
     model_key_mode: Literal['ephemeral'] | None = None
@@ -49,7 +49,7 @@ class PreflightOptions(_ConnectionOptions):
 
 
 @dataclass(kw_only=True)
-class ClientOptions(PreflightOptions):
+class ClientOptions(VerifyDeploymentOptions):
     e2ee: bool = False
     e2ee_version: E2eeVersion = 4
     #: Deprecated: use ``model_verification.policy.deployment``.
@@ -162,11 +162,11 @@ def standalone_options(options: InferenceOptions | None) -> StandaloneOptions:
     )
 
 
-def request_options[T: PreflightOptions | StandaloneOptions](options: T) -> T:
+def request_options[T: VerifyDeploymentOptions | StandaloneOptions](options: T) -> T:
     """Snapshot connection settings before the first request or retry."""
     validate_retries(options.max_retries)
-    if isinstance(options, PreflightOptions):
-        _validate_preflight(options)
+    if isinstance(options, VerifyDeploymentOptions):
+        _validate_deployment_options(options)
     if isinstance(options, (ClientOptions, StandaloneOptions)):
         _validate_e2ee(options)
     url = _validate_base_url(options.base_url).rstrip('/') + '/'
@@ -231,7 +231,7 @@ def _validate_e2ee(options: RequestOptions) -> None:
         )
 
 
-def _validate_preflight(options: PreflightOptions) -> None:
+def _validate_deployment_options(options: VerifyDeploymentOptions) -> None:
     if options.model_key_mode not in (None, 'ephemeral'):
         raise api_failure(
             'api.invalid_input',

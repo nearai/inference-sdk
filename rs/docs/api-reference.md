@@ -173,11 +173,11 @@ disable the corresponding reuse or retention.
 
 | Operation | Client | Standalone |
 | --- | --- | --- |
-| Inspect a deployment | `client.verify_deployment(model)` | `verify_deployment(model, PreflightOptions::default())` |
-| Refresh a deployment | `client.verify_deployment_with_options(model, VerifyOptions { force_refresh: true })` | Set `force_refresh: true` in `PreflightOptions` |
+| Inspect a deployment | `client.verify_deployment(model)` | `verify_deployment(model, VerifyDeploymentOptions::default())` |
+| Refresh a deployment | `client.verify_deployment_with_options(model, VerifyOptions { force_refresh: true })` | Set `force_refresh: true` in `VerifyDeploymentOptions` |
 | Verify signed bytes | `client.verify_response(id)` | `verify_response(&receipt, options)` with `VerifyResponseOptions` |
 
-`PreflightOptions` accepts `base_url`, optional `api_key`, `headers`, `max_retries`,
+`VerifyDeploymentOptions` accepts `base_url`, optional `api_key`, `headers`, `max_retries`,
 `signing_algo`, `ohttp`, `gateway_verification`, `model_verification`,
 `golden_measurements`, `model_key_mode` and `force_refresh`. Public checks
 need no API key. Set `model_key_mode: Some(ModelKeyMode::Ephemeral)` to require
@@ -294,10 +294,10 @@ with the original `catalog_json`, `signature_bundle` and `compose_files`.
 - `verify_ohttp_key_config(&attestation, &signer)` authenticates Gateway key
   configuration for `create_ohttp_client`.
 
-The E2EE helpers return a `PreparedE2eeRequest` with an encrypted `request`
-and matching `decrypt_json` and `decrypt_sse` methods. The names
-`PreparedE2eeChatRequest` and `E2eeModelKey` remain available for
-`PreparedE2eeRequest` and `ModelKey` respectively.
+The E2EE helpers take a `ModelKey` and return a `PreparedE2eeRequest` with
+an encrypted `request` and matching `decrypt_json` and `decrypt_sse` methods.
+`E2eeModelKey` and `PreparedE2eeChatRequest` are deprecated aliases for
+`ModelKey` and `PreparedE2eeRequest`, respectively.
 
 ## Errors
 
@@ -307,7 +307,7 @@ Use `code()` and `retryable()` for decisions. The `retryable` field on
 `ApiError::HttpStatus` describes the response, even when the retry budget
 is exhausted.
 
-On `InferenceError::Preflight`, `partial_result()` returns the reports that
+On `InferenceError::DeploymentVerification`, `partial_result()` returns the reports that
 passed before the failure. Use `root_error()` to match the underlying
 error. If a deployment policy rejects a report, `VerificationError::DeploymentRejected`
 preserves the callback error in `source`. See [Error handling](verification-guide.md#handle-errors).
@@ -325,7 +325,7 @@ preserves the callback error in `source`. See [Error handling](verification-guid
   `model_verification.policy.deployment` for model checks. Model callbacks
   receive the requested model ID and the measured deployment.
   [Deployment policies](verification-guide.md#deployment-policies)
-- Handle `InferenceError::Preflight` when matching errors. Match
+- Handle `InferenceError::DeploymentVerification` when matching errors. Match
   `ApiError::HttpStatus { status, .. }` if you only need the HTTP status.
   Deployment callback errors now surface as `VerificationError::DeploymentRejected`.
 - Direct inference and Image Provenance have been removed. Use the Gateway

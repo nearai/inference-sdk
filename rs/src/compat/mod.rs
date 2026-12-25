@@ -4,6 +4,10 @@ mod systemone;
 
 use crate::{cloud_api, hardware, receipts, DefaultIntelCpuVerifier, DefaultNvidiaGpuVerifier};
 
+#[deprecated(note = "use ModelKey")]
+pub type E2eeModelKey = crate::ModelKey;
+#[deprecated(note = "use PreparedE2eeRequest")]
+pub type PreparedE2eeChatRequest = crate::PreparedE2eeRequest;
 #[deprecated(note = "use standalone lookup functions with CloudApiOptions")]
 pub type AttestationClient = cloud_api::CloudApiClient;
 #[deprecated(note = "use ModelAttestationCapabilities")]

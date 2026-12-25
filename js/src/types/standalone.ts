@@ -1,6 +1,6 @@
+import type { ModelKey } from '../inference/model-key';
 import type { ResponseReceipt } from '../receipts/receipt';
 import type { CloudApiOptions } from './cloud-api';
-import type { ModelKey } from './e2ee';
 import type {
   AttestationVerificationResult,
   DeploymentSettings,
@@ -11,7 +11,7 @@ import type {
   VerifyOptions,
 } from './inference-client';
 
-export type PreflightOptions<Gateway> = DeploymentSettings<Gateway> &
+export type VerifyDeploymentOptions<Gateway> = DeploymentSettings<Gateway> &
   VerifyOptions;
 
 export type InferenceOptions = CloudApiOptions & {

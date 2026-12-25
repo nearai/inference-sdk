@@ -11,10 +11,10 @@ use crate::{
     inference::e2ee::{
         canonical_reply_key, decrypt_symmetric, derive_hkdf_sha256,
         encrypt_bytes_with_aad_and_shared_secret, invalid, remove_body_headers,
-        remove_e2ee_headers, ModelKey, PreparedE2eeRequest, ResponseContext, ResponseKey,
+        remove_e2ee_headers, PreparedE2eeRequest, ResponseContext, ResponseKey,
     },
     utils::decode_hex,
-    ApiError, InferenceError, SigningAlgo, VerificationError,
+    ApiError, InferenceError, ModelKey, SigningAlgo, VerificationError,
 };
 
 pub const E2EE_V4_REQUEST_DOMAIN: &[u8] = b"nearai-e2ee-request-v4";

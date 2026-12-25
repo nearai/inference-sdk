@@ -29,7 +29,7 @@ func run(ctx context.Context, c demo.Config) error {
 	if err != nil {
 		return err
 	}
-	deployment, err := nearai.VerifyDeployment(ctx, c.Model, nearai.PreflightOptions{
+	deployment, err := nearai.VerifyDeployment(ctx, c.Model, nearai.VerifyDeploymentOptions{
 		ClientOptions:      nearai.ClientOptions{BaseURL: c.BaseURL},
 		GoldenMeasurements: verifier,
 	})

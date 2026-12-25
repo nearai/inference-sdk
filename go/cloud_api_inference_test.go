@@ -7,8 +7,8 @@ import (
 	"github.com/openai/openai-go/v3/responses"
 )
 
-func testPreflightOptions(o InferenceOptions) PreflightOptions {
-	return PreflightOptions{
+func testDeploymentOptions(o InferenceOptions) VerifyDeploymentOptions {
+	return VerifyDeploymentOptions{
 		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo,
 		ModelKeyMode: o.ModelKeyMode, OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
 		GatewayVerification: o.GatewayVerification, ModelVerification: o.ModelVerification,
@@ -18,7 +18,7 @@ func testPreflightOptions(o InferenceOptions) PreflightOptions {
 
 func standaloneTestOptions(t *testing.T, client *InferenceClient) (ResponseOptions, VerifyResponseOptions) {
 	t.Helper()
-	o := testPreflightOptions(client.options)
+	o := testDeploymentOptions(client.options)
 	deployment, err := VerifyDeployment(t.Context(), "canonical/model", o)
 	if err != nil {
 		t.Fatal(err)

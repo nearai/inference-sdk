@@ -1,4 +1,4 @@
-import { bindVerifyDeployment } from './session/preflight';
+import { bindVerifyDeployment } from './session/deployment';
 import {
   createGatewayTransport,
   type GatewayVerificationOptions,
@@ -19,9 +19,10 @@ export {
 export { createPinnedTlsFetch } from './node/https';
 
 // Standalone deployment verification
-export type PreflightOptions =
-  standalone.PreflightOptions<GatewayVerificationOptions>;
-export type VerifyDeployment = standalone.VerifyDeployment<PreflightOptions>;
+export type VerifyDeploymentOptions =
+  standalone.VerifyDeploymentOptions<GatewayVerificationOptions>;
+export type VerifyDeployment =
+  standalone.VerifyDeployment<VerifyDeploymentOptions>;
 export const verifyDeployment: VerifyDeployment =
   /* @__PURE__ */ bindVerifyDeployment(createGatewayTransport);
 

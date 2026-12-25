@@ -11,12 +11,12 @@ pub use request::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
     prepare_e2ee_v4_request_with_key_mode, PreparedE2eeRequest,
-    PreparedE2eeRequest as PreparedE2eeChatRequest,
 };
 
+use super::model_key::{canonical_public_key, invalid};
 use super::protocol::{decode_request, invalid_response, json_bytes, remove_body_headers};
 use crate::{
-    utils::decode_hex, utils::errors::protocol, ApiError, InferenceError, SigningAlgo,
+    utils::decode_hex, utils::errors::protocol, ApiError, InferenceError, ModelKey, SigningAlgo,
     VerificationError,
 };
 use aes_gcm::{
@@ -36,27 +36,6 @@ pub enum E2eeVersion {
     V4,
 }
 
-/// Public key used to pin a model route and, when enabled, encrypt a request.
-#[derive(Clone, Debug)]
-pub struct E2eeModelKey {
-    pub signing_algo: SigningAlgo,
-    pub public_key: String,
-}
-
-pub use E2eeModelKey as ModelKey;
-
-impl E2eeModelKey {
-    pub(super) fn canonical(mut self) -> Result<Self, VerificationError> {
-        let (_, public) = canonical_reply_key(self.signing_algo, &self.public_key)?;
-        self.public_key = hex::encode(if self.signing_algo == SigningAlgo::Ecdsa {
-            &public[1..]
-        } else {
-            &public
-        });
-        Ok(self)
-    }
-}
-
 // No Debug/Serialize implementation: response secrets must never enter logs.
 pub(crate) enum ResponseKey {
     Ed25519(x25519_dalek::StaticSecret),
@@ -66,10 +45,6 @@ pub(crate) enum ResponseKey {
 pub(crate) struct ResponseContext {
     pub(crate) key: ResponseKey,
     pub(crate) v4: Option<v4::V4DecryptContext>,
-}
-
-pub(crate) fn invalid() -> VerificationError {
-    protocol("e2ee.model_public_key_invalid", "invalid model public key")
 }
 
 pub(crate) fn derive_hkdf_sha256(
@@ -276,33 +251,19 @@ impl ResponseKey {
 }
 
 #[cfg(test)]
-fn encrypt(value: &str, model: &E2eeModelKey) -> Result<String, VerificationError> {
+fn encrypt(value: &str, model: &ModelKey) -> Result<String, VerificationError> {
     encrypt_with_aad(value, model, &[])
 }
 
-pub(crate) fn canonical_reply_key(
+fn canonical_reply_key(
     algo: SigningAlgo,
     reply_public: &str,
 ) -> Result<(u8, Vec<u8>), VerificationError> {
-    let mut public = decode_hex(reply_public).map_err(|_| invalid())?;
     let suite = match algo {
-        SigningAlgo::Ecdsa => {
-            if public.len() == 64 {
-                public.insert(0, 4);
-            }
-            if public.len() != 65 || public[0] != 4 {
-                return Err(invalid());
-            }
-            k256::PublicKey::from_sec1_bytes(&public).map_err(|_| invalid())?;
-            1
-        }
-        SigningAlgo::Ed25519 => {
-            let bytes: [u8; 32] = public.as_slice().try_into().map_err(|_| invalid())?;
-            ed25519_dalek::VerifyingKey::from_bytes(&bytes).map_err(|_| invalid())?;
-            2
-        }
+        SigningAlgo::Ecdsa => 1,
+        SigningAlgo::Ed25519 => 2,
     };
-    Ok((suite, public))
+    Ok((suite, canonical_public_key(algo, reply_public)?))
 }
 
 fn request_aad(algo: SigningAlgo, reply_public: &str) -> Result<Vec<u8>, VerificationError> {
@@ -322,7 +283,7 @@ fn field_aad(aad: &[u8], field: &str) -> Vec<u8> {
 
 fn encrypt_with_aad(
     value: &str,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     aad: &[u8],
 ) -> Result<String, VerificationError> {
     encrypt_bytes_with_aad(value.as_bytes(), model, aad)
@@ -330,7 +291,7 @@ fn encrypt_with_aad(
 
 pub(crate) fn encrypt_bytes_with_aad(
     value: &[u8],
-    model: &E2eeModelKey,
+    model: &ModelKey,
     aad: &[u8],
 ) -> Result<String, VerificationError> {
     encrypt_bytes_with_aad_and_shared_secret(value, model, aad).map(|(ct, _)| ct)
@@ -338,7 +299,7 @@ pub(crate) fn encrypt_bytes_with_aad(
 
 pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
     value: &[u8],
-    model: &E2eeModelKey,
+    model: &ModelKey,
     aad: &[u8],
 ) -> Result<(String, [u8; 32]), VerificationError> {
     let public = decode_hex(&model.public_key).map_err(|_| invalid())?;

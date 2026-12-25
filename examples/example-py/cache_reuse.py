@@ -10,7 +10,7 @@ from nearai_inference_sdk import (
     InferenceClient,
     ModelAttestationVerifiers,
     ModelVerificationOptions,
-    PreflightOptions,
+    VerifyDeploymentOptions,
     create_default_amd_cpu_verifier,
     create_default_golden_measurements_verifier,
     create_default_intel_cpu_verifier,
@@ -48,7 +48,7 @@ async def main() -> None:
         await client_a.verify_deployment(MODEL)
         await client_b.verify_deployment(MODEL)
 
-    options = PreflightOptions(**shared)
+    options = VerifyDeploymentOptions(**shared)
     await verify_deployment(MODEL, options=options)
     await verify_deployment(MODEL, options=options)
 

@@ -80,7 +80,7 @@ func (c *inference) refreshSession(model string, p *pendingSession) {
 }
 
 // VerifyDeployment checks a deployment without sending a prompt or retaining a session.
-func VerifyDeployment(ctx context.Context, model string, o PreflightOptions, options ...VerifyOptions) (AttestationVerificationResult, error) {
+func VerifyDeployment(ctx context.Context, model string, o VerifyDeploymentOptions, options ...VerifyOptions) (AttestationVerificationResult, error) {
 	c, err := newInference(InferenceOptions{
 		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo,
 		ModelKeyMode: o.ModelKeyMode, OHTTP: o.OHTTP, DisableTLSBinding: o.DisableTLSBinding,
@@ -104,7 +104,7 @@ func (c *inference) verifyDeployment(ctx context.Context, model string, options 
 		return AttestationVerificationResult{}, detail("api.invalid_input", "field", "VerifyOptions")
 	}
 	forceRefresh := len(options) == 1 && options[0].ForceRefresh
-	s, summary, err := c.preflight(ctx, model, forceRefresh)
+	s, summary, err := c.verifiedSession(ctx, model, forceRefresh)
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
@@ -118,13 +118,13 @@ func (c *inference) sessionForRequest(ctx context.Context, model string) (*sessi
 	if c.retryCount(ctx) < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
-	s, _, err := c.preflight(ctx, model, false)
+	s, _, err := c.verifiedSession(ctx, model, false)
 	return s, err
 }
 
 // Authenticate the complete session before starting Golden. A cached mismatch
 // can renew evidence once, independently of the verifier's catalog refresh.
-func (c *inference) preflight(ctx context.Context, model string, forceRefresh bool) (*session, *GoldenMeasurementsResult, error) {
+func (c *inference) verifiedSession(ctx context.Context, model string, forceRefresh bool) (*session, *GoldenMeasurementsResult, error) {
 	s, cached, err := c.loadSession(ctx, model, forceRefresh)
 	verifier := c.options.GoldenMeasurements
 	if err != nil || verifier == nil {

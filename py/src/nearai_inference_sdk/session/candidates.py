@@ -16,7 +16,7 @@ from ..cloud_api.metadata import (
     get_model_attestation_capabilities,
     supports_near_model_attestation,
 )
-from ..inference.options import ClientOptions, PreflightOptions
+from ..inference.options import ClientOptions, VerifyDeploymentOptions
 from ..types.inference_client import ModelVerificationOptions
 from ..types.verification import VerifiedModelAttestation
 from ..utils.errors import ApiError, VerificationError, verification_failure
@@ -25,7 +25,7 @@ from ..utils.errors import ApiError, VerificationError, verification_failure
 async def collect_verified_models(
     cloud: CloudApiConnection,
     model: str,
-    options: PreflightOptions,
+    options: VerifyDeploymentOptions,
     checks: ModelVerificationOptions,
     verified: list[VerifiedModelAttestation],
 ) -> None:
@@ -100,7 +100,7 @@ def select_candidate(
 
 def route_for(
     models: tuple[VerifiedModelAttestation, ...],
-    options: PreflightOptions,
+    options: VerifyDeploymentOptions,
 ) -> tuple[VerifiedModelAttestation | None, tuple[VerifiedModelAttestation, ...]]:
     if not models:
         return None, ()

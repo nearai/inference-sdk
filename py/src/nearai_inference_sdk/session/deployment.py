@@ -11,13 +11,13 @@ from time import monotonic
 from ..attestation.verifiers import create_client_verifiers
 from ..cloud_api.connection import CloudApiConnection
 from ..cloud_api.metadata import validate_model_path_segment
-from ..golden.preflight import (
+from ..golden.verifier import (
     GoldenMeasurementsVerifier,
     is_golden_mismatch,
     run_golden_verifier,
 )
 from ..inference.options import (
-    PreflightOptions,
+    VerifyDeploymentOptions,
     request_options,
     resolve_golden_verifier,
 )
@@ -54,7 +54,7 @@ async def _check_golden(
         raise own from error.__cause__
 
 
-class Sessions[Options: PreflightOptions]:
+class Sessions[Options: VerifyDeploymentOptions]:
     def __init__(self, options: Options, ttl: float):
         self.options = request_options(options)
         self.golden = resolve_golden_verifier(options.golden_measurements)
@@ -182,11 +182,11 @@ class Sessions[Options: PreflightOptions]:
 async def verify_deployment(
     model: str,
     *,
-    options: PreflightOptions | None = None,
+    options: VerifyDeploymentOptions | None = None,
     force_refresh: bool = False,
 ) -> AttestationVerificationResult:
     """Check a deployment without sending a prompt or retaining its session."""
-    sessions = Sessions(options or PreflightOptions(), 0)
+    sessions = Sessions(options or VerifyDeploymentOptions(), 0)
     try:
         return await sessions.verify_deployment(model, force_refresh=force_refresh)
     finally:

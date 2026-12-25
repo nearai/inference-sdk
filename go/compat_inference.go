@@ -8,6 +8,12 @@ import (
 	"net/http"
 )
 
+// Deprecated: Use ModelKey.
+type E2EEModelKey = ModelKey
+
+// Deprecated: Use PreparedE2EERequest.
+type PreparedE2EEChatRequest = PreparedE2EERequest
+
 // CreateChatCompletion accepts ordinary or future OpenAI fields and returns JSON.
 //
 // Deprecated: Use Chat.Completions.New instead.

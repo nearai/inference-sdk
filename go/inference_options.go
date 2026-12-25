@@ -36,10 +36,10 @@ type InferenceOptions struct {
 	DeploymentPolicy func(context.Context, string, MeasuredDeployment) error
 }
 
-// PreflightOptions configures a single VerifyDeployment call.
+// VerifyDeploymentOptions configures a single VerifyDeployment call.
 // Set ModelKeyMode to "ephemeral" to require an attested process key.
 // OHTTP requires a verified Gateway key configuration.
-type PreflightOptions struct {
+type VerifyDeploymentOptions struct {
 	ClientOptions
 	MaxRetries          int
 	SigningAlgo         SigningAlgo
@@ -50,10 +50,6 @@ type PreflightOptions struct {
 	ModelVerification   ModelVerificationOptions
 	GoldenMeasurements  GoldenMeasurementsVerifier
 }
-
-// ModelKey is a model public key for routing and optional end-to-end encryption.
-// Use the key returned by VerifyDeployment or authenticate it independently.
-type ModelKey = E2EEModelKey
 
 // ChatCompletionOptions configures a standalone Chat request.
 // Supply an authenticated ModelKey for routing or E2EE. Configure TLS pinning

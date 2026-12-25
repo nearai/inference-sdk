@@ -3,7 +3,7 @@ use crate::transport::{ordinary_client, Transport};
 
 /// Settings for a single deployment check without an inference request.
 #[derive(Clone)]
-pub struct PreflightOptions {
+pub struct VerifyDeploymentOptions {
     /// Optional authentication for model metadata and reports.
     pub api_key: Option<String>,
     pub base_url: String,
@@ -20,7 +20,7 @@ pub struct PreflightOptions {
     pub force_refresh: bool,
 }
 
-impl Default for PreflightOptions {
+impl Default for VerifyDeploymentOptions {
     fn default() -> Self {
         Self {
             api_key: None,
@@ -38,7 +38,7 @@ impl Default for PreflightOptions {
     }
 }
 
-impl PreflightOptions {
+impl VerifyDeploymentOptions {
     pub fn new(api_key: impl Into<Option<String>>) -> Self {
         Self {
             api_key: api_key.into(),
@@ -72,12 +72,12 @@ impl PreflightOptions {
 /// Inspect [`InferenceError::partial_result`] for evidence authenticated before a later check failed.
 pub async fn verify_deployment(
     model: &str,
-    options: PreflightOptions,
+    options: VerifyDeploymentOptions,
 ) -> Result<AttestationVerificationResult, InferenceError> {
     let check = VerifyOptions {
         force_refresh: options.force_refresh,
     };
-    let config = options.into_session_options().resolve_preflight()?;
+    let config = options.into_session_options().resolve_for_deployment()?;
     Sessions::new(Arc::new(config))
         .verify_deployment(model, check)
         .await

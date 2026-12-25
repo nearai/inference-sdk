@@ -10,7 +10,7 @@ import { createAnthropicMessages } from './cloud-api/inference/anthropic';
 import { createOpenAiResources } from './cloud-api/inference/openai';
 import { systemOne } from './cloud-api/inference/typesafe';
 import { Receipts } from './receipts/records';
-import { Sessions } from './session/preflight';
+import { Sessions } from './session/deployment';
 import type { GatewayTransport } from './session/transport';
 import { retryCount } from './transport/retry';
 import type { SigningAlgo } from './types/attestation-common';

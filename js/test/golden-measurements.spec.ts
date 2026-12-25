@@ -45,7 +45,7 @@ import {
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
-  preflightOptions,
+  verifyDeploymentOptions,
   model,
   type TestGateway,
 } from './inference-client-fixtures';
@@ -1801,7 +1801,7 @@ describe('Golden Measurements verifier and client', () => {
       .spyOn(GoldenMeasurementsCatalog.prototype, 'match')
       .mockImplementation(async (input) => acceptReports(input));
     const options = {
-      ...preflightOptions(gateway),
+      ...verifyDeploymentOptions(gateway),
       goldenMeasurements: true,
     };
     const client = new InferenceClient(options);

@@ -1,8 +1,8 @@
+import type { ModelKey } from '../inference/model-key';
 import type { Session } from '../session/gateway';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
-import type { ModelKey } from '../types/e2ee';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   VerifiedGatewayAttestation,

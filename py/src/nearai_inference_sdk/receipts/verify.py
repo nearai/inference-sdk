@@ -6,8 +6,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from ..inference.model_key import ModelKey
 from ..types.chat import CompletionSignature
-from ..types.e2ee import ModelKey
 from ..types.inference_client import (
     VerifiedCompletionResult,
     VerifiedGatewayCompletionResult,

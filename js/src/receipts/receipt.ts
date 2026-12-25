@@ -1,7 +1,7 @@
 import { fetchCompletionSignature } from '../cloud-api/signature';
+import type { ModelKey } from '../inference/model-key';
 import type { CompletionSignature } from '../types/chat';
 import type { CloudApiOptions } from '../types/cloud-api';
-import type { ModelKey } from '../types/e2ee';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   VerifiedGatewayAttestation,

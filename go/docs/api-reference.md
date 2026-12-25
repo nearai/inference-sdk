@@ -69,7 +69,7 @@ Use the returned Gateway TLS fingerprint and model key, then check the
 receipt. This example also imports `fmt` and `net/http`.
 
 ```go
-deployment, err := nearai.VerifyDeployment(ctx, model, nearai.PreflightOptions{})
+deployment, err := nearai.VerifyDeployment(ctx, model, nearai.VerifyDeploymentOptions{})
 if err != nil {
     return err
 }
@@ -230,7 +230,7 @@ or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
 
 `client.VerifyDeployment(ctx, model)` and `nearai.VerifyDeployment(ctx, model, opts)`
 check a deployment without sending a prompt. The package function accepts
-`PreflightOptions` with connection, retry, signing, key mode, transport and
+`VerifyDeploymentOptions` with connection, retry, signing, key mode, transport and
 verification settings from [client options](#client-options). Supply an API
 key only when the model requires authenticated access. Set `ModelKeyMode` to
 `"ephemeral"` to require an attested process key. Configure E2EE on the
@@ -372,8 +372,11 @@ and the same trusted identity.
 
 ## Encryption and transport
 
+The encryption helpers take a `ModelKey` and return a `*PreparedE2EERequest`.
+Send its `Request` and call `DecryptJSON` or `DecryptSSE` on the response.
+
 - `PrepareE2EEChatRequest` encrypts Chat requests. Select a version with `PrepareE2EEChatRequestWithVersion`.
-- `PrepareE2EEV4Request` takes a `ModelKey` and returns a `*PreparedE2EERequest` for supported paths, including Chat and Embeddings. Send its `Request` and call `DecryptJSON` or `DecryptSSE` on the response.
+- `PrepareE2EEV4Request` encrypts supported v4 requests, including Chat and Embeddings.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration for `NewOHTTPTransport`.
 - `NewPinnedTransport` pins HTTPS to a verified SPKI fingerprint.
 
@@ -385,8 +388,9 @@ describe the failure. `PartialResult` can hold verified evidence for diagnostics
 
 ## Migration
 
-`ModelKey` is an alias for `E2EEModelKey`, and `PreparedE2EERequest` is an
-alias for `PreparedE2EEChatRequest`. Both work without conversion.
+Replace `E2EEModelKey` with `ModelKey` and `PreparedE2EEChatRequest` with
+`PreparedE2EERequest`. The old names remain deprecated aliases and require
+no conversion.
 
 Use `VerifyDeployment` in place of `Verify` and `VerifyWithOptions`. The standalone
 fetch functions replace `NewAttestationClient` for reports and signatures. Prefer the

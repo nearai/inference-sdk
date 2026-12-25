@@ -5,7 +5,7 @@ export { supportsNearModelAttestation } from './cloud-api/metadata';
 export type { ModelAttestationCapabilities } from './types/cloud-api';
 
 // Standalone inference
-export type { ModelKey } from './types/e2ee';
+export type { ModelKey } from './inference/model-key';
 export type { InferenceOptions } from './types/standalone';
 
 // Chat Completions
@@ -221,13 +221,11 @@ export {
   prepareE2eeV4Request,
 } from './inference/e2ee-request';
 export type {
-  E2eeModelKey,
   E2eeVersion,
   E2eeV4EndpointPath,
   PrepareE2eeChatRequestParams,
   PrepareE2eeV4RequestParams,
   PreparedE2eeRequest,
-  PreparedE2eeChatRequest,
 } from './types/e2ee';
 
 // Oblivious HTTP
@@ -265,6 +263,7 @@ export {
 // Deprecated exports
 /** @deprecated Use anthropic instead. */
 export * as ant from './anthropic.js';
+export type { E2eeModelKey, PreparedE2eeChatRequest } from './compat/e2ee';
 export type { DeploymentVerifier } from './types/verification';
 export type {
   AttestationClientOptions,

@@ -16,21 +16,13 @@ from ..transport.headers import (
     remove_e2ee_headers,
     transformed_body_headers,
 )
-from ..types.e2ee import (
-    E2eeModelKey,
-    E2eeV4EndpointPath,
-    E2eeVersion,
-    ModelKey,
-    PreparedE2eeChatRequest,
-    PreparedE2eeRequest,
-)
+from ..types.e2ee import E2eeV4EndpointPath, E2eeVersion, PreparedE2eeRequest
 from ..utils.errors import api_failure, verification_failure
 from ..utils.json import parse_json
 from .e2ee import (
     E2eeClientKeyPair,
     build_e2ee_request_aad,
     create_e2ee_client_key_pair,
-    model_key_pin,
 )
 from .e2ee_chat import (
     decrypt_e2ee_chat_response,
@@ -44,6 +36,7 @@ from .e2ee_v4 import (
     decrypt_e2ee_v4_sse,
     encrypt_e2ee_v4_request,
 )
+from .model_key import ModelKey, model_key_pin
 
 
 async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
@@ -74,11 +67,11 @@ async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
 
 async def prepare_e2ee_chat_request(
     request: httpx.Request,
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     *,
     version: E2eeVersion = 4,
     key_mode: Literal['ephemeral'] | None = None,
-) -> PreparedE2eeChatRequest:
+) -> PreparedE2eeRequest:
     """Encrypt Chat requests for an already-verified key; perform no network I/O.
 
     Every call creates a fresh response key. The returned decryptor handles JSON
@@ -141,7 +134,7 @@ def prepare_decoded_request(
         )
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     aad = build_e2ee_request_aad(
-        E2eeModelKey(
+        ModelKey(
             signing_algo=model_key.signing_algo, public_key=client_key_pair.public_key
         )
     )
@@ -240,7 +233,7 @@ def _prepare_v4_body(
         client_key_pair,
         raw_body_bytes=request.content.removeprefix(codecs.BOM_UTF8),
     )
-    reply_key = E2eeModelKey(
+    reply_key = ModelKey(
         signing_algo=client_key_pair.signing_algo,
         public_key=client_key_pair.public_key,
     )
@@ -287,7 +280,7 @@ def _resolve_v4_endpoint_path(path: str) -> E2eeV4EndpointPath:
 
 async def _decrypt_v4_response(
     response: httpx.Response,
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_shared_secret: bytes,
     request_nonce: bytes,
     endpoint_path: E2eeV4EndpointPath,
@@ -350,7 +343,7 @@ class _DecryptedV4SseStream(httpx.AsyncByteStream):
     def __init__(
         self,
         response: httpx.Response,
-        reply_key: E2eeModelKey,
+        reply_key: ModelKey,
         request_shared_secret: bytes,
         request_nonce: bytes,
         endpoint_path: E2eeV4EndpointPath,

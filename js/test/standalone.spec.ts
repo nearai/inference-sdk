@@ -8,7 +8,7 @@ import {
   keyPair,
   mockNodeGatewayAttestation,
   model,
-  preflightOptions,
+  verifyDeploymentOptions,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 import { decisionGateway, officialRequest } from './systemone-fixtures';
@@ -26,7 +26,7 @@ test.each([
   '$runtime binds Gateway and model reports to fresh nonces',
   async ({ sdk, runtime }) => {
     const gateway = createTestGateway();
-    const { headers } = preflightOptions(gateway);
+    const { headers } = verifyDeploymentOptions(gateway);
     const pins =
       runtime === 'Node' ? mockNodeGatewayAttestation({ gateway }) : [];
     const send = jest
@@ -50,7 +50,7 @@ test.each([
 test('standalone preflight checks the Gateway and runs the model policy after GPU verification', async () => {
   const gateway = createTestGateway({ includeGpuEvidence: true });
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
-  const options = preflightOptions(gateway);
+  const options = verifyDeploymentOptions(gateway);
   const gatewayDeployment = jest.fn();
   const modelDeployment = jest.fn();
   const nvidia = jest.fn();
@@ -111,7 +111,7 @@ test('a supplied key pins plaintext routing without a deployment lookup', async 
     signingAlgo: 'ed25519' as const,
     publicKey: keyHex(keyPair(2).publicKey),
   };
-  const { headers } = preflightOptions(gateway);
+  const { headers } = verifyDeploymentOptions(gateway);
   const fetch = jest.fn(gateway.fetch);
   const result = await browser.createChatCompletion(body, {
     baseUrl,
@@ -149,7 +149,7 @@ test('standalone preflight accepts Gateway-only deployments by default', async (
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
   const result = await browser.verifyDeployment(
     model,
-    preflightOptions(gateway),
+    verifyDeploymentOptions(gateway),
   );
   expect(result.models).toHaveLength(0);
   expect(result.modelKey).toBeUndefined();
@@ -164,7 +164,7 @@ test.each([
   jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
   await expect(
     browser.verifyDeployment(model, {
-      ...preflightOptions(gateway),
+      ...verifyDeploymentOptions(gateway),
       ...options,
     }),
   ).rejects.toMatchObject({
@@ -182,7 +182,7 @@ test.each([
 
 test('OHTTP requires Ed25519 for client and standalone preflight', async () => {
   // @ts-expect-error A plain JavaScript caller can pass this combination.
-  const options: browser.PreflightOptions = {
+  const options: browser.VerifyDeploymentOptions = {
     ohttp: true,
     signingAlgo: 'ecdsa',
   };
@@ -216,7 +216,7 @@ test('the browser entry rejects an explicit request for TLS binding before I/O',
     .mockRejectedValue(new Error('unexpected fetch'));
   const options = {
     gatewayVerification: { includeSpkiFingerprint: true },
-  } as unknown as browser.PreflightOptions;
+  } as unknown as browser.VerifyDeploymentOptions;
   await expect(browser.verifyDeployment(model, options)).rejects.toMatchObject({
     failure: {
       code: 'api.invalid_input',
@@ -236,7 +236,7 @@ test('Node preflight requests the TLS peer and rejects a mismatched binding', as
     .spyOn(globalThis, 'fetch')
     .mockRejectedValue(new Error('unbound request'));
   await expect(
-    node.verifyDeployment(model, preflightOptions(gateway)),
+    node.verifyDeployment(model, verifyDeploymentOptions(gateway)),
   ).rejects.toMatchObject({
     failure: { code: 'binding.spki_fingerprint_mismatch' },
   });
@@ -254,7 +254,7 @@ test.each([
     const fetch = createSignatureFetch(gateway);
     if (runtime === 'Node') mockNodeGatewayAttestation({ gateway });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fetch);
-    const config = preflightOptions(gateway);
+    const config = verifyDeploymentOptions(gateway);
     const goldenMeasurements = jest
       .fn<
         ReturnType<browser.GoldenMeasurementsVerifier>,
@@ -345,7 +345,7 @@ test.each([true, false])(
   async (e2ee) => {
     const gateway = createTestGateway();
     const fetch = jest.fn(gateway.fetch);
-    const { headers } = preflightOptions(gateway);
+    const { headers } = verifyDeploymentOptions(gateway);
     const modelKey = {
       signingAlgo: 'ed25519' as const,
       publicKey: keyHex(keyPair(2).publicKey),
@@ -370,7 +370,7 @@ test('only inference uses the caller-supplied OHTTP transport', async () => {
     signingKey: keyPair(1),
   });
   jest.spyOn(globalThis, 'fetch').mockImplementation(endpoint.fetch);
-  const config = preflightOptions(gateway);
+  const config = verifyDeploymentOptions(gateway);
   const deployment = await browser.verifyDeployment(model, {
     ...config,
     ohttp: true,
@@ -447,7 +447,7 @@ test('an unpinned receipt matches the signer of the successful Chat retry', asyn
       });
     return send(req);
   });
-  const config = preflightOptions(gateway);
+  const config = verifyDeploymentOptions(gateway);
   const deployment = await browser.verifyDeployment(model, config);
   const receipt = browser.createResponseReceipt();
   const response = await browser
@@ -480,7 +480,7 @@ test('an unpinned receipt matches the signer of the successful Chat retry', asyn
 test('System One keeps its typed response and verifies the signed decision', async () => {
   const fixture = decisionGateway({});
   jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-  const config = preflightOptions(fixture.gateway);
+  const config = verifyDeploymentOptions(fixture.gateway);
   const { gateway } = await browser.verifyDeployment(model, config);
   const receipt = browser.createResponseReceipt();
   const result = await browser.systemOne(officialRequest, {

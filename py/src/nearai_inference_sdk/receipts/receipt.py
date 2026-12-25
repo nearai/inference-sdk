@@ -7,9 +7,9 @@ from dataclasses import dataclass, field
 from typing import Unpack
 
 from ..cloud_api.signature import fetch_completion_signature
+from ..inference.model_key import ModelKey
 from ..types.chat import CompletionSignature
 from ..types.cloud_api import CloudApiOptions
-from ..types.e2ee import ModelKey
 from ..types.inference_client import VerifiedCompletionResult
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.errors import (

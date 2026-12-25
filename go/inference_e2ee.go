@@ -19,12 +19,6 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
-// E2EEModelKey pairs the model's signing algorithm with its public key.
-type E2EEModelKey struct {
-	SigningAlgo SigningAlgo
-	PublicKey   string
-}
-
 type e2eeKey struct {
 	algo   SigningAlgo
 	public string
@@ -88,30 +82,14 @@ func symmetricAEAD(algo SigningAlgo, key []byte) (cipher.AEAD, error) {
 }
 
 func canonicalReplyKey(algo SigningAlgo, replyPublic string) (byte, []byte, error) {
-	public, err := unhex(replyPublic)
+	public, err := canonicalPublicKeyBytes(algo, replyPublic)
 	if err != nil {
 		return 0, nil, err
 	}
-	switch algo {
-	case ECDSA:
-		if len(public) == 64 {
-			public = append([]byte{4}, public...)
-		}
-		if len(public) != 65 || public[0] != 4 {
-			return 0, nil, failure("e2ee.model_public_key_invalid", nil)
-		}
-		if _, err = secp.ParsePubKey(public); err != nil {
-			return 0, nil, err
-		}
+	if algo == ECDSA {
 		return 1, public, nil
-	case Ed25519:
-		if _, err = new(edwards25519.Point).SetBytes(public); err != nil {
-			return 0, nil, err
-		}
-		return 2, public, nil
-	default:
-		return 0, nil, failure("e2ee.model_public_key_invalid", nil)
 	}
+	return 2, public, nil
 }
 
 func requestAAD(algo SigningAlgo, replyPublic string) ([]byte, error) {
@@ -123,7 +101,7 @@ func requestAAD(algo SigningAlgo, replyPublic string) ([]byte, error) {
 	return append(aad, public...), nil
 }
 
-func encryptText(text string, key E2EEModelKey) (string, error) {
+func encryptText(text string, key ModelKey) (string, error) {
 	return encryptTextWithAAD(text, key, nil)
 }
 
@@ -137,16 +115,16 @@ func fieldAAD(aad []byte, field string) []byte {
 	return append(result, field...)
 }
 
-func encryptTextWithAAD(text string, key E2EEModelKey, aad []byte) (string, error) {
+func encryptTextWithAAD(text string, key ModelKey, aad []byte) (string, error) {
 	return encryptBytesWithAAD([]byte(text), key, aad)
 }
 
-func encryptBytesWithAAD(plaintext []byte, key E2EEModelKey, aad []byte) (string, error) {
+func encryptBytesWithAAD(plaintext []byte, key ModelKey, aad []byte) (string, error) {
 	ct, _, err := encryptBytesWithAADAndSharedSecret(plaintext, key, aad)
 	return ct, err
 }
 
-func encryptBytesWithAADAndSharedSecret(plaintext []byte, key E2EEModelKey, aad []byte) (string, []byte, error) {
+func encryptBytesWithAADAndSharedSecret(plaintext []byte, key ModelKey, aad []byte) (string, []byte, error) {
 	pub, e := unhex(key.PublicKey)
 	if e != nil {
 		return "", nil, failure("e2ee.model_public_key_invalid", e)

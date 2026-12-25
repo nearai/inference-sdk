@@ -384,7 +384,7 @@ export class VerificationError extends Error {
     super(formatFailureMessage(failure), options);
   }
 
-  /** Evidence accepted before preflight failed. Omitted from JSON. */
+  /** Evidence accepted before deployment verification failed. Omitted from JSON. */
   declare partialResult?: DeploymentEvidence;
 
   get retryable(): boolean {
@@ -413,7 +413,7 @@ export class ApiError extends Error {
     super(formatFailureMessage(failure), options);
   }
 
-  /** Evidence accepted before preflight failed. Omitted from JSON. */
+  /** Evidence accepted before deployment verification failed. Omitted from JSON. */
   declare partialResult?: DeploymentEvidence;
 
   get retryable(): boolean {

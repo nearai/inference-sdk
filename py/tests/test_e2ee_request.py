@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from nearai_inference_sdk import ModelKey
 from nearai_inference_sdk.inference.e2ee import (
     build_e2ee_request_aad,
     create_e2ee_client_key_pair,
@@ -14,7 +15,6 @@ from nearai_inference_sdk.inference.e2ee import (
     encrypt_e2ee_text,
 )
 from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_chat_request
-from nearai_inference_sdk.types.e2ee import E2eeModelKey
 from nearai_inference_sdk.utils.errors import (
     ApiError,
     VerificationError,
@@ -52,11 +52,11 @@ class ByteStream(httpx.AsyncByteStream):
 
 def model_keys(signing_algo):
     pair = create_e2ee_client_key_pair(signing_algo)
-    return E2eeModelKey(signing_algo=signing_algo, public_key=pair.public_key), pair
+    return ModelKey(signing_algo=signing_algo, public_key=pair.public_key), pair
 
 
 def response_key(prepared, signing_algo):
-    return E2eeModelKey(
+    return ModelKey(
         signing_algo=signing_algo,
         public_key=prepared.request.headers['x-client-pub-key'],
     )
@@ -132,7 +132,7 @@ async def test_prepares_headers_and_encrypts_supported_request_fields(signing_al
     assert prepared.request.extensions == original.extensions
     encrypted = json.loads(await prepared.request.aread())
     aad = build_e2ee_request_aad(
-        E2eeModelKey(
+        ModelKey(
             signing_algo=model_key.signing_algo,
             public_key=prepared.request.headers['x-client-pub-key'],
         )
@@ -252,7 +252,7 @@ async def test_encrypts_async_request_body_with_buffered_framing():
     )
     encrypted = json.loads(prepared.request.content)
     aad = build_e2ee_request_aad(
-        E2eeModelKey(
+        ModelKey(
             signing_algo=model_key.signing_algo,
             public_key=prepared.request.headers['x-client-pub-key'],
         )

@@ -8,7 +8,7 @@ from nearai_inference_sdk import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
     AttestationVerificationResult,
     ChatCompletionOptions,
-    PreflightOptions,
+    VerifyDeploymentOptions,
     create_chat_completion,
     create_pinned_tls_client,
     create_response_receipt,
@@ -26,7 +26,7 @@ async def main() -> None:
     api_key = required('NEARAI_API_KEY')
     deployment = await verify_deployment(
         MODEL,
-        options=PreflightOptions(base_url=BASE_URL, golden_measurements=True),
+        options=VerifyDeploymentOptions(base_url=BASE_URL, golden_measurements=True),
     )
     golden = deployment.golden_measurements
     if golden is None:

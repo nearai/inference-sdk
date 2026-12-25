@@ -2,7 +2,7 @@ import * as v from 'valibot';
 import type { ProviderOptions } from '../cloud-api/inference/provider';
 import type { Receipts } from '../receipts/records';
 import { bindReceipt, type CapturedResponse } from '../receipts/verify';
-import type { Sessions } from '../session/preflight';
+import type { Sessions } from '../session/deployment';
 import { parseJsonBytes } from '../utils/common';
 import { createSender, type RequestTarget, type SendOptions } from './execute';
 import type { InferenceConfig } from './options';

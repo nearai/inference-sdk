@@ -34,7 +34,7 @@ func transformFields(target map[string]any, transform func(string) (string, erro
 	return nil
 }
 
-func encryptFields(target map[string]any, key E2EEModelKey, aad []byte, path string, fields ...string) error {
+func encryptFields(target map[string]any, key ModelKey, aad []byte, path string, fields ...string) error {
 	for _, field := range fields {
 		if target[field] == nil {
 			continue
@@ -53,7 +53,7 @@ func encryptFields(target map[string]any, key E2EEModelKey, aad []byte, path str
 	return nil
 }
 
-func encryptChat(body map[string]any, key E2EEModelKey, aad []byte) error {
+func encryptChat(body map[string]any, key ModelKey, aad []byte) error {
 	for _, m := range objects(body["messages"]) {
 		if list, ok := m["content"].([]any); ok {
 			encoded, e := json.Marshal(list)

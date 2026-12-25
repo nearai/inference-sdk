@@ -21,8 +21,8 @@ fn chat(options: &InferenceClientOptions) -> ChatCompletionOptions<'static> {
     }
 }
 
-fn preflight(options: &InferenceClientOptions) -> PreflightOptions {
-    PreflightOptions {
+fn deployment_options(options: &InferenceClientOptions) -> VerifyDeploymentOptions {
+    VerifyDeploymentOptions {
         api_key: options.api_key.clone(),
         base_url: options.base_url.clone(),
         headers: options.headers.clone(),
@@ -109,7 +109,7 @@ async fn invalid_standalone_config_leaves_the_receipt_available() {
     let reply = create_chat_completion(body(), chat(&options).with_receipt(&receipt))
         .await
         .unwrap();
-    let deployment = verify_deployment("vendor/model", preflight(&options))
+    let deployment = verify_deployment("vendor/model", deployment_options(&options))
         .await
         .unwrap();
     let connection = connection(&options);
@@ -134,7 +134,7 @@ async fn standalone_receipt_binds_the_successful_attempt_and_retries_only_the_lo
         .mount(&server)
         .await;
 
-    let deployment = verify_deployment("vendor/model", preflight(&options))
+    let deployment = verify_deployment("vendor/model", deployment_options(&options))
         .await
         .unwrap();
     let connection = connection(&options);
@@ -192,7 +192,7 @@ async fn standalone_verification_rechecks_model_evidence_and_honors_the_supplied
     })
     .await;
     // The fixture selects the first report but signs with the second.
-    let deployment = verify_deployment("vendor/model", preflight(&options))
+    let deployment = verify_deployment("vendor/model", deployment_options(&options))
         .await
         .unwrap();
     let mut request = chat(&options);
@@ -282,7 +282,7 @@ async fn standalone_verification_rechecks_model_evidence_and_honors_the_supplied
 #[tokio::test]
 async fn standalone_ephemeral_stream_requires_the_successful_attempts_model_signature() {
     let (server, fixture, options) = setup(Fixture::default()).await;
-    let mut check = preflight(&options);
+    let mut check = deployment_options(&options);
     let default = verify_deployment("vendor/model", check.clone())
         .await
         .unwrap();
@@ -364,7 +364,7 @@ async fn standalone_ohttp_uses_the_explicit_transport_and_gateway_receipt() {
         ..Default::default()
     })
     .await;
-    let mut check = preflight(&options);
+    let mut check = deployment_options(&options);
     check.ohttp = true;
     let deployment = verify_deployment("vendor/model", check).await.unwrap();
     let raw = deployment.ohttp_key_config.as_ref().unwrap();
@@ -430,7 +430,7 @@ async fn standalone_ohttp_uses_the_explicit_transport_and_gateway_receipt() {
 #[tokio::test]
 async fn standalone_embeddings_use_v4_with_the_verified_model_key() {
     let (_server, counts, options) = setup(Fixture::default()).await;
-    let deployment = verify_deployment("vendor/model", preflight(&options))
+    let deployment = verify_deployment("vendor/model", deployment_options(&options))
         .await
         .unwrap();
     let connection = connection(&options);
@@ -465,7 +465,7 @@ async fn standalone_responses_and_messages_reject_a_model_signature() {
         ..Default::default()
     })
     .await;
-    let deployment = verify_deployment("vendor/model", preflight(&options))
+    let deployment = verify_deployment("vendor/model", deployment_options(&options))
         .await
         .unwrap();
     let connection = connection(&options);
@@ -515,7 +515,7 @@ async fn standalone_responses_and_messages_reject_a_model_signature() {
 async fn standalone_stream_owns_its_transport_and_wakes_waiters_on_finish_or_drop() {
     for complete in [true, false] {
         let (_server, counters, options) = setup(Fixture::default()).await;
-        let deployment = verify_deployment("vendor/model", preflight(&options))
+        let deployment = verify_deployment("vendor/model", deployment_options(&options))
             .await
             .unwrap();
         let connection = connection(&options);
@@ -573,7 +573,7 @@ async fn standalone_stream_owns_its_transport_and_wakes_waiters_on_finish_or_dro
 #[tokio::test]
 async fn standalone_endpoints_verify_independently_including_visible_terminal_events() {
     let (_server, counters, options) = setup(Fixture::default()).await;
-    let deployment = verify_deployment("vendor/model", preflight(&options))
+    let deployment = verify_deployment("vendor/model", deployment_options(&options))
         .await
         .unwrap();
     let connection = connection(&options);
@@ -731,8 +731,7 @@ async fn v4_receipt_requires_the_complete_authenticated_stream_after_its_first_i
 }
 
 #[tokio::test]
-async fn standalone_preflight_accepts_public_gateway_only_models_unless_model_evidence_is_required()
-{
+async fn verify_deployment_accepts_gateway_only_models_unless_model_evidence_is_required() {
     let (server, counts, options) = setup(Fixture::default()).await;
     Mock::given(wiremock::matchers::path_regex("^/v1/model/"))
         .respond_with(|request: &wiremock::Request| {
@@ -744,7 +743,7 @@ async fn standalone_preflight_accepts_public_gateway_only_models_unless_model_ev
         .with_priority(1)
         .mount(&server)
         .await;
-    let mut check = preflight(&options);
+    let mut check = deployment_options(&options);
     check.api_key = None;
     let deployment = verify_deployment("vendor/model", check.clone())
         .await
@@ -770,7 +769,7 @@ async fn standalone_preflight_accepts_public_gateway_only_models_unless_model_ev
 }
 
 #[tokio::test]
-async fn standalone_preflight_is_isolated_and_only_returns_accepted_evidence() {
+async fn standalone_verify_deployment_is_isolated_and_only_returns_accepted_evidence() {
     struct Reject;
     #[async_trait::async_trait]
     impl DeploymentPolicy for Reject {
@@ -788,9 +787,9 @@ async fn standalone_preflight_is_isolated_and_only_returns_accepted_evidence() {
     }
 
     let (_server, counts, options) = setup(Fixture::default()).await;
-    let mut preflight = preflight(&options);
+    let mut check = deployment_options(&options);
     for _ in 0..2 {
-        let result = verify_deployment("vendor/model", preflight.clone())
+        let result = verify_deployment("vendor/model", check.clone())
             .await
             .unwrap();
         assert_eq!(result.models.len(), 1);
@@ -801,13 +800,11 @@ async fn standalone_preflight_is_isolated_and_only_returns_accepted_evidence() {
         assert!(result.ohttp_key_config.is_none());
     }
     assert_eq!(counts.model.load(Ordering::SeqCst), 2);
-    preflight.model_verification.policy = Some(ModelVerificationPolicy {
+    check.model_verification.policy = Some(ModelVerificationPolicy {
         deployment: Some(std::sync::Arc::new(Reject)),
         ..Default::default()
     });
-    let error = verify_deployment("vendor/model", preflight)
-        .await
-        .unwrap_err();
+    let error = verify_deployment("vendor/model", check).await.unwrap_err();
     assert_eq!(error.code(), "policy.deployment_rejected");
     assert!(matches!(
         error.root_error(),

@@ -26,14 +26,14 @@ For individual reports, use the standalone fetch functions in place of
 `AttestationClient`. Move deployment callbacks into the corresponding
 Gateway or model policy. The model callback receives the requested model ID.
 
-| SDK | Previous preflight | Current preflight | Policy changes |
+| SDK | Previous call | Current call | Policy changes |
 | --- | --- | --- | --- |
 | [JavaScript](js/docs/api-reference.md#migration) | `client.verify(model)` | `client.verifyDeployment(model)` | Move `deploymentPolicy` to `modelVerification.policy.deployment`. |
 | [Python](py/docs/api-reference.md#migration) | `await client.verify(model)` | `await client.verify_deployment(model)` | Move `deployment_policy` to `model_verification.policy.deployment`. |
 | [Go](go/docs/api-reference.md#migration) | `client.Verify(ctx, model)` | `client.VerifyDeployment(ctx, model)` | Use `GatewayVerificationOptions` and `GatewayVerificationPolicy` for the Gateway. The old names refer to the model types. |
 | [Rust](rs/docs/api-reference.md#migration) | `client.verify(model).await` | `client.verify_deployment(model).await` | Convert an existing client policy with `Some(policy.into())`. |
 
-In Rust, handle `InferenceError::Preflight` when matching errors. Use
+In Rust, handle `InferenceError::DeploymentVerification` when matching errors. Use
 `partial_result()` for evidence already verified and `root_error()` for the
 underlying error. Match `ApiError::HttpStatus { status, .. }` if you only need
 the status, or read `retryable` for the retry decision. Deployment policy

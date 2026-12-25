@@ -314,7 +314,7 @@ func TestEphemeralSessionSkipsRejectedDeployments(t *testing.T) {
 
 func TestManualEphemeralKeyMode(t *testing.T) {
 	cloud := newFakeCloud(t)
-	key := E2EEModelKey{SigningAlgo: Ed25519, PublicKey: cloud.a.SigningPublicKey}
+	key := ModelKey{SigningAlgo: Ed25519, PublicKey: cloud.a.SigningPublicKey}
 	for _, version := range []E2EEVersion{E2EEVersion3, E2EEVersion4} {
 		request, _ := http.NewRequest(http.MethodPost, "https://example.test/v1/chat/completions", bytes.NewBufferString(`{"model":"canonical/model","messages":[]}`))
 		prepared, err := PrepareE2EEChatRequestWithVersion(request, key, version, "ephemeral")
@@ -356,7 +356,7 @@ func TestManualEphemeralECDSAPinAndEndpoints(t *testing.T) {
 		t.Fatal("missing ECDSA vector")
 	}
 	for _, encoded := range []string{public, "04" + public} {
-		key := E2EEModelKey{SigningAlgo: ECDSA, PublicKey: encoded}
+		key := ModelKey{SigningAlgo: ECDSA, PublicKey: encoded}
 		for _, endpoint := range []string{"/v1/chat/completions", "/v1/embeddings", "/v1/messages", "/v1/responses", "/v1/rerank", "/v1/score"} {
 			request, _ := http.NewRequest(http.MethodPost, "https://example.test"+endpoint, bytes.NewBufferString(`{"model":"model","messages":[]}`))
 			prepared, err := PrepareE2EEV4Request(request, key, "", "ephemeral")

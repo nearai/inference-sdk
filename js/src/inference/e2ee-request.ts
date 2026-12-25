@@ -8,11 +8,9 @@ import {
   removeTransformedBodyHeaders,
 } from '../transport/headers';
 import type {
-  E2eeVersion,
   E2eeV4EndpointPath,
-  ModelKey,
+  E2eeVersion,
   PreparedE2eeRequest,
-  PreparedE2eeChatRequest,
   PrepareE2eeChatRequestParams,
   PrepareE2eeV4RequestParams,
 } from '../types/e2ee';
@@ -28,7 +26,6 @@ import {
 } from '../utils/errors';
 import {
   buildE2eeRequestAad,
-  modelKeyPin,
   createE2eeClientKeyPair,
   type E2eeClientKeyPair,
 } from './e2ee';
@@ -45,6 +42,7 @@ import {
   type E2eeV4ResponseContext,
   encryptE2eeV4Request,
 } from './e2ee-v4';
+import { type ModelKey, modelKeyPin } from './model-key';
 
 type DecodeInferenceRequestParams = {
   readonly request: Request;
@@ -94,7 +92,7 @@ export async function prepareE2eeChatRequest({
   modelKey,
   version = 4,
   keyMode,
-}: PrepareE2eeChatRequestParams): Promise<PreparedE2eeChatRequest> {
+}: PrepareE2eeChatRequestParams): Promise<PreparedE2eeRequest> {
   if (version !== 3 && version !== 4) {
     throw invalidInput({
       field: 'version',

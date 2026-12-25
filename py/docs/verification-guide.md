@@ -72,8 +72,8 @@ expires or the refresh succeeds.
 With `golden_measurements=True`, the client compares the Gateway and every
 verified model report with the signed catalog before each inference attempt,
 including cache hits. For standalone requests, enable the check in
-`PreflightOptions` when calling `verify_deployment`. To share the online catalog
-and its Compose files, pass the same verifier from
+`VerifyDeploymentOptions` when calling `verify_deployment`. To share the online
+catalog and its Compose files, pass the same verifier from
 `create_default_golden_measurements_verifier()`.
 [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) · [Client example](../../examples/example-py/verify_golden_measurements.py)
 
@@ -251,7 +251,7 @@ async with InferenceClient(
 
 The client reuses accepted deployments until the session refreshes.
 For a standalone check, pass these policies to `verify_deployment` through
-`PreflightOptions`. Only proceed with inference after the check succeeds.
+`VerifyDeploymentOptions`. Only proceed with inference after the check succeeds.
 
 ## Configure attestation service URLs
 

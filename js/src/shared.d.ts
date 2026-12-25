@@ -11,4 +11,7 @@ export type {
   GatewaySettings,
   InferenceConfigInput,
 } from './types/inference-client';
-export type { PreflightOptions, VerifyDeployment } from './types/standalone';
+export type {
+  VerifyDeployment,
+  VerifyDeploymentOptions,
+} from './types/standalone';

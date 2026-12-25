@@ -26,7 +26,7 @@ import {
   keyPair,
   mockNodeGatewayAttestation,
   model,
-  preflightOptions,
+  verifyDeploymentOptions,
   signedStreamTail,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
@@ -115,7 +115,7 @@ describe('Messages API', () => {
   test('a streamed Messages receipt exposes its ID for offline verification', async () => {
     const fixture = messagesGateway({ streaming: true });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const config = preflightOptions(fixture.gateway);
+    const config = verifyDeploymentOptions(fixture.gateway);
     const { gateway } = await verifyDeployment(model, config);
     const receipt = createResponseReceipt();
     const stream = await createMessage(

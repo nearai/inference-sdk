@@ -18,7 +18,7 @@ from ..cloud_api.inference.openai import create_openai_client
 from ..cloud_api.inference.typesafe import create_decision
 from ..receipts.capture import receive
 from ..receipts.records import Receipts
-from ..session.preflight import Sessions
+from ..session.deployment import Sessions
 from ..transport.retry import (
     dispatch,
     read_rejection_body,

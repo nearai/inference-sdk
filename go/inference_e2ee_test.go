@@ -54,7 +54,7 @@ func TestE2EEV3RichContentParts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cipher, err := encryptText("answer", E2EEModelKey{algo, key.public})
+			cipher, err := encryptText("answer", ModelKey{algo, key.public})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestE2EEV3Vectors(t *testing.T) {
 				}
 			}
 
-			invalidBytes, err := encryptText("[NaN]", E2EEModelKey{v.Algo, v.ModelPublic})
+			invalidBytes, err := encryptText("[NaN]", ModelKey{v.Algo, v.ModelPublic})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -173,7 +173,7 @@ func TestE2EEV3RejectsMalformedResponseContainers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		prepared := &PreparedE2EEChatRequest{key: key}
+		prepared := &PreparedE2EERequest{key: key}
 		for _, choice := range []string{
 			`{"message":{"tool_calls":{"function":{"arguments":"plaintext"}}}}`,
 			`{"message":{"tool_calls":[null]}}`,

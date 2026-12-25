@@ -5,10 +5,10 @@ use super::*;
 /// Prepare a Chat request with an explicit model-key mode. Ephemeral keys require v4.
 pub fn prepare_e2ee_chat_request_with_key_mode(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     version: E2eeVersion,
     key_mode: Option<crate::ModelKeyMode>,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+) -> Result<PreparedE2eeRequest, InferenceError> {
     let decoded = decode_request(&request)?;
     prepare_decoded_request(
         request,
@@ -135,25 +135,25 @@ pub(crate) fn remove_e2ee_headers(headers: &mut reqwest::header::HeaderMap) {
 
 pub fn prepare_e2ee_chat_request_with_version(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     version: E2eeVersion,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+) -> Result<PreparedE2eeRequest, InferenceError> {
     prepare_e2ee_chat_request_with_key_mode(request, model, version, None)
 }
 
 /// Prepare a Chat request using the default E2EE version.
 pub fn prepare_e2ee_chat_request(
     request: reqwest::Request,
-    model: &E2eeModelKey,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    model: &ModelKey,
+) -> Result<PreparedE2eeRequest, InferenceError> {
     prepare_e2ee_chat_request_with_version(request, model, E2eeVersion::default())
 }
 
 fn prepare_e2ee_v3_chat_request(
     mut request: reqwest::Request,
     mut value: Value,
-    model: &E2eeModelKey,
-) -> Result<PreparedE2eeChatRequest, InferenceError> {
+    model: &ModelKey,
+) -> Result<PreparedE2eeRequest, InferenceError> {
     let (key, public) = ResponseKey::generate(model.signing_algo);
     let aad = request_aad(model.signing_algo, &public)?;
     encrypt_request(&mut value, model, &aad)?;
@@ -178,7 +178,7 @@ fn prepare_e2ee_v3_chat_request(
         reqwest::header::HeaderValue::from_static("3"),
     );
     *request.body_mut() = Some(value.to_string().into());
-    Ok(PreparedE2eeChatRequest {
+    Ok(PreparedE2eeRequest {
         request,
         ctx: ResponseContext { key, v4: None },
     })

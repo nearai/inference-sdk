@@ -220,7 +220,7 @@ async def test_session_selects_once_and_binds_receipts(
     from eth_account.messages import encode_defunct
 
     from nearai_inference_sdk.receipts.verify import bind_receipt, verify_signature
-    from nearai_inference_sdk.session import candidates, preflight
+    from nearai_inference_sdk.session import candidates, deployment
     from nearai_inference_sdk.types.attestation_common import SigningIdentity
     from nearai_inference_sdk.types.chat import CompletionSignature
 
@@ -270,8 +270,8 @@ async def test_session_selects_once_and_binds_receipts(
             assert rotated.evidence.verified_at == session.evidence.verified_at
 
             choose.side_effect = lambda reports: reports[1 - selected_index]
-            now = preflight.monotonic()
-            monkeypatch.setattr(preflight, 'monotonic', lambda: now + 3601)
+            now = deployment.monotonic()
+            monkeypatch.setattr(deployment, 'monotonic', lambda: now + 3601)
             refreshed = await client._sessions.for_request(MODEL)
             assert (
                 refreshed.model_key.public_key
@@ -408,15 +408,14 @@ async def test_ephemeral_refresh_after_error_without_replay(
 async def test_manual_ephemeral_mode_and_runtime_validation():
     import httpx
 
-    from nearai_inference_sdk import fetch_model_attestations
+    from nearai_inference_sdk import ModelKey, fetch_model_attestations
     from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_chat_request
-    from nearai_inference_sdk.types.e2ee import E2eeModelKey
     from nearai_inference_sdk.utils.errors import ApiError
 
     from .support.gateway import MODEL, Gateway
 
     gateway = Gateway()
-    key = E2eeModelKey(signing_algo='ed25519', public_key=gateway.public_key)
+    key = ModelKey(signing_algo='ed25519', public_key=gateway.public_key)
     request = httpx.Request(
         'POST',
         'https://example.test/v1/chat/completions',
@@ -453,8 +452,8 @@ def test_ephemeral_decoding_rejects_unusable_responses(value):
 async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
     import httpx
 
+    from nearai_inference_sdk import ModelKey
     from nearai_inference_sdk.inference.e2ee_request import prepare_e2ee_v4_request
-    from nearai_inference_sdk.types.e2ee import E2eeModelKey
     from nearai_inference_sdk.utils.errors import ApiError
 
     fixture = json.loads(
@@ -467,7 +466,7 @@ async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
         v['public_key'] for v in fixture['vectors'] if v['algorithm'] == 'ecdsa'
     )
     for encoded in (public, '04' + public):
-        key = E2eeModelKey(signing_algo='ecdsa', public_key=encoded)
+        key = ModelKey(signing_algo='ecdsa', public_key=encoded)
         request = httpx.Request(
             'POST',
             'https://example.test/v1/chat/completions',

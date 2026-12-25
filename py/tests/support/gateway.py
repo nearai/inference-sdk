@@ -17,13 +17,13 @@ from nacl.signing import SigningKey
 
 from nearai_inference_sdk import (
     CpuVerifiers,
-    E2eeModelKey,
     GatewayAttestationVerifiers,
     GatewayVerificationOptions,
     InferenceClient,
     ModelAttestationVerifiers,
+    ModelKey,
     ModelVerificationOptions,
-    PreflightOptions,
+    VerifyDeploymentOptions,
 )
 from nearai_inference_sdk.cloud_api import connection as cloud_api
 from nearai_inference_sdk.inference.e2ee import (
@@ -190,9 +190,7 @@ class Gateway:
         content = body['messages'][0]['content']
         response_content = 'Hello back'
         if client_key:
-            reply_key = E2eeModelKey(
-                signing_algo=self.signing_algo, public_key=client_key
-            )
+            reply_key = ModelKey(signing_algo=self.signing_algo, public_key=client_key)
             aad = e2ee_field_aad(
                 build_e2ee_request_aad(reply_key), 'messages[].content'
             )
@@ -307,9 +305,9 @@ class Gateway:
         monkeypatch.setattr(httpx.AsyncHTTPTransport, 'aclose', transport.aclose)
         return transport
 
-    def preflight_options(self, **options) -> PreflightOptions:
+    def deployment_options(self, **options) -> VerifyDeploymentOptions:
         cpu = CpuVerifiers(intel=self.quotes.__getitem__)
-        return PreflightOptions(
+        return VerifyDeploymentOptions(
             base_url=BASE_URL,
             signing_algo=self.signing_algo,
             gateway_verification=GatewayVerificationOptions(

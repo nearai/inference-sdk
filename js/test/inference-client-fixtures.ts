@@ -536,10 +536,10 @@ export function createTestGateway({
 export function inferenceClientOptions(
   gateway: TestGateway,
 ): InferenceClientBaseOptions {
-  return { ...preflightOptions(gateway), e2ee: true, e2eeVersion: 3 };
+  return { ...verifyDeploymentOptions(gateway), e2ee: true, e2eeVersion: 3 };
 }
 
-export function preflightOptions(gateway: TestGateway) {
+export function verifyDeploymentOptions(gateway: TestGateway) {
   return {
     baseUrl,
     headers: { [aggregatorHeader.name]: aggregatorHeader.value },

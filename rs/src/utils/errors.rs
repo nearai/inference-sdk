@@ -348,7 +348,7 @@ pub enum InferenceError {
     Verification(#[from] VerificationError),
     /// Evidence authenticated before a subsequent deployment check failed.
     #[error("{source}")]
-    Preflight {
+    DeploymentVerification {
         #[source]
         source: Box<InferenceError>,
         partial: std::sync::Arc<crate::DeploymentEvidence>,
@@ -357,14 +357,14 @@ pub enum InferenceError {
 impl InferenceError {
     pub fn partial_result(&self) -> Option<&crate::DeploymentEvidence> {
         match self {
-            Self::Preflight { partial, .. } => Some(partial),
+            Self::DeploymentVerification { partial, .. } => Some(partial),
             _ => None,
         }
     }
 
     pub fn root_error(&self) -> &Self {
         match self {
-            Self::Preflight { source, .. } => source.root_error(),
+            Self::DeploymentVerification { source, .. } => source.root_error(),
             _ => self,
         }
     }
@@ -373,14 +373,14 @@ impl InferenceError {
         match self {
             Self::Api(e) => e.code(),
             Self::Verification(e) => e.code(),
-            Self::Preflight { source, .. } => source.code(),
+            Self::DeploymentVerification { source, .. } => source.code(),
         }
     }
     pub fn retryable(&self) -> bool {
         match self {
             Self::Api(e) => e.retryable(),
             Self::Verification(e) => e.retryable(),
-            Self::Preflight { source, .. } => source.retryable(),
+            Self::DeploymentVerification { source, .. } => source.retryable(),
         }
     }
 }

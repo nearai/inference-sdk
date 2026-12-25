@@ -5,7 +5,7 @@ import type {
   MeasuredDeployment,
   ModelAttestationVerifiers,
   ModelVerificationPolicy,
-  PreflightOptions,
+  VerifyDeploymentOptions,
   VerifyGatewayAttestationParams,
   VerifyModelAttestationParams,
 } from '../src/browser';
@@ -28,7 +28,7 @@ const options = {
   modelVerification: { policy: modelPolicy, verifiers: modelVerifiers },
 };
 options satisfies InferenceClientOptions;
-options satisfies PreflightOptions;
+options satisfies VerifyDeploymentOptions;
 
 declare const gatewayParams: VerifyGatewayAttestationParams;
 declare const modelParams: VerifyModelAttestationParams;

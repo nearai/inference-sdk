@@ -22,7 +22,7 @@ pub struct DeploymentEvidence {
 
 impl DeploymentEvidence {
     pub(super) fn failure(self, error: impl Into<InferenceError>) -> InferenceError {
-        InferenceError::Preflight {
+        InferenceError::DeploymentVerification {
             source: Box::new(error.into()),
             partial: Arc::new(self),
         }
@@ -60,7 +60,7 @@ impl Sessions {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
-        let (session, golden_measurements) = self.preflight(model, options).await?;
+        let (session, golden_measurements) = self.verified_session(model, options).await?;
         Ok(AttestationVerificationResult {
             model_key: session.model_key(),
             ohttp_key_config: session.ohttp_key_config.clone(),
@@ -72,11 +72,14 @@ impl Sessions {
     }
 
     pub(crate) async fn for_request(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
-        Ok(self.preflight(model, VerifyOptions::default()).await?.0)
+        Ok(self
+            .verified_session(model, VerifyOptions::default())
+            .await?
+            .0)
     }
 
     // A verifier may refresh its own catalog. Only the session owner can refresh reports.
-    async fn preflight(
+    async fn verified_session(
         &self,
         model: &str,
         options: VerifyOptions,

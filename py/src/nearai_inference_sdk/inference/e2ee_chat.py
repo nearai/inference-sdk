@@ -7,7 +7,6 @@ import json
 from collections.abc import AsyncIterable, AsyncIterator
 from typing import Any
 
-from ..types.e2ee import E2eeModelKey
 from ..utils.errors import ApiError, api_failure, verification_failure
 from ..utils.json import parse_json
 from ..utils.sse import get_sse_data, split_sse_lines, sse_fields, sse_record_ranges
@@ -17,6 +16,7 @@ from .e2ee import (
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
+from .model_key import ModelKey
 
 
 def parse_e2ee_chat_response(body: object) -> dict[str, Any]:
@@ -28,7 +28,7 @@ def parse_e2ee_chat_response(body: object) -> dict[str, Any]:
 
 
 def encrypt_e2ee_chat_request(
-    body: dict[str, Any], model_key: E2eeModelKey, aad: bytes = b''
+    body: dict[str, Any], model_key: ModelKey, aad: bytes = b''
 ) -> dict[str, Any]:
     """Encrypt the supported fields of a freshly decoded request in place."""
 
@@ -170,7 +170,7 @@ async def decrypt_e2ee_chat_sse(
 def _encrypt_fields(
     target: dict[str, Any],
     fields: tuple[str, ...],
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     aad: bytes,
     path: str,
 ) -> None:

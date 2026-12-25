@@ -1,7 +1,7 @@
 import { Buffer } from 'buffer';
 import { createScanner } from 'jsonc-parser';
 import nacl from 'tweetnacl';
-import type { E2eeModelKey, E2eeV4EndpointPath } from '../types/e2ee';
+import type { E2eeV4EndpointPath } from '../types/e2ee';
 import type { JsonObject } from '../types/shared';
 import { concatChunks, hexToBuffer, utf8 } from '../utils/common';
 import {
@@ -13,7 +13,6 @@ import {
 } from '../utils/errors';
 import { drainSseRecords, parseSseFields, sseRecordRanges } from '../utils/sse';
 import {
-  canonicalE2eePublicKey,
   decryptE2eeSymmetric,
   deriveHkdfSha256,
   type E2eeClientKeyPair,
@@ -27,6 +26,7 @@ import {
   encodeE2eeV4RequestFrame,
   encodeE2eeV4ResponseFrame,
 } from './e2ee-v4-frames';
+import { canonicalPublicKeyBytes, type ModelKey } from './model-key';
 
 export const E2EE_V4_REQUEST_DOMAIN = 'nearai-e2ee-request-v4';
 export const E2EE_V4_RESPONSE_KEY_DOMAIN = 'nearai-e2ee-response-key-v4';
@@ -129,7 +129,7 @@ export const E2EE_V4_SUPPORTED_ENDPOINTS: readonly E2eeV4EndpointPath[] = [
 ];
 
 export type BuildE2eeV4RequestAadParams = {
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ModelKey;
   readonly endpointPath: string;
   readonly outerModel: string;
   readonly outerStream: boolean;
@@ -142,7 +142,7 @@ export function buildE2eeV4RequestAad({
   outerModel,
   outerStream,
 }: BuildE2eeV4RequestAadParams): Uint8Array {
-  const canonicalKey = canonicalE2eePublicKey(replyKey);
+  const canonicalKey = canonicalPublicKeyBytes(replyKey);
   const suiteId = replyKey.signingAlgo === 'ecdsa' ? 1 : 2;
   return Buffer.concat([
     utf8(E2EE_V4_REQUEST_DOMAIN),
@@ -159,7 +159,7 @@ export function buildE2eeV4RequestAad({
 export type DeriveE2eeV4ResponseKeyParams = {
   readonly sharedSecret: Uint8Array;
   readonly responseSalt: Uint8Array;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ModelKey;
   readonly requestNonce: Uint8Array;
 };
 
@@ -177,7 +177,7 @@ export function deriveE2eeV4ResponseKey({
   ) {
     throw decryptionFailed('response_key');
   }
-  const canonicalKey = canonicalE2eePublicKey(replyKey);
+  const canonicalKey = canonicalPublicKeyBytes(replyKey);
   const suiteId = replyKey.signingAlgo === 'ecdsa' ? 1 : 2;
   const info = Buffer.concat([
     utf8(E2EE_V4_RESPONSE_KEY_DOMAIN),
@@ -195,7 +195,7 @@ export function deriveE2eeV4ResponseKey({
 }
 
 export type BuildE2eeV4ResponseAadParams = {
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ModelKey;
   readonly requestNonce: Uint8Array;
   readonly responseSalt: Uint8Array;
   readonly endpointPath: string;
@@ -222,7 +222,7 @@ export function buildE2eeV4ResponseAad({
   ) {
     throw decryptionFailed('response_aad');
   }
-  const canonicalKey = canonicalE2eePublicKey(replyKey);
+  const canonicalKey = canonicalPublicKeyBytes(replyKey);
   const suiteId = replyKey.signingAlgo === 'ecdsa' ? 1 : 2;
   const seqBuf = Buffer.alloc(8);
   seqBuf.writeBigUInt64BE(BigInt(chunkSeq), 0);
@@ -246,7 +246,7 @@ export type EncryptE2eeV4RequestParams = {
   readonly body: JsonObject;
   readonly rawBodyBytes?: Uint8Array;
   readonly endpointPath: E2eeV4EndpointPath;
-  readonly modelKey: E2eeModelKey;
+  readonly modelKey: ModelKey;
   readonly clientKeyPair: E2eeClientKeyPair;
   readonly clientUnixSecs?: number | bigint;
   readonly requestNonce?: Uint8Array;
@@ -344,7 +344,7 @@ export function encryptE2eeV4Request({
 export type EncryptE2eeV4BlobParams = {
   readonly payload: JsonObject;
   readonly rawPayloadBytes?: Uint8Array;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly responseSalt: Uint8Array;
@@ -406,7 +406,7 @@ export function encryptE2eeV4Blob({
 
 export type DecryptE2eeV4PayloadParams = {
   readonly ciphertext: string;
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly endpointPath: string;
@@ -507,7 +507,7 @@ export function decryptE2eeV4Payload({
 }
 
 export type E2eeV4ResponseContext = {
-  readonly replyKey: E2eeModelKey;
+  readonly replyKey: ModelKey;
   readonly requestSharedSecret: Uint8Array;
   readonly requestNonce: Uint8Array;
   readonly endpointPath: string;

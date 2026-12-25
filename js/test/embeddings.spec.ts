@@ -22,7 +22,7 @@ import {
   chatRequest,
   createTestGateway,
   inferenceClientOptions,
-  preflightOptions,
+  verifyDeploymentOptions,
   jsonResponse,
   keyHex,
   keyPair,
@@ -165,7 +165,7 @@ test('standalone float embeddings verify the Gateway receipt from the successful
     gateway.createGatewaySignature,
   );
 
-  const config = preflightOptions(gateway);
+  const config = verifyDeploymentOptions(gateway);
   const deployment = await verifyDeployment(model, config);
   const receipt = createResponseReceipt();
   const { data: result } = await createEmbedding(params, {
@@ -249,7 +249,7 @@ test('explicit base64 stays encoded and a list without an ID has no receipt', as
     expect(await request.json()).toEqual(params);
     return jsonResponse(list);
   });
-  const config = preflightOptions(gateway);
+  const config = verifyDeploymentOptions(gateway);
   const deployment = await verifyDeployment(model, config);
   const receipt = createResponseReceipt();
   const result = await createEmbedding(params, {

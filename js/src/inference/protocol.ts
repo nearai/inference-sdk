@@ -1,9 +1,6 @@
 import type { PendingReceipt } from '../receipts/capture';
-import type {
-  E2eeV4EndpointPath,
-  ModelKey,
-  PreparedE2eeRequest,
-} from '../types/e2ee';
+import type { E2eeV4EndpointPath, PreparedE2eeRequest } from '../types/e2ee';
+import type { ModelKey } from './model-key';
 import type { InferenceConfig } from './options';
 
 export type RequestConfig = Pick<InferenceConfig, 'cloud' | 'e2ee' | 'ohttp'>;

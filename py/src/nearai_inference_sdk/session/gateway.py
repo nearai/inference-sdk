@@ -16,10 +16,10 @@ from ..attestation.deployment import (
 from ..attestation.gateway import verify_gateway_attestation
 from ..attestation.ohttp import verify_ohttp_key_config
 from ..cloud_api.connection import CloudApiConnection
-from ..inference.options import PreflightOptions
+from ..inference.model_key import ModelKey
+from ..inference.options import VerifyDeploymentOptions
 from ..transport.ohttp import create_ohttp_client
 from ..types.chat import CompletionSignature
-from ..types.e2ee import ModelKey
 from ..types.inference_client import (
     DeploymentEvidence,
     GatewayVerificationOptions,
@@ -65,7 +65,7 @@ class Session:
 
 async def _authenticate(
     cloud: CloudApiConnection,
-    options: PreflightOptions,
+    options: VerifyDeploymentOptions,
     checks: GatewayVerificationOptions,
 ) -> tuple[VerifiedGatewayAttestation, str | None]:
     fetched = await cloud.fetch_gateway_attestation(
@@ -94,7 +94,7 @@ async def _authenticate(
 
 async def establish_session(
     model: str,
-    options: PreflightOptions,
+    options: VerifyDeploymentOptions,
     cloud: CloudApiConnection,
     gateway_checks: GatewayVerificationOptions,
     model_checks: ModelVerificationOptions,

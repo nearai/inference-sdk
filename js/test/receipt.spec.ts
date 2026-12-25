@@ -27,7 +27,7 @@ import {
   createTestGateway,
   inferenceClientOptions,
   model,
-  preflightOptions,
+  verifyDeploymentOptions,
 } from './inference-client-fixtures';
 
 afterEach(() => {
@@ -114,7 +114,7 @@ test('standalone verification retries the lookup and rechecks supplied signature
     }
     return fetch(request);
   });
-  const config = preflightOptions(gateway);
+  const config = verifyDeploymentOptions(gateway);
   const deployment = await verifyDeployment(model, config);
   const evidence = {
     baseUrl,

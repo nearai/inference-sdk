@@ -90,7 +90,7 @@ impl GoldenVerificationOptions {
         self.force_refresh
     }
 
-    /// True when preflight has already replaced stale deployment evidence.
+    /// True when deployment verification has already refreshed stale evidence.
     pub const fn is_retry(self) -> bool {
         self.is_retry
     }

@@ -9,7 +9,10 @@ import type {
   AttestationVerificationResult,
   GatewaySettings,
 } from '../types/inference-client';
-import type { PreflightOptions, VerifyDeployment } from '../types/standalone';
+import type {
+  VerifyDeployment,
+  VerifyDeploymentOptions,
+} from '../types/standalone';
 import { awaitWithAbort } from '../utils/abort';
 import { invalidInput, withPartialResult } from '../utils/errors';
 import { establishSession, nextCandidate, type Session } from './gateway';
@@ -122,7 +125,7 @@ export class Sessions {
 
 export function bindVerifyDeployment<Gateway extends GatewaySettings>(
   createGatewayTransport: (options?: Gateway) => GatewayTransport,
-): VerifyDeployment<PreflightOptions<Gateway>> {
+): VerifyDeployment<VerifyDeploymentOptions<Gateway>> {
   return async function verifyDeployment(model, options = {}) {
     const sessions = new Sessions(
       resolveDeployment(options),

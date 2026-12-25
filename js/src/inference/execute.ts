@@ -2,8 +2,8 @@ import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
 import { dispatch } from '../cloud-api/inference/attempt';
 import type { RecordExchange } from '../receipts/capture';
 import { retryRequest } from '../transport/retry';
-import type { ModelKey } from '../types/e2ee';
 import { createRouter, type Endpoint } from './endpoints';
+import type { ModelKey } from './model-key';
 import type { Operation, Reply, RequestConfig } from './protocol';
 
 export type RequestTarget = {

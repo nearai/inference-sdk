@@ -231,7 +231,7 @@ async fn responses_missing_ids_and_http_errors_are_not_receipts() {
 }
 
 #[tokio::test]
-async fn responses_unsupported_modes_are_rejected_before_preflight() {
+async fn responses_unsupported_modes_are_rejected_before_deployment_verification() {
     let (_server, f, mut options) = setup(Fixture::default()).await;
     options.e2ee = true;
     let client = InferenceClient::with_options(options.clone()).unwrap();

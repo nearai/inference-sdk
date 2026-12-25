@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,10 +14,7 @@ import (
 
 // PreparedE2EERequest holds an encrypted request and decrypts its response.
 // Authenticate the model key separately and retain the wire bytes for signature verification.
-type PreparedE2EERequest = PreparedE2EEChatRequest
-
-// PreparedE2EEChatRequest is the original name for PreparedE2EERequest.
-type PreparedE2EEChatRequest struct {
+type PreparedE2EERequest struct {
 	Request       *http.Request
 	key           e2eeKey
 	version       E2EEVersion
@@ -41,11 +37,11 @@ func decodeInferenceRequest(body []byte) (map[string]any, error) {
 }
 
 // PrepareE2EEChatRequest encrypts a Chat request using the default E2EE version.
-func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+func PrepareE2EEChatRequest(req *http.Request, key ModelKey, keyMode ...string) (*PreparedE2EERequest, error) {
 	return PrepareE2EEChatRequestWithVersion(req, key, 0, keyMode...)
 }
 
-func prepareE2EEV3ChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2EEChatRequest, error) {
+func prepareE2EEV3ChatRequest(req *http.Request, key ModelKey) (*PreparedE2EERequest, error) {
 	if req.Method != "POST" || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -91,7 +87,7 @@ func prepareE2EEV3ChatRequest(req *http.Request, key E2EEModelKey) (*PreparedE2E
 	r.Header.Set("X-Encrypt-All-Fields", "true")
 	r.Header.Set(NoAliasingHeader, "true")
 	r.Header.Set("X-Encryption-Version", "3")
-	return &PreparedE2EEChatRequest{Request: r, key: clientKey, version: E2EEVersion3}, nil
+	return &PreparedE2EERequest{Request: r, key: clientKey, version: E2EEVersion3}, nil
 }
 
 func (p *PreparedE2EERequest) DecryptJSON(wire []byte) ([]byte, error) {
@@ -128,7 +124,7 @@ func resolveV4EndpointPath(path string) (string, error) {
 // PrepareE2EEChatRequestWithVersion prepares a Chat Completions request using
 // the selected E2EE protocol version (E2EEVersion3 or E2EEVersion4).
 // An optional keyMode may be "ephemeral", which requires v4.
-func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, version E2EEVersion, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+func PrepareE2EEChatRequestWithVersion(req *http.Request, key ModelKey, version E2EEVersion, keyMode ...string) (*PreparedE2EERequest, error) {
 	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && (keyMode[0] != "ephemeral" || (version != 0 && version != E2EEVersion4))) {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -139,18 +135,6 @@ func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, vers
 		return PrepareE2EEV4Request(req, key, "/v1/chat/completions", keyMode...)
 	}
 	return nil, failure("api.invalid_input", nil)
-}
-
-func canonicalModelKey(key ModelKey) (ModelKey, error) {
-	_, public, err := canonicalReplyKey(key.SigningAlgo, key.PublicKey)
-	if err != nil {
-		return ModelKey{}, err
-	}
-	if key.SigningAlgo == ECDSA {
-		public = public[1:]
-	}
-	key.PublicKey = hex.EncodeToString(public)
-	return key, nil
 }
 
 // PrepareE2EEV4Request wraps and encrypts any supported E2EE v4 JSON request.

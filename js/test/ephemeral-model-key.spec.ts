@@ -9,17 +9,17 @@ import { resolveClientOptions } from '../src/inference/options';
 import {
   InferenceClient,
   type InferenceClientOptions,
-  type PreflightOptions,
+  type VerifyDeploymentOptions,
   verifyDeployment,
 } from '../src/browser';
 import { createGatewayTransport } from '../src/browser/gateway';
 import { bindReceipt, verifyReceipt } from '../src/receipts/verify';
 import { nextCandidate } from '../src/session/gateway';
-import { Sessions } from '../src/session/preflight';
+import { Sessions } from '../src/session/deployment';
 import {
   createTestGateway,
   inferenceClientOptions,
-  preflightOptions,
+  verifyDeploymentOptions,
   model,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
@@ -196,8 +196,8 @@ async function ephemeralChat(
     .spyOn(globalThis, 'fetch')
     .mockImplementation(endpoint?.fetch ?? innerFetch);
 
-  const preflight: PreflightOptions = {
-    ...preflightOptions(gateway),
+  const options: VerifyDeploymentOptions = {
+    ...verifyDeploymentOptions(gateway),
     ...(ohttp ? { ohttp: true as const } : { ohttp: undefined }),
     signingAlgo: 'ed25519',
     modelKeyMode: 'ephemeral',
@@ -215,22 +215,22 @@ async function ephemeralChat(
       },
     },
   };
-  const client = new InferenceClient({ ...preflight, e2ee: true });
+  const client = new InferenceClient({ ...options, e2ee: true });
   const request = {
     model,
     stream,
     messages: [{ role: 'user' as const, content: 'hello' }],
   };
 
-  return { client, preflight, request, gateway, pins, fetch };
+  return { client, options, request, gateway, pins, fetch };
 }
 
-test('standalone preflight selects an ephemeral key without sending a prompt', async () => {
-  const { preflight, pins, fetch } = await ephemeralChat(false, false, () => {
+test('verifyDeployment selects an ephemeral key without sending a prompt', async () => {
+  const { options, pins, fetch } = await ephemeralChat(false, false, () => {
     throw new Error('unexpected Chat request');
   });
   try {
-    const { models, modelKey } = await verifyDeployment(model, preflight);
+    const { models, modelKey } = await verifyDeployment(model, options);
     expect(models).toHaveLength(2);
     expect(models.map((report) => report.signingPublicKey)).toContain(
       modelKey?.publicKey,

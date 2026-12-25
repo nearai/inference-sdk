@@ -5,11 +5,12 @@ import type {
   GoldenMeasurementsResult,
   GoldenMeasurementsVerifier,
 } from '../golden';
+import type { ModelKey } from '../inference/model-key';
 import type { InferenceRequestSchema } from '../schemas';
 import type { SigningAlgo } from './attestation-common';
 import type { CompletionSignature } from './chat';
 import type { CloudApiOptions } from './cloud-api';
-import type { ModelKey, E2eeVersion } from './e2ee';
+import type { E2eeVersion } from './e2ee';
 import type { Awaitable, JsonObject } from './shared';
 import type {
   AttestationPolicy,
@@ -124,7 +125,7 @@ export type E2eeOptions = ModelKeyOptions & {
   readonly e2eeVersion?: E2eeVersion;
 };
 
-/** Deployment settings shared by clients and standalone preflight. */
+/** Settings shared by the client and standalone deployment verification. */
 export type DeploymentSettings<Gateway = GatewaySettings> = Omit<
   CloudApiOptions,
   'fetch'
@@ -166,7 +167,7 @@ export type DeploymentEvidence = {
   readonly verifiedAt: number;
 };
 
-/** Successful preflight, including the Golden match when enabled. */
+/** Verified deployment, including the Golden match when enabled. */
 export type AttestationVerificationResult = DeploymentEvidence & {
   goldenMeasurements?: GoldenMeasurementsResult;
   /** Selected routing and encryption key for this deployment, if available. */

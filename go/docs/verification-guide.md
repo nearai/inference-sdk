@@ -50,9 +50,9 @@ reuses one verified deployment and checks each response with its own receipt.
 
 To inspect evidence without sending a prompt, call
 `client.VerifyDeployment(ctx, model)` or
-`nearai.VerifyDeployment(ctx, model, options)` with `nearai.PreflightOptions`.
+`nearai.VerifyDeployment(ctx, model, options)` with `nearai.VerifyDeploymentOptions`.
 The package function creates no reusable session. For public models, start
-with `nearai.PreflightOptions{}`. Set an API key in `ClientOptions` when the
+with `nearai.VerifyDeploymentOptions{}`. Set an API key in `ClientOptions` when the
 model requires authenticated access. Only the client runs these checks
 automatically for inference.
 
@@ -84,7 +84,8 @@ fails the deployment check and blocks client inference.
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
 Gateway and every verified model deployment with the signed catalog before
 each client inference attempt, including when the client reuses evidence.
-Standalone deployment checks run Golden when you set `PreflightOptions.GoldenMeasurements`.
+For standalone deployment checks, set
+`VerifyDeploymentOptions.GoldenMeasurements` to enable Golden.
 
 ```go
 golden, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
@@ -283,10 +284,10 @@ still requires a fresh verdict.
 
 E2EE defaults to off. When enabled, Chat and Embeddings use v4 by default.
 The model name and Chat streaming flag remain visible for routing. Chat also
-supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` on preflight
-to select a verified replica at random. For standalone Chat, pass the returned
-`ModelKey`, the same key mode and `E2EE: true`. Ephemeral requests require
-E2EE v4 and a model signature.
+supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` in `InferenceOptions`
+or `VerifyDeploymentOptions` to select a verified replica at random.
+For standalone Chat, pass the returned `ModelKey`, the same key mode and
+`E2EE: true`. Ephemeral requests require E2EE v4 and a model signature.
 
 If the service rejects an ephemeral key, the client tries another verified
 key or refreshes the reports on the next attempt. An ordinary rate limit
@@ -300,7 +301,7 @@ the relay. Chat and Embeddings can combine OHTTP and E2EE.
 The client binds the Gateway's TLS public key to the verified attestation by
 default. A custom transport must be an `*http.Transport` for pinning.
 For standalone inference, install `NewPinnedTransport` on the connection
-yourself. With OHTTP enabled at preflight, wrap that transport with
+yourself. With OHTTP enabled in `VerifyDeploymentOptions`, wrap that transport with
 `NewOHTTPTransport` using the returned `OHTTPKeyConfig`.
 
 ### Connect through an application proxy

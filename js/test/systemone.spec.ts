@@ -732,15 +732,15 @@ describe('systemone decisions', () => {
       ...inferenceClientOptions(fixture.gateway),
       e2ee: false,
     });
-    const preflight = await client.verifyDeployment(model);
-    expect(preflight.models).toHaveLength(2);
+    const deployment = await client.verifyDeployment(model);
+    expect(deployment.models).toHaveLength(2);
     const result = await client.systemOne(decisionRequest);
     const verified = await client.verifyResponse(result.decisionId);
     if (verified.signatureKind !== 'provider_tee')
       throw new Error('Expected model receipt');
-    expect(verified.attestations).toEqual(preflight.models);
+    expect(verified.attestations).toEqual(deployment.models);
     expect(fixture.requests[0].headers.get('x-model-pub-key')).toBe(
-      preflight.models[0].signingPublicKey,
+      deployment.models[0].signingPublicKey,
     );
   });
 

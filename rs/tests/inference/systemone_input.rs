@@ -18,7 +18,7 @@ fn request(client: &InferenceClient, media: &str, body: Vec<u8>) -> Request {
 }
 
 #[tokio::test]
-async fn raw_system_one_rejects_malformed_requests_before_preflight() {
+async fn raw_system_one_rejects_malformed_requests_before_deployment_verification() {
     let cases: Vec<Value> = serde_json::from_str(include_str!(
         "../../../test-fixtures/systemone-requests.json"
     ))

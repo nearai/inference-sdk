@@ -139,10 +139,11 @@ async function verifyClientCompletions({
   const verified = await retryReceipt(() =>
     inferenceClient.verifyResponse(completion.id),
   );
-  const preflight = explicit ?? (await inferenceClient.verifyDeployment(model));
-  assert.equal(preflight.gateway.tlsBinding.kind, tlsBinding);
-  assert.equal(preflight.models.length > 0, expectsModel);
-  for (const report of preflight.models) {
+  const deployment =
+    explicit ?? (await inferenceClient.verifyDeployment(model));
+  assert.equal(deployment.gateway.tlsBinding.kind, tlsBinding);
+  assert.equal(deployment.models.length > 0, expectsModel);
+  for (const report of deployment.models) {
     assert.equal(report.gpuEvidence, 'verified');
     if (amd) {
       assert.match(
@@ -157,14 +158,14 @@ async function verifyClientCompletions({
       assert.ok(report.signingPublicKey);
     }
   }
-  assert.deepEqual(await inferenceClient.verifyDeployment(model), preflight);
+  assert.deepEqual(await inferenceClient.verifyDeployment(model), deployment);
   assert.deepEqual(
     await inferenceClient.verifyResponse(completion.id),
     verified,
   );
   assert.equal(verified.id, completion.id);
   assert.equal(verified.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verified, preflight, modelKeyMode);
+  assertReceiptEvidence(verified, deployment, modelKeyMode);
   if (expectedSignatureKind) {
     assert.equal(verified.signature.kind, expectedSignatureKind);
   }
@@ -197,7 +198,7 @@ async function verifyClientCompletions({
   );
   assert.equal(verifiedStream.id, streamedId);
   assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verifiedStream, preflight, modelKeyMode);
+  assertReceiptEvidence(verifiedStream, deployment, modelKeyMode);
   if (expectedSignatureKind) {
     assert.equal(verifiedStream.signature.kind, expectedSignatureKind);
   }
@@ -205,26 +206,26 @@ async function verifyClientCompletions({
 
 function assertReceiptEvidence(
   receipt: VerifiedCompletionResult,
-  preflight: AttestationVerificationResult,
+  deployment: AttestationVerificationResult,
   modelKeyMode?: 'ephemeral',
 ): void {
   if (receipt.signatureKind === 'provider_tee') {
     const signer = receipt.signature.signer;
     if (!modelKeyMode) {
-      const first = preflight.models.find(
+      const first = deployment.models.find(
         (report) =>
           report.signer.signingAlgo === signer.signingAlgo &&
           report.signingPublicKey,
       );
       assert.ok(first && sameSigner(signer, first.signer));
     }
-    const expected = preflight.models.filter((report) =>
+    const expected = deployment.models.filter((report) =>
       sameSigner(report.signer, signer),
     );
     assert.ok(expected.length > 0);
     assert.deepEqual(receipt.attestations, expected);
   } else {
-    assert.deepEqual(receipt.attestation, preflight.gateway);
+    assert.deepEqual(receipt.attestation, deployment.gateway);
     assert.equal('attestations' in receipt, false);
   }
 }

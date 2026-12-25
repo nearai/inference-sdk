@@ -56,14 +56,14 @@ func run(ctx context.Context) error {
 		return err
 	}
 
-	preflight := nearai.PreflightOptions{
+	deploymentOptions := nearai.VerifyDeploymentOptions{
 		ClientOptions:       options.ClientOptions,
 		GatewayVerification: options.GatewayVerification,
 		ModelVerification:   options.ModelVerification,
 		GoldenMeasurements:  golden,
 	}
 	for range 2 {
-		if _, err := nearai.VerifyDeployment(ctx, model, preflight); err != nil {
+		if _, err := nearai.VerifyDeployment(ctx, model, deploymentOptions); err != nil {
 			return err
 		}
 	}

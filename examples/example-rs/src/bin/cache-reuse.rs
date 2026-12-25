@@ -23,7 +23,7 @@ async fn main() -> Result<()> {
     client_a.verify_deployment(&model).await?;
     client_b.verify_deployment(&model).await?;
 
-    let options = PreflightOptions {
+    let options = VerifyDeploymentOptions {
         base_url: shared.base_url,
         gateway_verification: shared.gateway_verification,
         model_verification: shared.model_verification,

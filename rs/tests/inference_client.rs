@@ -342,18 +342,18 @@ async fn gateway_shared_signer_preserves_all_verified_reports() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    let preflight = client.verify_deployment("vendor/model").await.unwrap();
-    assert_eq!(preflight.models.len(), 3);
-    assert_ne!(preflight.models[0], preflight.models[2]);
+    let deployment = client.verify_deployment("vendor/model").await.unwrap();
+    assert_eq!(deployment.models.len(), 3);
+    assert_ne!(deployment.models[0], deployment.models[2]);
     assert_eq!(
-        preflight.models[0].evidence.signer,
-        preflight.models[2].evidence.signer
+        deployment.models[0].evidence.signer,
+        deployment.models[2].evidence.signer
     );
     assert_ne!(
-        preflight.models[0].evidence.signer,
-        preflight.models[1].evidence.signer
+        deployment.models[0].evidence.signer,
+        deployment.models[1].evidence.signer
     );
-    let expected = vec![preflight.models[0].clone(), preflight.models[2].clone()];
+    let expected = vec![deployment.models[0].clone(), deployment.models[2].clone()];
     client.create_chat_completion(body()).await.unwrap();
     let receipt = client.verify_response("chat-0").await.unwrap();
     assert_eq!(receipt.attestations, expected);
@@ -374,8 +374,8 @@ async fn gateway_stream_receipt_keeps_gateway_evidence_with_attested_models() {
     })
     .await;
     let client = InferenceClient::with_options(options).unwrap();
-    let preflight = client.verify_deployment("vendor/model").await.unwrap();
-    assert_eq!(preflight.models.len(), 2);
+    let deployment = client.verify_deployment("vendor/model").await.unwrap();
+    assert_eq!(deployment.models.len(), 2);
     let mut request = body();
     request["stream"] = json!(true);
     client
@@ -391,7 +391,7 @@ async fn gateway_stream_receipt_keeps_gateway_evidence_with_attested_models() {
     let VerifiedCompletionAttestation::Gateway(gateway) = receipt.attestation else {
         panic!("gateway receipt must retain gateway evidence");
     };
-    assert_eq!(gateway, preflight.gateway);
+    assert_eq!(gateway, deployment.gateway);
 }
 
 #[tokio::test]
@@ -1250,19 +1250,19 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
             options.signing_algo = SigningAlgo::Ecdsa;
         }
         let client = InferenceClient::with_options(options).unwrap();
-        let preflight = client.verify_deployment("vendor/model").await.unwrap();
-        assert_eq!(preflight.models.len(), 4);
-        assert!(preflight.models[0].signing_public_key.is_none());
-        let selected = preflight.model_key.unwrap();
+        let deployment = client.verify_deployment("vendor/model").await.unwrap();
+        assert_eq!(deployment.models.len(), 4);
+        assert!(deployment.models[0].signing_public_key.is_none());
+        let selected = deployment.model_key.unwrap();
         assert_eq!(
             Some(selected.public_key),
-            preflight.models[1].signing_public_key
+            deployment.models[1].signing_public_key
         );
         assert_eq!(
             selected.signing_algo,
-            preflight.models[1].evidence.signer.signing_algo
+            deployment.models[1].evidence.signer.signing_algo
         );
-        let expected = vec![preflight.models[1].clone(), preflight.models[3].clone()];
+        let expected = vec![deployment.models[1].clone(), deployment.models[3].clone()];
         let completion = client.create_chat_completion(body()).await.unwrap();
         assert_eq!(completion["choices"][0]["message"]["content"], "Hello");
         assert_eq!(
@@ -1291,7 +1291,7 @@ async fn encrypted_json_and_sse_preserve_wire_receipts_for_both_algorithms() {
 }
 
 #[tokio::test]
-async fn incompatible_options_fail_before_client_or_standalone_preflight() {
+async fn incompatible_options_fail_before_client_or_standalone_deployment_verification() {
     let server = MockServer::start().await;
     let defaults = InferenceClientOptions {
         base_url: format!("{}/v1", server.uri()),
@@ -1302,7 +1302,7 @@ async fn incompatible_options_fail_before_client_or_standalone_preflight() {
         signing_algo: SigningAlgo::Ecdsa,
         ..defaults.clone()
     };
-    let preflight = PreflightOptions {
+    let verification = VerifyDeploymentOptions {
         base_url: defaults.base_url.clone(),
         ohttp: true,
         signing_algo: SigningAlgo::Ecdsa,
@@ -1319,7 +1319,7 @@ async fn incompatible_options_fail_before_client_or_standalone_preflight() {
     };
     for (error, field) in [
         (
-            verify_deployment("example/model", preflight).await.err(),
+            verify_deployment("example/model", verification).await.err(),
             "signing_algo",
         ),
         (InferenceClient::with_options(ohttp).err(), "signing_algo"),
@@ -1622,7 +1622,7 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
     )
     .await
     .unwrap();
-    let key = E2eeModelKey {
+    let key = ModelKey {
         signing_algo: SigningAlgo::Ed25519,
         public_key: verified.signing_public_key.unwrap(),
     };
@@ -1663,7 +1663,7 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
         .as_str()
         .unwrap();
     for encoded in [public.to_owned(), format!("04{public}")] {
-        let key = E2eeModelKey {
+        let key = ModelKey {
             signing_algo: SigningAlgo::Ecdsa,
             public_key: encoded,
         };
@@ -1687,7 +1687,7 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
                 Some(ModelKeyMode::Ephemeral),
             );
             if endpoint == "/v1/chat/completions" {
-                let prepared: PreparedE2eeChatRequest = result.unwrap();
+                let prepared: PreparedE2eeRequest = result.unwrap();
                 assert_eq!(prepared.request.headers()["x-model-pub-key"], public);
             } else {
                 assert!(matches!(
@@ -1731,7 +1731,7 @@ async fn ephemeral_fetch_rejects_unusable_responses() {
 }
 
 #[tokio::test]
-async fn preflight_rejects_invalid_model_ids_before_dispatch() {
+async fn verify_deployment_rejects_invalid_model_ids_before_dispatch() {
     let (server, _, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
     let cases: serde_json::Value =
@@ -1753,7 +1753,7 @@ async fn preflight_rejects_invalid_model_ids_before_dispatch() {
 }
 
 #[tokio::test]
-async fn preflight_uses_only_the_named_attestation_capabilities() {
+async fn verify_deployment_uses_only_the_named_attestation_capabilities() {
     let (server, fixture, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
     *fixture.metadata.lock().unwrap() = Some(json!({

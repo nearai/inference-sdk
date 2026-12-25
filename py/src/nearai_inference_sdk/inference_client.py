@@ -12,7 +12,7 @@ from typing_extensions import deprecated
 from .cloud_api.inference.httpx2 import _create_httpx2_client
 from .cloud_api.inference.resources import _Calls
 from .compat.systemone import InferenceSystemOne
-from .golden.preflight import GoldenMeasurementsVerifier
+from .golden.verifier import GoldenMeasurementsVerifier
 from .inference.execute import Inference
 from .inference.options import (
     DEFAULT_CACHE_TIME_TO_LIVE_MS,
@@ -20,7 +20,7 @@ from .inference.options import (
     cache_seconds,
 )
 from .receipts.records import Receipts
-from .session.preflight import Sessions
+from .session.deployment import Sessions
 from .transport.retry import validate_retries
 from .types.attestation_common import SigningAlgo
 from .types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL

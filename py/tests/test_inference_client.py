@@ -15,12 +15,12 @@ from nearai_inference_sdk import (
     ApiError,
     ApiFailure,
     CpuVerifiers,
-    E2eeModelKey,
     GatewayAttestationVerifiers,
     GatewayVerificationOptions,
     GatewayVerificationPolicy,
     GpuVerifiers,
     ModelAttestationVerifiers,
+    ModelKey,
     ModelVerificationOptions,
     ModelVerificationPolicy,
     VerificationError,
@@ -34,8 +34,8 @@ from nearai_inference_sdk.inference.e2ee_v4 import (
     encrypt_e2ee_v4_blob,
 )
 from nearai_inference_sdk.inference.e2ee_v4_frames import decode_e2ee_v4_request_frame
+from nearai_inference_sdk.session import deployment as deployment_cache
 from nearai_inference_sdk.session import gateway as session_module
-from nearai_inference_sdk.session import preflight as preflight_cache
 
 from .support import gateway as gateway_module
 from .support.attestation import APP_COMPOSE, TLS_FINGERPRINT
@@ -504,7 +504,7 @@ async def test_expired_attestations_are_refreshed_before_sending_chat(
     monkeypatch, gateway
 ):
     now = 0
-    monkeypatch.setattr(preflight_cache, 'monotonic', lambda: now)
+    monkeypatch.setattr(deployment_cache, 'monotonic', lambda: now)
     monkeypatch.setattr(session_module, 'time', lambda: 1_700_000_000 + now)
 
     async with gateway.client(attestation_cache_time_to_live_ms=1000) as client:
@@ -1192,7 +1192,7 @@ async def test_v4_stream_after_authenticated_id(monkeypatch, event, error):
         if request.url.path != path:
             return await original(request)
         gateway.completion_requests.append(request)
-        key = E2eeModelKey(
+        key = ModelKey(
             signing_algo='ed25519', public_key=request.headers['x-client-pub-key']
         )
         frame, secret = decrypt_e2ee_bytes_with_shared_secret(

@@ -22,7 +22,7 @@ func TestGatewayDeploymentPolicyStopsBeforeModelRequests(t *testing.T) {
 		t.Fatal("a rejected Gateway cannot provide verified evidence")
 	}
 	if !errors.Is(err, rejection) || f.metadata.Load() != 0 || f.modelReports.Load() != 0 || f.chats.Load() != 0 {
-		t.Fatalf("gateway rejection did not stop preflight: %v", err)
+		t.Fatalf("gateway rejection did not stop deployment verification: %v", err)
 	}
 }
 

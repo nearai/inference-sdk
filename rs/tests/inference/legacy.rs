@@ -138,7 +138,7 @@ async fn legacy_systemone_failed_requests() {
 
 #[tokio::test]
 #[allow(deprecated)]
-async fn legacy_systemone_invalid_request_before_preflight() {
+async fn legacy_systemone_invalid_request_before_deployment_verification() {
     use serde_json::{json, Value};
     let cases: Vec<Value> = serde_json::from_str(include_str!(
         "../../../test-fixtures/systemone-legacy-invalid-requests.json"

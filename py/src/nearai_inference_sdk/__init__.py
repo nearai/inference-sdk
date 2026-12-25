@@ -24,13 +24,13 @@ from .cloud_api.signature import fetch_completion_signature
 from .compat.attestation_client import AttestationClient
 from .compat.receipts import find_model_attestation_for_signature
 from .compat.verifiers import create_gpu_evidence_verifier, create_tdx_quote_verifier
-from .golden.preflight import (
+from .golden.signed_catalog import GoldenMeasurementsCatalog
+from .golden.verifier import (
     GoldenMeasurementsVerifier,
     create_default_golden_measurements_verifier,
     fetch_golden_measurements_catalog,
     verify_golden_measurements,
 )
-from .golden.signed_catalog import GoldenMeasurementsCatalog
 from .hardware.amd import AmdSnpCollateralParams, create_default_amd_cpu_verifier
 from .hardware.intel import (
     IntelCollateralParams,
@@ -41,13 +41,14 @@ from .hardware.nvidia import (
     create_default_nvidia_gpu_verifier,
 )
 from .inference.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
+from .inference.model_key import ModelKey
 from .inference.options import (
     ChatCompletionOptions,
     EmbeddingOptions,
     MessageOptions,
-    PreflightOptions,
     ResponseOptions,
     SystemOneOptions,
+    VerifyDeploymentOptions,
 )
 from .inference.standalone import (
     create_chat_completion,
@@ -60,7 +61,7 @@ from .inference_client import InferenceClient
 from .receipts.receipt import ResponseReceipt, create_response_receipt, verify_response
 from .receipts.signatures import verify_gateway_response, verify_model_response
 from .receipts.signers import find_model_attestations_for_signature
-from .session.preflight import verify_deployment
+from .session.deployment import verify_deployment
 from .transport.ohttp import create_ohttp_client
 from .transport.pinned_tls import create_pinned_tls_client
 from .types.attestation_common import (
@@ -103,7 +104,6 @@ from .types.e2ee import (
     E2eeModelKey,
     E2eeV4EndpointPath,
     E2eeVersion,
-    ModelKey,
     PreparedE2eeChatRequest,
     PreparedE2eeRequest,
 )
@@ -187,7 +187,7 @@ from .utils.errors import (
 __all__ = [  # noqa: RUF022 - Group the public API by feature.
     # Gateway client and request options
     'InferenceClient',
-    'PreflightOptions',
+    'ModelKey',
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
     # Chat Completions
@@ -227,6 +227,7 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'typesafe',
     # Deployment verification
     'verify_deployment',
+    'VerifyDeploymentOptions',
     'GatewayVerificationOptions',
     'GatewayVerificationPolicy',
     'GatewayDeploymentPolicy',
@@ -326,12 +327,9 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'create_pinned_tls_client',
     'create_ohttp_client',
     'verify_ohttp_key_config',
-    'ModelKey',
-    'E2eeModelKey',
     'E2eeVersion',
     'E2eeV4EndpointPath',
     'PreparedE2eeRequest',
-    'PreparedE2eeChatRequest',
     'OhttpAttestation',
     # Errors
     'get_sdk_error',
@@ -340,6 +338,8 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'VerificationError',
     'VerificationFailure',
     # Compatibility
+    'E2eeModelKey',
+    'PreparedE2eeChatRequest',
     'DeploymentVerifier',
     'AttestationClient',
     'ModelMetadata',

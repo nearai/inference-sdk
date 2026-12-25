@@ -1,4 +1,4 @@
-import type { SigningAlgo } from './attestation-common';
+import type { ModelKey } from '../inference/model-key';
 
 /** Supported E2EE protocol versions. */
 export type E2eeVersion = 3 | 4;
@@ -12,19 +12,10 @@ export type E2eeV4EndpointPath =
   | '/v1/score'
   | '/v1/images/generations';
 
-/** Model public key and signing algorithm used for routing, encryption, and signature verification. */
-export type ModelKey = {
-  readonly signingAlgo: SigningAlgo;
-  /** Hexadecimal model public key, obtained from verified attestation evidence. */
-  readonly publicKey: string;
-};
-
-export type E2eeModelKey = ModelKey;
-
 export type PrepareE2eeChatRequestParams = {
   readonly keyMode?: 'ephemeral';
   readonly request: Request;
-  readonly modelKey: E2eeModelKey;
+  readonly modelKey: ModelKey;
   /** Protocol version to use (`3` for field-level E2EE, `4` for whole-body v4). Defaults to `4`. */
   readonly version?: E2eeVersion;
 };
@@ -43,5 +34,3 @@ export type PreparedE2eeRequest = {
   /** Decrypt JSON or SSE; unsuccessful HTTP responses pass through unchanged. */
   readonly decryptResponse: (response: Response) => Promise<Response>;
 };
-
-export type PreparedE2eeChatRequest = PreparedE2eeRequest;

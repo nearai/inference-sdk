@@ -210,7 +210,7 @@ Check a deployment without sending a prompt. Both calls return an
 | Call | Options | Session |
 | --- | --- | --- |
 | `client.verifyDeployment(model, options)` | `VerifyOptions` | The client reuses the verified session for inference. |
-| `verifyDeployment(model, options)` | `PreflightOptions` | Each call verifies the deployment independently. |
+| `verifyDeployment(model, options)` | `VerifyDeploymentOptions` | Each call verifies the deployment independently. |
 
 Set `forceRefresh: true` to refresh the reports and the built-in verifier's
 online Golden catalog.
@@ -369,12 +369,12 @@ rejected evidence, signatures and policies. Use `getSdkError(error)` to
 unwrap provider exceptions, then inspect `failure.code` and `retryable`.
 For `policy.deployment_rejected`, `cause` holds the original callback error.
 
-If preflight fails after Gateway verification, `partialResult` contains the
+If deployment verification fails after the Gateway check, `partialResult` contains the
 reports that passed. `toJSON()` omits them. [Error handling](./verification-guide.md#handle-errors)
 
 ## Migration
 
-`E2eeModelKey` and `PreparedE2eeChatRequest` remain available as aliases of
+`E2eeModelKey` and `PreparedE2eeChatRequest` are deprecated aliases of
 `ModelKey` and `PreparedE2eeRequest`.
 
 - The Node.js client and `verifyDeployment` pin the Gateway TLS key by default.

@@ -90,7 +90,7 @@ async fn embeddings_support_plain_lists_and_v4_model_receipts() {
 }
 
 #[tokio::test]
-async fn embeddings_reject_unsupported_modes_before_preflight() {
+async fn embeddings_reject_unsupported_modes_before_deployment_verification() {
     for (encrypted, version, mode, stream) in [
         (true, E2eeVersion::V3, None, false),
         (true, E2eeVersion::V4, Some(ModelKeyMode::Ephemeral), false),

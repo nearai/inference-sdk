@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Collection
 from dataclasses import dataclass
 from typing import Any
 
-from ..types.e2ee import E2eeModelKey, E2eeV4EndpointPath
+from ..types.e2ee import E2eeV4EndpointPath
 from ..utils.common import hex_to_bytes
 from ..utils.errors import ApiError, api_failure, verification_failure
 from ..utils.json import parse_json
@@ -33,6 +33,7 @@ from .e2ee_v4_frames import (
     encode_e2ee_v4_request_frame,
     encode_e2ee_v4_response_frame,
 )
+from .model_key import ModelKey
 
 E2EE_V4_REQUEST_DOMAIN = b'nearai-e2ee-request-v4'
 E2EE_V4_RESPONSE_KEY_DOMAIN = b'nearai-e2ee-response-key-v4'
@@ -96,7 +97,7 @@ E2EE_V4_SUPPORTED_ENDPOINTS: tuple[E2eeV4EndpointPath, ...] = (
 
 
 def build_e2ee_v4_request_aad(
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     endpoint_path: str,
     outer_model: str,
     outer_stream: bool,
@@ -119,7 +120,7 @@ def build_e2ee_v4_request_aad(
 def derive_e2ee_v4_response_key(
     shared_secret: bytes,
     response_salt: bytes,
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_nonce: bytes,
 ) -> bytes:
     """Derive the per-execution symmetric response key via HKDF-SHA256."""
@@ -141,7 +142,7 @@ def derive_e2ee_v4_response_key(
 
 
 def build_e2ee_v4_response_aad(
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_nonce: bytes,
     response_salt: bytes,
     endpoint_path: str,
@@ -185,7 +186,7 @@ class EncryptedE2eeV4Request:
 def encrypt_e2ee_v4_request(
     body: dict[str, Any],
     endpoint_path: E2eeV4EndpointPath,
-    model_key: E2eeModelKey,
+    model_key: ModelKey,
     client_key_pair: E2eeClientKeyPair,
     *,
     raw_body_bytes: bytes | None = None,
@@ -227,7 +228,7 @@ def encrypt_e2ee_v4_request(
         ).encode('utf-8')
     frame = encode_e2ee_v4_request_frame(unix_secs, nonce, raw_body_bytes)
     aad = build_e2ee_v4_request_aad(
-        E2eeModelKey(
+        ModelKey(
             signing_algo=client_key_pair.signing_algo,
             public_key=client_key_pair.public_key,
         ),
@@ -253,7 +254,7 @@ def encrypt_e2ee_v4_request(
 
 def encrypt_e2ee_v4_blob(
     payload: dict[str, Any] | bytes,
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_shared_secret: bytes,
     request_nonce: bytes,
     response_salt: bytes,
@@ -299,7 +300,7 @@ class DecryptedE2eeV4Payload:
 
 def decrypt_e2ee_v4_payload(
     ciphertext: str,
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_shared_secret: bytes,
     request_nonce: bytes,
     endpoint_path: str,
@@ -360,7 +361,7 @@ def decrypt_e2ee_v4_payload(
 
 def decrypt_e2ee_v4_response(
     body: dict[str, Any],
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_shared_secret: bytes,
     request_nonce: bytes,
     endpoint_path: str,
@@ -538,7 +539,7 @@ def _verify_stream_end(
 
 async def decrypt_e2ee_v4_sse(
     chunks: AsyncIterator[bytes],
-    reply_key: E2eeModelKey,
+    reply_key: ModelKey,
     request_shared_secret: bytes,
     request_nonce: bytes,
     endpoint_path: str,

@@ -14,9 +14,9 @@ from nacl import bindings
 from nacl.signing import SigningKey
 
 from ..types.attestation_common import SigningAlgo
-from ..types.e2ee import E2eeModelKey, ModelKey
 from ..utils.common import hex_to_bytes
 from ..utils.errors import verification_failure
+from .model_key import ModelKey, canonical_public_key_bytes
 
 _ZERO_SHARED_SECRET = b'\x00' * 32
 
@@ -56,29 +56,13 @@ def create_e2ee_client_key_pair(
     )
 
 
-def canonical_e2ee_public_key(key: E2eeModelKey) -> tuple[int, bytes]:
+def canonical_e2ee_public_key(key: ModelKey) -> tuple[int, bytes]:
     """Return `(suite_id, canonical_public_key_bytes)` for v3/v4 AAD."""
-    public = hex_to_bytes(key.public_key, 'replyPublicKey')
-    if key.signing_algo == 'ecdsa':
-        if len(public) == 64:
-            public = b'\x04' + public
-        if len(public) != 65 or public[0] != 4:
-            raise verification_failure('e2ee.model_public_key_invalid')
-        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256K1(), public)
-        return 1, public
-    bindings.crypto_sign_ed25519_pk_to_curve25519(public)
-    return 2, public
+    suite = 1 if key.signing_algo == 'ecdsa' else 2
+    return suite, canonical_public_key_bytes(key)
 
 
-def model_key_pin(key: ModelKey) -> str:
-    """Encode the routing key without the ECDSA point prefix used in AAD."""
-    _, public = canonical_e2ee_public_key(key)
-    if key.signing_algo == 'ecdsa':
-        public = public[1:]
-    return public.hex()
-
-
-def build_e2ee_request_aad(reply_key: E2eeModelKey) -> bytes:
+def build_e2ee_request_aad(reply_key: ModelKey) -> bytes:
     """Build the canonical reply-key prefix for v3 field AAD."""
     suite, public = canonical_e2ee_public_key(reply_key)
     return b'nearai-e2ee-request-v3' + bytes([suite]) + public
@@ -157,7 +141,7 @@ def decrypt_e2ee_symmetric(
 
 
 def encrypt_e2ee_bytes_with_shared_secret(
-    plaintext: bytes, model_key: E2eeModelKey, aad: bytes = b''
+    plaintext: bytes, model_key: ModelKey, aad: bytes = b''
 ) -> tuple[str, bytes]:
     """Encrypt raw bytes for a quote-bound model key and return `(ciphertext_hex, shared_secret)`."""
 
@@ -200,9 +184,7 @@ def encrypt_e2ee_bytes_with_shared_secret(
     return (ephemeral_public + nonce + ciphertext).hex(), shared_secret
 
 
-def encrypt_e2ee_bytes(
-    plaintext: bytes, model_key: E2eeModelKey, aad: bytes = b''
-) -> str:
+def encrypt_e2ee_bytes(plaintext: bytes, model_key: ModelKey, aad: bytes = b'') -> str:
     """Encrypt raw bytes for a quote-bound model public key."""
     ciphertext, _ = encrypt_e2ee_bytes_with_shared_secret(plaintext, model_key, aad)
     return ciphertext
@@ -257,7 +239,7 @@ def decrypt_e2ee_bytes(
     return plaintext
 
 
-def encrypt_e2ee_text(plaintext: str, model_key: E2eeModelKey, aad: bytes = b'') -> str:
+def encrypt_e2ee_text(plaintext: str, model_key: ModelKey, aad: bytes = b'') -> str:
     """Encrypt a UTF-8 field for a quote-bound model public key."""
     return encrypt_e2ee_bytes(plaintext.encode('utf-8'), model_key, aad)
 

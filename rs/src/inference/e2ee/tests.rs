@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-fn fixed_key(algo: SigningAlgo) -> (ResponseKey, E2eeModelKey) {
+fn fixed_key(algo: SigningAlgo) -> (ResponseKey, ModelKey) {
     let seed = [7; 32];
     match algo {
         SigningAlgo::Ed25519 => {
@@ -8,7 +8,7 @@ fn fixed_key(algo: SigningAlgo) -> (ResponseKey, E2eeModelKey) {
             let scalar: [u8; 32] = hash[..32].try_into().unwrap();
             (
                 ResponseKey::Ed25519(x25519_dalek::StaticSecret::from(scalar)),
-                E2eeModelKey {
+                ModelKey {
                     signing_algo: algo,
                     public_key: hex::encode(
                         ed25519_dalek::SigningKey::from_bytes(&seed)
@@ -23,7 +23,7 @@ fn fixed_key(algo: SigningAlgo) -> (ResponseKey, E2eeModelKey) {
             let public_key = hex::encode(&secret.public_key().to_sec1_point(false).as_bytes()[1..]);
             (
                 ResponseKey::Ecdsa(secret),
-                E2eeModelKey {
+                ModelKey {
                     signing_algo: algo,
                     public_key,
                 },
@@ -295,7 +295,7 @@ fn each_prepared_request_has_fresh_key_and_replaces_encryption_headers() {
         assert!(!a.request.headers().contains_key("digest"));
         assert!(!a.request.headers().contains_key("content-length"));
         assert_eq!(a.request.headers()["x-encryption-version"], "3");
-        let response_key = E2eeModelKey {
+        let response_key = ModelKey {
             signing_algo: algo,
             public_key: a.request.headers()["x-client-pub-key"]
                 .to_str()
@@ -341,7 +341,7 @@ async fn decrypted_sse_propagates_source_and_decoding_errors() {
         ),
     ] {
         let (key, _) = fixed_key(SigningAlgo::Ed25519);
-        let prepared = PreparedE2eeChatRequest {
+        let prepared = PreparedE2eeRequest {
             request: reqwest::Request::new(
                 reqwest::Method::POST,
                 "https://example.com".parse().unwrap(),
@@ -389,7 +389,7 @@ async fn decrypts_fragmented_sse_and_preserves_controls_and_newlines() {
     let source=format!("\u{feff}: heartbeat\r\nid: event-1\r\nevent: error\r\nevent: message\r\ndata: {{\"id\":\"chat-1\",\r\ndata: \"choices\":[{{\"delta\":{{\"content\":\"{ciphertext}\"}}}}]}}\r\n\r\ndata: [DONE]\n\ndata: ignored after [DONE]\n\n");
     let raw = [source.as_bytes(), &[0xff, 0xfe]].concat();
     for chunk_size in [1, raw.len()] {
-        let prepared = PreparedE2eeChatRequest {
+        let prepared = PreparedE2eeRequest {
             request: reqwest::Request::new(
                 reqwest::Method::POST,
                 "https://example.com".parse().unwrap(),
@@ -457,7 +457,7 @@ fn v3_vectors_and_strict_responses() {
                 aad
             );
         }
-        let model = E2eeModelKey {
+        let model = ModelKey {
             signing_algo: algo,
             public_key: vector["model_public"].as_str().unwrap().into(),
         };
@@ -543,7 +543,7 @@ async fn v3_rejects_malformed_response_containers_in_json_and_sse() {
             json!({"logprobs":{"content":[{"top_logprobs":{"token":"plaintext"}}]}}),
         ] {
             let (key, _) = fixed_key(algo);
-            let prepared = PreparedE2eeChatRequest {
+            let prepared = PreparedE2eeRequest {
                 request: reqwest::Request::new(
                     reqwest::Method::POST,
                     "https://example.test".parse().unwrap(),

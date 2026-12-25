@@ -3,12 +3,14 @@ pub(crate) mod e2ee;
 mod embeddings;
 mod endpoints;
 mod execute;
+mod model_key;
 mod options;
 pub(crate) mod protocol;
 mod request;
 mod standalone;
 pub(crate) mod systemone;
 
+pub use model_key::ModelKey;
 pub use options::*;
 pub use standalone::*;
 

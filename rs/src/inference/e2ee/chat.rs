@@ -59,7 +59,7 @@ fn objects(value: Option<&mut Value>) -> impl Iterator<Item = &mut Value> {
 fn encrypt_fields(
     target: &mut Value,
     names: &[&str],
-    model: &E2eeModelKey,
+    model: &ModelKey,
     aad: &[u8],
     path: &str,
 ) -> Result<(), InferenceError> {
@@ -84,7 +84,7 @@ fn encrypt_fields(
 
 pub(super) fn encrypt_request(
     body: &mut Value,
-    model: &E2eeModelKey,
+    model: &ModelKey,
     aad: &[u8],
 ) -> Result<(), InferenceError> {
     let transform = |s: &str, field: &str| encrypt_with_aad(s, model, &field_aad(aad, field));

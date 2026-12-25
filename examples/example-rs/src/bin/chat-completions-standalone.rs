@@ -9,12 +9,12 @@ async fn main() -> Result<()> {
     let base_url = gateway();
 
     // Verify once and explicitly reuse this deployment for both requests.
-    let preflight = PreflightOptions {
+    let deployment_options = VerifyDeploymentOptions {
         base_url: base_url.clone(),
         golden_measurements: Some(Arc::new(DefaultGoldenMeasurementsVerifier::default())),
         ..Default::default()
     };
-    let deployment = verify_deployment(&model, preflight).await?;
+    let deployment = verify_deployment(&model, deployment_options).await?;
     let golden_measurements = deployment
         .golden_measurements
         .as_ref()

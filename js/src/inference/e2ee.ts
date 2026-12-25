@@ -7,15 +7,19 @@ import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import type { SigningAlgo } from '../types/attestation-common';
-import type { E2eeModelKey, ModelKey } from '../types/e2ee';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
+import {
+  canonicalPublicKeyBytes,
+  ECDSA_PUBLIC_KEY_BYTES,
+  type ModelKey,
+  toEcdsaPublicKey,
+  toX25519PublicKey,
+} from './model-key';
 
 const E2EE_KEY_BYTES = 32;
 const ED25519_NONCE_BYTES = 24;
 const ED25519_ENVELOPE_PREFIX_BYTES = E2EE_KEY_BYTES + ED25519_NONCE_BYTES;
-const ECDSA_PUBLIC_KEY_BYTES = 65;
-const ECDSA_RAW_PUBLIC_KEY_BYTES = 64;
 const ECDSA_NONCE_BYTES = 12;
 const ECDSA_ENVELOPE_PREFIX_BYTES = ECDSA_PUBLIC_KEY_BYTES + ECDSA_NONCE_BYTES;
 const E2EE_AUTH_TAG_BYTES = 16;
@@ -39,30 +43,13 @@ export type E2eeClientKeyPair =
   Ed25519E2eeClientKeyPair | EcdsaE2eeClientKeyPair;
 
 /** Internal request encryption context; legacy callers omit associatedData. */
-export type E2eeEncryptionKey = E2eeModelKey & {
+export type E2eeEncryptionKey = ModelKey & {
   readonly associatedData?: Uint8Array;
 };
 
-/** Canonical reply public key bytes used in v3/v4 AAD. */
-export function canonicalE2eePublicKey(key: E2eeModelKey): Uint8Array {
-  if (key.signingAlgo === 'ecdsa') {
-    return ethers.getBytes(toEcdsaPublicKey(key.publicKey));
-  }
-  const publicKey = hexToBuffer(key.publicKey, 'replyPublicKey');
-  toX25519PublicKey(key.publicKey);
-  return new Uint8Array(publicKey);
-}
-
-/** Routing uses X || Y without the SEC1 format byte for ECDSA. */
-export function modelKeyPin(key: ModelKey): string {
-  const bytes = canonicalE2eePublicKey(key);
-  const raw = key.signingAlgo === 'ecdsa' ? bytes.subarray(1) : bytes;
-  return Buffer.from(raw).toString('hex');
-}
-
 /** Build the canonical reply-key prefix for v3 field AAD. */
-export function buildE2eeRequestAad(replyKey: E2eeModelKey): Uint8Array {
-  const publicKey = canonicalE2eePublicKey(replyKey);
+export function buildE2eeRequestAad(replyKey: ModelKey): Uint8Array {
+  const publicKey = canonicalPublicKeyBytes(replyKey);
   return Buffer.concat([
     Buffer.from('nearai-e2ee-request-v3', 'utf8'),
     Buffer.from([replyKey.signingAlgo === 'ecdsa' ? 1 : 2]),
@@ -354,7 +341,9 @@ function encryptEd25519BytesWithSharedSecret({
   publicKey,
   associatedData,
 }: EncryptProtocolBytesParams): EncryptedE2eeBytes {
-  const recipientX25519PublicKey = toX25519PublicKey(publicKey);
+  const recipientX25519PublicKey = toX25519PublicKey(
+    hexToBuffer(publicKey, 'modelSigningPublicKey'),
+  );
   const ephemeralSecretKey = nacl.randomBytes(E2EE_KEY_BYTES);
   const ephemeralPublicKey = nacl.scalarMult.base(ephemeralSecretKey);
   const nonce = nacl.randomBytes(ED25519_NONCE_BYTES);
@@ -475,7 +464,7 @@ function decryptEcdsaBytesWithSharedSecret({
   const encrypted = envelope.subarray(ECDSA_ENVELOPE_PREFIX_BYTES);
   const sharedSecret = ecdsaSharedSecret({
     privateKey: clientKeyPair.privateKey,
-    publicKey: `0x${ephemeralPublicKey.toString('hex')}`,
+    publicKey: ephemeralPublicKey,
   });
   const decryptionKey = deriveE2eeKey({
     sharedSecret,
@@ -485,29 +474,6 @@ function decryptEcdsaBytesWithSharedSecret({
     plaintext: gcm(decryptionKey, nonce, associatedData).decrypt(encrypted),
     sharedSecret: new Uint8Array(sharedSecret),
   };
-}
-
-function toX25519PublicKey(publicKey: string): Uint8Array {
-  const ed25519PublicKey = hexToBuffer(publicKey, 'modelSigningPublicKey');
-  if (ed25519PublicKey.length !== E2EE_KEY_BYTES) {
-    throw new VerificationError({ code: 'e2ee.model_public_key_invalid' });
-  }
-  const x25519PublicKey = ed2curve.convertPublicKey(ed25519PublicKey);
-  if (x25519PublicKey === null) {
-    throw new VerificationError({ code: 'e2ee.model_public_key_invalid' });
-  }
-  return x25519PublicKey;
-}
-
-function toEcdsaPublicKey(publicKey: string): string {
-  const bytes = hexToBuffer(publicKey, 'modelSigningPublicKey');
-  if (bytes.length === ECDSA_RAW_PUBLIC_KEY_BYTES) {
-    return `0x04${bytes.toString('hex')}`;
-  }
-  if (bytes.length === ECDSA_PUBLIC_KEY_BYTES && bytes[0] === 0x04) {
-    return `0x${bytes.toString('hex')}`;
-  }
-  throw new VerificationError({ code: 'e2ee.model_public_key_invalid' });
 }
 
 type DeriveE2eeKeyParams = {
@@ -524,7 +490,7 @@ function deriveE2eeKey({
 
 type EcdsaSharedSecretParams = {
   readonly privateKey: string;
-  readonly publicKey: string;
+  readonly publicKey: Uint8Array;
 };
 
 /** The legacy ECDSA protocol uses the X coordinate of the shared point. */

@@ -74,7 +74,7 @@ jobs:
           import nearai_inference_sdk as sdk
 
           for options in (
-              sdk.PreflightOptions,
+              sdk.VerifyDeploymentOptions,
               sdk.ChatCompletionOptions,
               sdk.EmbeddingOptions,
               sdk.ResponseOptions,

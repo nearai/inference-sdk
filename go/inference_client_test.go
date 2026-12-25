@@ -39,7 +39,7 @@ func TestInvalidInferenceOptionsBeforeDispatch(t *testing.T) {
 			errs := []error{clientErr}
 			switch tc.field {
 			case "SigningAlgo":
-				_, err := VerifyDeployment(t.Context(), "canonical/model", testPreflightOptions(tc.options))
+				_, err := VerifyDeployment(t.Context(), "canonical/model", testDeploymentOptions(tc.options))
 				errs = append(errs, err)
 			case "E2EEVersion", "ModelKeyMode":
 				_, err := NewChatCompletion(t.Context(), typedChatRequest(), ChatCompletionOptions{
