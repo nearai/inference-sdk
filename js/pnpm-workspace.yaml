@@ -9,3 +9,7 @@ overrides:
   'cross-spawn@>=7 <7.1.2': 7.1.2
   'glob@>=9 <15.0.9': 15.0.9
   'minimatch@>=7 <11.0.19': 11.0.19
+
+permissions:
+  tsdown:
+    skills: false

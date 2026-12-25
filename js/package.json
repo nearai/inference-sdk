@@ -61,7 +61,7 @@
     "docs"
   ],
   "scripts": {
-    "build": "tsup --clean && tsc --project tsconfig.providers.json",
+    "build": "tsdown && tsc --project tsconfig.providers.json",
     "typecheck": "tsc --project tsconfig.json",
     "typecheck:test": "tsc --project tsconfig.test.json",
     "typecheck:e2e": "tsc --project tsconfig.e2e.json",
@@ -103,7 +103,7 @@
     "esbuild": "^0.28.2",
     "jest": "^30.5.2",
     "ts-jest": "^29.4.15",
-    "tsup": "^9.0.0",
+    "tsdown": "^0.23.12",
     "typescript": "^6.0.3"
   }
 }
