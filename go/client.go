@@ -49,6 +49,7 @@ type InferenceClient struct {
 	Chat      ChatService
 	Responses ResponsesService
 	Messages  MessagesService
+	Models    ModelsService
 }
 
 type inferenceClient struct {

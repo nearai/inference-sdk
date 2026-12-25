@@ -112,6 +112,7 @@ func (c *InferenceClient) initGatewayServices() {
 	c.Responses = verified(&response, c.openAIOptions)
 	messages := ant.NewMessageService()
 	c.Messages = verified(&messages, c.messageOptions)
+	c.Models = ModelsService{client: c.inferenceClient}
 }
 
 // The Anthropic SDK appends v1/messages to the configured API prefix.

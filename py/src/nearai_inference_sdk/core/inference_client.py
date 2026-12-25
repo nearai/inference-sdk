@@ -68,6 +68,7 @@ from .attestation_model import verify_model_attestation
 from .chat import verify_gateway_response, verify_model_response
 from .cloud_api import (
     AttestationClient,
+    _Models,
     _validate_base_url,
     find_model_attestations_for_signature,
     supports_near_model_attestation,
@@ -109,6 +110,7 @@ class _GatewayCalls:
         self.send = self._bind(owner.send)
         self.verify_response = owner.verify_response
         self.responses = _CreateResource(self._bind(owner.responses.create))
+        self.models = owner.models
         self.messages = _CreateResource(self._bind(owner.messages.create))
         self.system_one = self._bind(owner.system_one)
 
@@ -356,6 +358,7 @@ class InferenceClient:
         self._attestation_client = AttestationClient(
             api_key, base_url=self.base_url, headers=self._headers
         )
+        self.models = _Models(self._attestation_client, self._ensure_open)
         self._legacy_systemone = InferenceSystemOne(self)
 
     def with_options(self, *, max_retries: int) -> _GatewayCalls:
@@ -395,6 +398,10 @@ class InferenceClient:
         self._gateway_session = None
         await self._chat_client.aclose()
         await self._close_sessions()
+
+    def _ensure_open(self) -> None:
+        if self._chat_client.is_closed:
+            raise RuntimeError('InferenceClient is closed')
 
     async def _close_sessions(self) -> None:
         pending: list[asyncio.Task[object]] = list(self._pending.values())
@@ -880,8 +887,7 @@ class InferenceClient:
                     'expected': 'a non-empty model ID',
                 },
             )
-        if self._chat_client.is_closed:
-            raise RuntimeError('InferenceClient is closed')
+        self._ensure_open()
         cache_key = model
         now = monotonic()
         self._sessions = {
@@ -980,8 +986,7 @@ class InferenceClient:
     ) -> None:
         """Retain exact wire bytes for expiry and independent verification retries."""
 
-        if self._chat_client.is_closed:
-            raise RuntimeError('InferenceClient is closed')
+        self._ensure_open()
         if generation != self._response_generation:
             return
         if self._response_ttl == 0:

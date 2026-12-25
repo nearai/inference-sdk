@@ -20,6 +20,8 @@ import {
   AttestationClient as NodeAttestationClient,
   InferenceClient as NodeInferenceClient,
 } from '../src/node';
+import catalog from '../../test-fixtures/model-catalog.json';
+import list from '../../test-fixtures/model-list.json';
 import { createModelAttestation } from './fixtures';
 
 const baseUrl = 'https://cloud-api.near.ai/v1';
@@ -163,6 +165,118 @@ function requestNonce(request: Request): string {
   return value;
 }
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+test('lists and retrieves models without inference preflight', async () => {
+  const requests: string[] = [];
+  let sentApiKey = false;
+  await using server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url} ${req.headers.authorization}`);
+    sentApiKey ||= 'api-key' in req.headers;
+    const path = req.url?.split('?')[0];
+    if (path === '/v1/models') res.end(JSON.stringify(list));
+    else if (path === '/v1/model/list') res.end(JSON.stringify(catalog));
+    else res.end(JSON.stringify(catalog.models[0]));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const client = new InferenceClient({
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    apiKey: 'test',
+    headers: { 'Api-Key': 'fallback' },
+    e2ee: true,
+  });
+  expect(await client.models.list()).toEqual(list);
+  expect(await client.models.listCatalog({ limit: 1, offset: 0 })).toEqual(
+    catalog,
+  );
+  expect(await client.models.retrieve('example/model')).toEqual(
+    catalog.models[0],
+  );
+  expect(sentApiKey).toBe(false);
+  expect(requests).toEqual([
+    'GET /v1/models Bearer test',
+    'GET /v1/model/list?limit=1&offset=0 Bearer test',
+    'GET /v1/model/example%2Fmodel Bearer test',
+  ]);
+});
+
+test('treats optional null model fields as absent', async () => {
+  const model = {
+    ...list.data[0],
+    name: null,
+    pricing: { ...list.data[0].pricing, input_cache_read: null },
+  };
+  const entry = {
+    ...catalog.models[0],
+    cacheReadCostPerToken: null,
+    metadata: { ...catalog.models[0].metadata, modelIcon: null },
+  };
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json({ ...list, data: [model] }))
+    .mockResolvedValueOnce(Response.json({ ...catalog, models: [entry] }))
+    .mockResolvedValueOnce(Response.json(entry));
+  const client = new InferenceClient();
+  expect(await client.models.list()).toStrictEqual(list);
+  expect(await client.models.listCatalog()).toStrictEqual(catalog);
+  expect(await client.models.retrieve('example/model')).toStrictEqual(
+    catalog.models[0],
+  );
+});
+
+test('uses a custom Api-Key for model requests without a configured key', async () => {
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json(list));
+  const client = new InferenceClient({ headers: { 'Api-Key': 'custom' } });
+  await client.models.list();
+  const request = fetch.mock.calls[0][0] as Request;
+  expect(request.headers.get('api-key')).toBe('custom');
+});
+
+test('rejects empty model IDs returned by the model endpoints', async () => {
+  const badList = { ...list, data: [{ ...list.data[0], id: '' }] };
+  const badPage = {
+    ...catalog,
+    models: [{ ...catalog.models[0], modelId: '' }],
+  };
+  await using server = createServer((req, res) => {
+    if (req.url === '/v1/models') res.end(JSON.stringify(badList));
+    else if (req.url === '/v1/model/list') res.end(JSON.stringify(badPage));
+    else res.end(JSON.stringify(badPage.models[0]));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const client = new InferenceClient({
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    apiKey: 'test',
+  });
+  const invalid = { failure: { code: 'api.invalid_response' } };
+  await expect(client.models.list()).rejects.toMatchObject(invalid);
+  await expect(client.models.listCatalog()).rejects.toMatchObject(invalid);
+  await expect(client.models.retrieve('example/model')).rejects.toMatchObject(
+    invalid,
+  );
+});
+
+test.each(['', '.', '..'])(
+  'rejects invalid model path %j before retrieval',
+  async (model) => {
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error());
+    await expect(
+      new InferenceClient().models.retrieve(model),
+    ).rejects.toMatchObject({
+      failure: { code: 'api.invalid_input' },
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
 describe('request authentication', () => {
   test.each<RequestAuthenticationCase>([
     {
@@ -201,10 +315,6 @@ describe('request authentication', () => {
 });
 
 describe('AttestationClient', () => {
-  afterEach(() => {
-    jest.restoreAllMocks();
-  });
-
   test('constructs Gateway clients without options', () => {
     expect(() => new AttestationClient()).not.toThrow();
     expect(() => new NodeAttestationClient()).not.toThrow();

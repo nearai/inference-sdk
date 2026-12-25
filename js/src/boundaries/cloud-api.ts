@@ -4,6 +4,9 @@ import {
   CloudApiGatewayAttestationResponseSchema,
   CloudApiModelAttestationResponseSchema,
   CloudApiModelMetadataResponseSchema,
+  ModelCatalogEntrySchema,
+  ModelCatalogSchema,
+  ModelListSchema,
 } from '../schemas';
 import type {
   AttestationEvidence,
@@ -16,6 +19,9 @@ import type {
   CloudApiCompletionSignatureResult,
   CloudApiGatewayAttestation,
   CloudApiModelAttestation,
+  ModelCatalog,
+  ModelCatalogEntry,
+  ModelList,
   ModelMetadata,
 } from '../types/cloud-api';
 import type {
@@ -60,6 +66,39 @@ type InvalidCloudApiResponseParams =
  * The request helper owns transport and JSON errors; this module owns wire
  * shape, JSON-in-JSON `tcb_info`, and the snake_case-to-domain mapping.
  */
+export function decodeModelCatalog(value: unknown): ModelCatalog {
+  const parsed = v.safeParse(ModelCatalogSchema, value);
+  if (!parsed.success) {
+    throw invalidCloudApiResponse({
+      issue: parsed.issues[0],
+      fallbackPath: 'model catalog',
+    });
+  }
+  return parsed.output;
+}
+
+export function decodeModelCatalogEntry(value: unknown): ModelCatalogEntry {
+  const parsed = v.safeParse(ModelCatalogEntrySchema, value);
+  if (!parsed.success) {
+    throw invalidCloudApiResponse({
+      issue: parsed.issues[0],
+      fallbackPath: 'model catalog entry',
+    });
+  }
+  return parsed.output;
+}
+
+export function decodeModelList(value: unknown): ModelList {
+  const parsed = v.safeParse(ModelListSchema, value);
+  if (!parsed.success) {
+    throw invalidCloudApiResponse({
+      issue: parsed.issues[0],
+      fallbackPath: 'model list',
+    });
+  }
+  return parsed.output;
+}
+
 export function decodeModelMetadata(value: unknown): ModelMetadata {
   const parsed = v.safeParse(CloudApiModelMetadataResponseSchema, value);
   if (!parsed.success) {

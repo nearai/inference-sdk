@@ -2,6 +2,9 @@ import {
   decodeCompletionSignature,
   decodeGatewayAttestationReport,
   decodeModelAttestationReport,
+  decodeModelCatalog,
+  decodeModelCatalogEntry,
+  decodeModelList,
   decodeModelMetadata,
 } from '../boundaries/cloud-api';
 import type { SigningIdentity } from '../types/attestation-common';
@@ -18,6 +21,10 @@ import type {
   FetchModelAttestationsParams,
   FindModelAttestationForSignatureParams,
   FindModelAttestationsForSignatureParams,
+  ModelCatalog,
+  ModelCatalogEntry,
+  ModelCatalogParams,
+  ModelList,
   ModelMetadata,
 } from '../types/cloud-api';
 import type { VerifiedModelAttestation } from '../types/verification';
@@ -159,6 +166,9 @@ export function validateModelPathSegment(model: string): void {
   }
 }
 
+// Expose model discovery through InferenceClient.models only.
+export const gatewayModels = Symbol('gatewayModels');
+
 /**
  * Shared Cloud API client implementation. Runtime-specific clients expose
  * their own Gateway-attestation options while sharing model and signature
@@ -175,15 +185,45 @@ export class CloudApiClient {
     this.apiFetch = options.fetch;
   }
 
-  /** Read the Gateway catalog's provider and capability; this does not verify a model. */
-  async fetchModelMetadata(model: string): Promise<ModelMetadata> {
+  readonly [gatewayModels] = {
+    list: async (): Promise<ModelList> => {
+      const json = await this.getCloudApiJson({
+        url: new URL('models', this.baseUrl),
+        resource: 'model_metadata',
+      });
+      return decodeModelList(json);
+    },
+    listCatalog: async ({
+      limit,
+      offset,
+    }: ModelCatalogParams = {}): Promise<ModelCatalog> => {
+      const url = new URL('model/list', this.baseUrl);
+      if (limit !== undefined) url.searchParams.set('limit', String(limit));
+      if (offset !== undefined) url.searchParams.set('offset', String(offset));
+      return decodeModelCatalog(
+        await this.getCloudApiJson({ url, resource: 'model_metadata' }),
+      );
+    },
+    retrieve: async (model: string): Promise<ModelCatalogEntry> => {
+      if (model === '') {
+        throw new ApiError({
+          code: 'api.invalid_input',
+          details: { field: 'model', reason: 'missing_model' },
+        });
+      }
+      return decodeModelCatalogEntry(await this.getModelJson(model));
+    },
+  };
+
+  private getModelJson(model: string): Promise<unknown> {
     validateModelPathSegment(model);
     const url = new URL(`model/${encodeURIComponent(model)}`, this.baseUrl);
-    const json = await this.getCloudApiJson({
-      url,
-      resource: 'model_metadata',
-    });
-    return decodeModelMetadata(json);
+    return this.getCloudApiJson({ url, resource: 'model_metadata' });
+  }
+
+  /** Read the Gateway catalog's provider and capability; this does not verify a model. */
+  async fetchModelMetadata(model: string): Promise<ModelMetadata> {
+    return decodeModelMetadata(await this.getModelJson(model));
   }
 
   /**
@@ -364,6 +404,12 @@ export class CloudApiClient {
       url,
       extraHeaders,
     });
+    if (
+      resource === 'model_metadata' &&
+      this.requestConfiguration.apiKey !== undefined
+    ) {
+      request.headers.delete('api-key');
+    }
     let response: Response;
     try {
       response = await this.requestCloudApi(request);

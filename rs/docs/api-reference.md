@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Models](#models) · [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -20,6 +20,22 @@ per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
 
 `CreateChatCompletionParams`, `CreateResponseParams`, and `CreateMessageParams`
 are aliases for `serde_json::Value`. The nonstreaming methods return a JSON value.
+
+## Models
+
+Use `list_models()` to see available models. For pricing and attestation
+support, browse the public catalog or look up a model by ID.
+
+| Call | Endpoint | Result |
+| --- | --- | --- |
+| `client.list_models().await?` | `GET /v1/models` | `ModelList` |
+| `client.list_model_catalog(Default::default()).await?` | `GET /v1/model/list` | `ModelCatalog` |
+| `client.retrieve_model(model_id).await?` | `GET /v1/model/{id}` | `ModelCatalogEntry` |
+
+All three calls work without an API key. If you provide one, the model list
+reflects your organization's access.
+
+To page through the catalog, pass `ModelCatalogParams` with `limit` and `offset` set.
 
 ## Chat Completions
 

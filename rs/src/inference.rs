@@ -165,6 +165,13 @@ pub struct InferenceClientOptions {
     pub deployment_policy: Option<Arc<dyn DeploymentPolicy>>,
 }
 impl InferenceClientOptions {
+    fn api_client(&self) -> Result<AttestationClient, InferenceError> {
+        Ok(
+            AttestationClient::with_base_url(self.api_key.clone(), &self.base_url)?
+                .with_headers(self.headers.clone()),
+        )
+    }
+
     fn uses_ephemeral_model_key(&self) -> bool {
         self.model_key_mode == Some(crate::ModelKeyMode::Ephemeral)
     }
@@ -773,6 +780,37 @@ impl InferenceClient {
         state.responses.clear();
         state.pending_ids.clear();
     }
+    /// List the models available to this Gateway client.
+    pub async fn list_models(&self) -> Result<crate::ModelList, InferenceError> {
+        Ok(self.inner.options.api_client()?.fetch_model_list().await?)
+    }
+
+    /// Read one page of the public model catalog with pricing and capabilities.
+    pub async fn list_model_catalog(
+        &self,
+        params: crate::ModelCatalogParams,
+    ) -> Result<crate::ModelCatalog, InferenceError> {
+        Ok(self
+            .inner
+            .options
+            .api_client()?
+            .fetch_model_catalog(params)
+            .await?)
+    }
+
+    /// Retrieve the catalog entry for one model, including pricing and capabilities.
+    pub async fn retrieve_model(
+        &self,
+        model: &str,
+    ) -> Result<crate::ModelCatalogEntry, InferenceError> {
+        Ok(self
+            .inner
+            .options
+            .api_client()?
+            .fetch_model_catalog_entry(model)
+            .await?)
+    }
+
     /// Verify the required deployment attestations before sending a prompt.
     pub async fn verify(
         &self,
@@ -1981,8 +2019,7 @@ struct GatewaySession {
 async fn verified_gateway(
     options: &InferenceClientOptions,
 ) -> Result<GatewaySession, InferenceError> {
-    let api = AttestationClient::with_base_url(options.api_key.clone(), &options.base_url)?
-        .with_headers(options.headers.clone());
+    let api = options.api_client()?;
     let fetched = api
         .fetch_gateway_attestation(GatewayAttestationFetchOptions {
             signing_algo: Some(options.signing_algo),

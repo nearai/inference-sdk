@@ -23,6 +23,7 @@ mod intel_collateral;
 mod local_model;
 mod model;
 mod model_hardware;
+mod models;
 mod nvidia;
 mod provenance;
 mod quote;
@@ -71,6 +72,7 @@ pub use model_hardware::{
     model_intel_quote, parse_model_collateral_params, parse_model_cpu_collateral_params,
     CpuCollateralParams, ModelCollateralParams,
 };
+pub use models::*;
 pub use nvidia::{DefaultNvidiaGpuVerifier, DEFAULT_NVIDIA_JWKS_URL, DEFAULT_NVIDIA_NRAS_URL};
 pub use provenance::{
     fetch_image_provenance, fetch_image_provenance_with_options, verify_image_provenance,

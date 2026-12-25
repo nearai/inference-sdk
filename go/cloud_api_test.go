@@ -3,16 +3,212 @@ package nearai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
+
+func modelCatalogFixture(t *testing.T) (page, entry []byte) {
+	t.Helper()
+	body, err := os.ReadFile("../test-fixtures/model-catalog.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var catalog struct {
+		Models []json.RawMessage `json:"models"`
+	}
+	if err := json.Unmarshal(body, &catalog); err != nil {
+		t.Fatal(err)
+	}
+	return body, catalog.Models[0]
+}
+
+func TestListAndRetrieveModels(t *testing.T) {
+	catalog, detail := modelCatalogFixture(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("expected an authenticated GET")
+		}
+		if r.Header.Get("Api-Key") != "" || r.Header.Get(NoAliasingHeader) != "" {
+			t.Error("unexpected API key or forced aliasing policy on a model request")
+		}
+		switch r.URL.RequestURI() {
+		case "/v1/models":
+			http.ServeFile(w, r, "../test-fixtures/model-list.json")
+		case "/v1/model/list?limit=1&offset=0":
+			w.Write(catalog)
+		case "/v1/model/example%2Fmodel":
+			w.Write(detail)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client, err := NewInferenceClient(InferenceOptions{
+		ClientOptions: ClientOptions{
+			BaseURL: server.URL + "/v1", APIKey: "test",
+			Headers: http.Header{"Api-Key": {"fallback"}},
+		},
+		E2EE: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	models, err := client.Models.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := models.Data[0]
+	if model.ID != "example/model" || model.Pricing.Prompt != "0.000001" || model.Architecture.InputModalities[0] != "text" {
+		t.Fatal("unexpected model metadata")
+	}
+	page, err := client.Models.ListCatalog(t.Context(), ModelCatalogParams{Limit: new(1), Offset: new(0)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := page.Models[0]
+	if page.Total != 2 || entry.ModelID != model.ID || !entry.Metadata.AttestationSupported || entry.InputCostPerToken.Amount != 1000 {
+		t.Fatal("unexpected catalog page")
+	}
+	got, err := client.Models.Retrieve(t.Context(), model.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, &entry) {
+		t.Fatal("retrieved model differs from catalog entry")
+	}
+}
+
+func TestCloseCancelsModelRequests(t *testing.T) {
+	started := make(chan struct{}, 3)
+	cancelled := make(chan struct{}, 3)
+	client, _ := fakeClient(t, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-r.Context().Done()
+		cancelled <- struct{}{}
+	}), nil)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 3)
+	go func() { _, err := client.Models.List(ctx); done <- err }()
+	go func() { _, err := client.Models.ListCatalog(ctx, ModelCatalogParams{}); done <- err }()
+	go func() { _, err := client.Models.Retrieve(ctx, "example/model"); done <- err }()
+
+	for range 3 {
+		select {
+		case <-started:
+		case err := <-done:
+			t.Fatalf("request finished before Close: %v", err)
+		case <-ctx.Done():
+			t.Fatal("model requests did not reach the server")
+		}
+	}
+	client.Close()
+	for range 3 {
+		select {
+		case <-cancelled:
+		case <-ctx.Done():
+			t.Fatal("server did not observe cancellation on Close")
+		}
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected cancellation, got %v", err)
+		}
+	}
+}
+
+func TestModelEndpointsRejectIncompleteResponses(t *testing.T) {
+	list, err := os.ReadFile("../test-fixtures/model-list.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, detail := modelCatalogFixture(t)
+	for _, tc := range []struct{ list, page, entry string }{
+		{"example/model", "example/model", "example/model"},
+		{"created", "total", "inputCostPerToken"},
+		{"supported_features", "amount", "attestationSupported"},
+		{"prompt", "metadata", "verifiable"},
+	} {
+		t.Run(tc.list+"_"+tc.page+"_"+tc.entry, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, field := list, tc.list
+				switch r.URL.Path {
+				case "/v1/model/list":
+					body, field = catalog, tc.page
+				case "/v1/model/example/model":
+					body, field = detail, tc.entry
+				}
+				io.WriteString(w, strings.ReplaceAll(string(body), field, ""))
+			}))
+			defer server.Close()
+			client, err := NewInferenceClient(InferenceOptions{ClientOptions: ClientOptions{BaseURL: server.URL + "/v1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			_, err = client.Models.List(t.Context())
+			requireCode(t, err, "api.invalid_response")
+			_, err = client.Models.ListCatalog(t.Context(), ModelCatalogParams{})
+			requireCode(t, err, "api.invalid_response")
+			_, err = client.Models.Retrieve(t.Context(), "example/model")
+			requireCode(t, err, "api.invalid_response")
+		})
+	}
+}
+
+func TestModelFieldsUseExactNamesAndRejectNullStringElements(t *testing.T) {
+	body := `{"id":"example/model","ID":"other","object":"model","created":0,"owned_by":"example",
+		"name":null,"supported_sampling_parameters":[],"supported_features":["tools"]}`
+	model, err := decodeModelResponse[Model]([]byte(body), validModel)
+	if err != nil || model.ID != "example/model" || model.Name != nil {
+		t.Fatalf("expected the exact id and no name, got %v, %v", model, err)
+	}
+	_, err = decodeModelResponse[Model]([]byte(strings.Replace(body, `"tools"`, "null", 1)), validModel)
+	requireCode(t, err, "api.invalid_response")
+
+	_, detail := modelCatalogFixture(t)
+	withAlias := strings.Replace(string(detail), `"providerType"`, `"aliases":[null],"providerType"`, 1)
+	_, err = decodeModelResponse[ModelCatalogEntry]([]byte(withAlias), validCatalogEntry)
+	requireCode(t, err, "api.invalid_response")
+}
+
+func TestCatalogEntryDistinguishesZeroFromMissing(t *testing.T) {
+	_, detail := modelCatalogFixture(t)
+	body := strings.ReplaceAll(string(detail), "true", "false")
+	entry, err := decodeModelResponse[ModelCatalogEntry]([]byte(body), validCatalogEntry)
+	if err != nil || entry.Metadata.AttestationSupported || entry.CostPerImage.Amount != 0 {
+		t.Fatalf("expected valid zero price and false flags, got %v, %v", entry, err)
+	}
+	_, err = decodeModelResponse[ModelCatalogEntry]([]byte(strings.ReplaceAll(body, "false", "null")), validCatalogEntry)
+	requireCode(t, err, "api.invalid_response")
+}
+
+func TestRetrieveModelRejectsInvalidInputBeforeRequest(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("unexpected model request")
+	}))
+	defer server.Close()
+	client, err := NewInferenceClient(InferenceOptions{ClientOptions: ClientOptions{BaseURL: server.URL}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	for _, id := range []string{"", ".", ".."} {
+		_, err := client.Models.Retrieve(t.Context(), id)
+		requireCode(t, err, "api.invalid_input")
+	}
+}
 
 func TestSignatureAPIErrorBoundaries(t *testing.T) {
 	for _, tt := range []struct{ body, code string }{

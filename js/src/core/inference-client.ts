@@ -57,6 +57,7 @@ import {
   CloudApiClient,
   createCloudApiRequestConfiguration,
   findModelAttestationsForSignature,
+  gatewayModels,
   mergeCloudApiRequestHeaders,
   NO_ALIASING_HEADER,
   resolveCloudApiBaseUrl,
@@ -221,6 +222,7 @@ export abstract class InferenceClientBase {
   readonly chat: InferenceChat;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
+  protected abstract readonly attestationClient: CloudApiClient;
   protected readonly openai: openai.OpenAI;
   protected readonly signingAlgo: SigningAlgo;
   protected readonly ohttpEnabled: boolean;
@@ -356,6 +358,10 @@ export abstract class InferenceClientBase {
       this.maxRetries,
       'messages',
     );
+  }
+
+  get models() {
+    return this.attestationClient[gatewayModels];
   }
 
   private get gatewayAlgorithm() {
@@ -1538,7 +1544,7 @@ export abstract class InferenceClientBase {
 
 /** Browser-compatible verified Chat Completions transport. */
 export class InferenceClient extends InferenceClientBase {
-  private readonly attestationClient: AttestationClient;
+  protected readonly attestationClient: AttestationClient;
 
   constructor(options: InferenceClientOptions = {}) {
     if (options.gatewayVerification?.includeSpkiFingerprint) {

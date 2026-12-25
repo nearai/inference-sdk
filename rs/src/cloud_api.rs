@@ -96,10 +96,50 @@ impl AttestationClient {
         self
     }
 
-    pub async fn fetch_model_metadata(
+    pub(crate) async fn fetch_model_catalog(
         &self,
-        model: &str,
-    ) -> Result<crate::ModelMetadata, ApiError> {
+        params: crate::ModelCatalogParams,
+    ) -> Result<crate::ModelCatalog, ApiError> {
+        let mut url = self.endpoint("model/list")?;
+        if let Some(limit) = params.limit {
+            url.query_pairs_mut()
+                .append_pair("limit", &limit.to_string());
+        }
+        if let Some(offset) = params.offset {
+            url.query_pairs_mut()
+                .append_pair("offset", &offset.to_string());
+        }
+        let body = self.fetch_models_body(url).await?;
+        let page: crate::ModelCatalog = decode_model_response(&body, "model catalog")?;
+        page.models.iter().try_for_each(validate_catalog_entry)?;
+        Ok(page)
+    }
+
+    pub(crate) async fn fetch_model_list(&self) -> Result<crate::ModelList, ApiError> {
+        let body = self.fetch_models_body(self.endpoint("models")?).await?;
+        let list: crate::ModelList = decode_model_response(&body, "model list")?;
+        if list.object != "list"
+            || list
+                .data
+                .iter()
+                .any(|model| model.object != "model" || model.id.is_empty())
+        {
+            return Err(ApiError::InvalidResponse {
+                path: "model list".into(),
+                expected: "a list of models".into(),
+                actual: "invalid".into(),
+            });
+        }
+        Ok(list)
+    }
+
+    async fn fetch_models_body(&self, url: Url) -> Result<String, ApiError> {
+        let resource = ApiResource::ModelMetadata;
+        let response = send_cloud_api_request(self, url, resource, false).await?;
+        read_cloud_api_body(response, resource, None).await
+    }
+
+    async fn fetch_model_response(&self, model: &str) -> Result<String, ApiError> {
         if model.is_empty() || matches!(model, "." | "..") {
             return Err(invalid_api_input("model", "invalid_model", None, None));
         }
@@ -108,14 +148,30 @@ impl AttestationClient {
             .map_err(|_| invalid_base_url())?
             .pop_if_empty()
             .push(model);
-        let resource = ApiResource::ModelMetadata;
-        let response = send_cloud_api_request(self, url, resource, false).await?;
-        let body = read_cloud_api_body(response, resource, None).await?;
+        self.fetch_models_body(url).await
+    }
+
+    pub(crate) async fn fetch_model_catalog_entry(
+        &self,
+        model: &str,
+    ) -> Result<crate::ModelCatalogEntry, ApiError> {
+        let body = self.fetch_model_response(model).await?;
+        let entry = decode_model_response(&body, "model catalog entry")?;
+        validate_catalog_entry(&entry)?;
+        Ok(entry)
+    }
+
+    pub async fn fetch_model_metadata(
+        &self,
+        model: &str,
+    ) -> Result<crate::ModelMetadata, ApiError> {
+        let body = self.fetch_model_response(model).await?;
         #[derive(Deserialize)]
         struct MetadataResponse {
             metadata: crate::ModelMetadata,
         }
-        let response: MetadataResponse = decode_wire_response(&body, resource, "model metadata")?;
+        let response: MetadataResponse =
+            decode_wire_response(&body, ApiResource::ModelMetadata, "model metadata")?;
         Ok(response.metadata)
     }
 
@@ -553,6 +609,34 @@ pub(crate) async fn bounded_body(
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
+}
+
+fn decode_model_response<T: serde::de::DeserializeOwned>(
+    body: &str,
+    root_path: &str,
+) -> Result<T, ApiError> {
+    let response = decode_wire_response(body, ApiResource::ModelMetadata, root_path)?;
+    // Serde can also decode a struct from a positional array. Check the root
+    // after parsing so malformed JSON keeps its original error.
+    if !body.trim_start().starts_with('{') {
+        return Err(ApiError::InvalidResponse {
+            path: root_path.into(),
+            expected: "a JSON object".into(),
+            actual: "array".into(),
+        });
+    }
+    Ok(response)
+}
+
+fn validate_catalog_entry(entry: &crate::ModelCatalogEntry) -> Result<(), ApiError> {
+    if entry.model_id.is_empty() {
+        return Err(ApiError::InvalidResponse {
+            path: "model catalog".into(),
+            expected: "nonempty model IDs".into(),
+            actual: "empty model ID".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) fn parse_base_url(value: &str) -> Result<Url, ApiError> {

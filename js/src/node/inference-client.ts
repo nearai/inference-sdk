@@ -6,7 +6,7 @@ import { AttestationClient, createPinnedTlsFetch } from './attestation-client';
 
 /** Node verified Chat Completions transport with attested-SPKI-pinned Gateway requests. */
 export class NodeInferenceClient extends InferenceClientBase {
-  private readonly attestationClient: AttestationClient;
+  protected readonly attestationClient: AttestationClient;
   private readonly includeSpkiFingerprint: boolean;
 
   constructor(options: NodeInferenceClientOptions = {}) {

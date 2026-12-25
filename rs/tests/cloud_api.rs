@@ -2,7 +2,8 @@ mod support;
 use nearai_inference_sdk::{
     find_model_attestations_for_signature, supports_near_model_attestation, ApiError, ApiResource,
     AttestationClient, CompletionSignature, CompletionSignatureKind,
-    GatewayAttestationFetchOptions, ModelMetadata, SigningAlgo, SigningIdentity,
+    GatewayAttestationFetchOptions, InferenceClient, InferenceClientOptions, ModelCatalogEntry,
+    ModelCatalogParams, ModelList, ModelMetadata, SigningAlgo, SigningIdentity,
 };
 use serde_json::json;
 use std::sync::Once;
@@ -10,6 +11,198 @@ use wiremock::{
     matchers::{header, method, path, query_param, query_param_is_missing},
     Mock, MockServer, Request, Respond, ResponseTemplate,
 };
+
+fn model_catalog_fixture() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../test-fixtures/model-catalog.json")).unwrap()
+}
+
+#[tokio::test]
+async fn list_and_retrieve_models_without_preflight() {
+    let server = MockServer::start().await;
+    let catalog = model_catalog_fixture();
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .and(header("authorization", "Bearer test"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(include_str!("../../test-fixtures/model-list.json")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/model/list"))
+        .and(query_param("limit", "1"))
+        .and(query_param("offset", "0"))
+        .and(header("authorization", "Bearer test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&catalog))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/model/example%2Fmodel"))
+        .and(header("authorization", "Bearer test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&catalog["models"][0]))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = InferenceClient::with_options(InferenceClientOptions {
+        base_url: format!("{}/v1", server.uri()),
+        api_key: Some("test".into()),
+        e2ee: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let models = client.list_models().await.unwrap();
+    let model = &models.data[0];
+    assert_eq!(model.id, "example/model");
+    assert_eq!(model.pricing.as_ref().unwrap().prompt, "0.000001");
+    assert_eq!(
+        model.architecture.as_ref().unwrap().input_modalities,
+        ["text"]
+    );
+    let page = client
+        .list_model_catalog(ModelCatalogParams {
+            limit: Some(1),
+            offset: Some(0),
+        })
+        .await
+        .unwrap();
+    let entry = &page.models[0];
+    assert_eq!(page.total, 2);
+    assert_eq!(entry.model_id, model.id);
+    assert!(entry.metadata.attestation_supported);
+    assert_eq!(entry.pricing.input_cost_per_token.amount, 1000);
+
+    let retrieved = client.retrieve_model(&model.id).await.unwrap();
+    assert_eq!(retrieved.model_id, entry.model_id);
+    assert_eq!(retrieved.metadata.context_length, 8192);
+    assert_eq!(retrieved.pricing.output_cost_per_token.amount, 2000);
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[test]
+fn model_pricing_and_provider_config_require_objects() {
+    let mut list: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/model-list.json")).unwrap();
+    list["data"][0]["textPricing"] = json!([]);
+    assert!(serde_json::from_value::<ModelList>(list).is_err());
+
+    let mut entry = model_catalog_fixture()["models"][0].take();
+    entry["textPricing"] = json!(3);
+    assert!(serde_json::from_value::<ModelCatalogEntry>(entry.clone()).is_err());
+    entry["textPricing"] = json!({"tiers": []});
+    entry["metadata"]["providerConfig"] = json!([]);
+    assert!(serde_json::from_value::<ModelCatalogEntry>(entry.clone()).is_err());
+    entry["metadata"]["providerConfig"] = json!({"region": null});
+    let model = serde_json::from_value::<ModelCatalogEntry>(entry).unwrap();
+    assert_eq!(model.pricing.text_pricing.unwrap()["tiers"], json!([]));
+    assert!(model.metadata.provider_config.unwrap()["region"].is_null());
+}
+
+#[tokio::test]
+async fn retrieve_model_rejects_invalid_ids_before_dispatch() {
+    let server = MockServer::start().await;
+    let client = InferenceClient::with_options(InferenceClientOptions {
+        base_url: base_url(&server),
+        ..Default::default()
+    })
+    .unwrap();
+    for id in ["", ".", ".."] {
+        assert_eq!(
+            client.retrieve_model(id).await.unwrap_err().code(),
+            "api.invalid_input"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+async fn serve_models(
+    server: &MockServer,
+    list: serde_json::Value,
+    catalog: serde_json::Value,
+    entry: serde_json::Value,
+) -> InferenceClient {
+    for (route, body) in [
+        ("/v1/models", list),
+        ("/v1/model/list", catalog),
+        ("/v1/model/example%2Fmodel", entry),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .expect(1)
+            .mount(server)
+            .await;
+    }
+    InferenceClient::with_options(InferenceClientOptions {
+        base_url: base_url(server),
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[tokio::test]
+async fn model_endpoints_accept_empty_lists_and_zero_prices() {
+    let server = MockServer::start().await;
+    let client = serve_models(
+        &server,
+        json!({"object": "list", "data": []}),
+        json!({"models": [], "limit": 1, "offset": 0, "total": 0}),
+        model_catalog_fixture()["models"][0].take(),
+    )
+    .await;
+    assert!(client.list_models().await.unwrap().data.is_empty());
+    let page = client.list_model_catalog(Default::default()).await.unwrap();
+    assert!(page.models.is_empty());
+    let entry = client.retrieve_model("example/model").await.unwrap();
+    assert_eq!(entry.pricing.cost_per_image.amount, 0);
+}
+
+#[tokio::test]
+async fn model_endpoints_reject_array_envelopes_and_prices() {
+    let server = MockServer::start().await;
+    let mut entry = model_catalog_fixture()["models"][0].take();
+    entry["inputCostPerToken"] = json!([1000, 9, "USD"]);
+    let client = serve_models(&server, json!(["list", []]), json!([[], 1, 0, 0]), entry).await;
+    assert_invalid_model_responses(&client).await;
+}
+
+#[tokio::test]
+async fn model_endpoints_reject_empty_response_ids() {
+    let server = MockServer::start().await;
+    let mut list: serde_json::Value =
+        serde_json::from_str(include_str!("../../test-fixtures/model-list.json")).unwrap();
+    list["data"][0]["id"] = json!("");
+    let mut catalog = model_catalog_fixture();
+    catalog["models"][0]["modelId"] = json!("");
+    let entry = catalog["models"][0].clone();
+    let client = serve_models(&server, list, catalog, entry).await;
+    assert_invalid_model_responses(&client).await;
+}
+
+async fn assert_invalid_model_responses(client: &InferenceClient) {
+    assert_eq!(
+        client.list_models().await.unwrap_err().code(),
+        "api.invalid_response"
+    );
+    assert_eq!(
+        client
+            .list_model_catalog(Default::default())
+            .await
+            .unwrap_err()
+            .code(),
+        "api.invalid_response"
+    );
+    assert_eq!(
+        client
+            .retrieve_model("example/model")
+            .await
+            .unwrap_err()
+            .code(),
+        "api.invalid_response"
+    );
+}
 
 #[derive(Clone)]
 struct ModelAttestationResponder;

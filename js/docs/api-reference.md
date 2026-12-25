@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Models](#models) · [Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -19,6 +19,22 @@ transport. `client.getBaseUrl()` returns the configured API base URL.
 
 Import request, response and stream types from the SDK root. Use `openai`,
 `ant` and `typesafe` for nested types.
+
+## Models
+
+Use `models.list()` to see available models. For pricing and attestation
+support, browse the public catalog or look up a model by ID.
+
+| Call | Endpoint | Result |
+| --- | --- | --- |
+| `await client.models.list()` | `GET /v1/models` | `ModelList` |
+| `await client.models.listCatalog()` | `GET /v1/model/list` | `ModelCatalog` |
+| `await client.models.retrieve(modelId)` | `GET /v1/model/{id}` | `ModelCatalogEntry` |
+
+All three calls work without an API key. If you provide one, the model list
+reflects your organization's access.
+
+To page through the catalog, pass `{ limit, offset }` to `listCatalog()`.
 
 ## Chat Completions
 

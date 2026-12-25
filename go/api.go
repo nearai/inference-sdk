@@ -125,7 +125,9 @@ func (c *AttestationClient) get(ctx context.Context, path string, q url.Values) 
 			req.Header.Del(name)
 		}
 	}
-	req.Header.Set(NoAliasingHeader, "true")
+	if path != "models" && !strings.HasPrefix(path, "model/") {
+		req.Header.Set(NoAliasingHeader, "true")
+	}
 	res, e := c.http.Do(req)
 	if e != nil {
 		var sdk *Error
@@ -189,15 +191,17 @@ func SupportsNearModelAttestation(metadata ModelMetadata) bool {
 	return metadata.ProviderType == "vllm" && metadata.AttestationSupported
 }
 
+func (c *AttestationClient) getModel(ctx context.Context, model string) ([]byte, error) {
+	if model == "" || model == "." || model == ".." {
+		return nil, failure("api.invalid_input", nil)
+	}
+	b, _, err := c.get(ctx, "model/"+url.PathEscape(model), nil)
+	return b, err
+}
+
 func (c *AttestationClient) FetchModelMetadata(ctx context.Context, model string) (ModelMetadata, error) {
 	var m ModelMetadata
-	if model == "" {
-		return m, failure("api.invalid_input", nil)
-	}
-	if model == "." || model == ".." {
-		return m, failure("api.invalid_input", nil)
-	}
-	b, _, e := c.get(ctx, "model/"+url.PathEscape(model), nil)
+	b, e := c.getModel(ctx, model)
 	if e != nil {
 		return m, e
 	}
