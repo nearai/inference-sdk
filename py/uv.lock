@@ -1310,7 +1310,7 @@ wheels = [
 
 [[package]]
 name = "nearai-inference-sdk"
-version = "0.5.0"
+version = "0.6.0rc1"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
