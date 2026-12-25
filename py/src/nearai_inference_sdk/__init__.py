@@ -5,10 +5,6 @@ import openai
 import typesafe_sdk as typesafe
 
 from .core.amd import AmdSnpCollateralParams, create_default_amd_cpu_verifier
-from .core.attestation_direct import (
-    verify_direct_model_attestation,
-    verify_direct_model_attestations,
-)
 from .core.attestation_gateway import (
     verify_gateway_attestation,
 )
@@ -25,12 +21,14 @@ from .core.cloud_api import (
 from .core.compose_manager_provenance import (
     verify_compose_manager_deployment_image_provenance,
 )
-from .core.direct_api import DirectAttestationClient
-from .core.direct_inference_client import (
-    DirectInferenceClient,
-    verify_direct_model_response,
-)
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
+
+# from .core.golden_measurements import (
+#     GoldenMeasurementsCatalog,
+#     GoldenMeasurementsVerifier,
+#     create_default_golden_measurements_verifier,
+#     verify_golden_measurements,
+# )
 from .core.inference_client import InferenceClient
 from .core.model_hardware import (
     ModelCollateralParams,
@@ -82,23 +80,17 @@ from .types.compose_manager import (
     ComposeManagerImagePolicy,
     VerifiedComposeManagerAttestation,
 )
-from .types.direct import (
-    DirectAttestationVerificationResult,
-    DirectClientBinding,
-    DirectModelAttestation,
-    DirectModelVerificationOptions,
-    DirectTlsBinding,
-    FetchedDirectModelAttestations,
-    VerifiedDirectCompletionResult,
-    VerifiedDirectModelAttestation,
-    VerifiedDirectModelAttestations,
-)
 from .types.e2ee import (
     E2eeModelKey,
     E2eeV4EndpointPath,
     E2eeVersion,
     PreparedE2eeChatRequest,
 )
+
+# from .types.golden_measurements import (
+#     GoldenMeasurementsReport,
+#     GoldenMeasurementsResult,
+# )
 from .types.inference_client import (
     AttestationVerificationResult,
     Base64EmbeddingResponse,
@@ -154,6 +146,7 @@ from .types.verification import (
     RuntimeMeasurements,
     SnpReportEvidence,
     SnpReportVerificationResult,
+    TdxBootMeasurements,
     TdxQuoteVerificationResult,
     TdxQuoteVerifier,
     VerifiedAttestationEvidence,
@@ -208,18 +201,10 @@ __all__ = [
     'CreateEmbeddingResponse',
     'DeploymentPolicy',
     'DeploymentVerifier',
-    'DirectAttestationClient',
-    'DirectAttestationVerificationResult',
-    'DirectClientBinding',
-    'DirectInferenceClient',
-    'DirectModelAttestation',
-    'DirectModelVerificationOptions',
-    'DirectTlsBinding',
     'E2eeModelKey',
     'E2eeV4EndpointPath',
     'E2eeVersion',
     'EmbeddingCreateParams',
-    'FetchedDirectModelAttestations',
     'FetchedGatewayAttestation',
     'FetchedModelAttestations',
     'GatewayAttestation',
@@ -227,6 +212,10 @@ __all__ = [
     'GatewayCollateral',
     'GatewayTlsBinding',
     'GatewayVerificationOptions',
+    # 'GoldenMeasurementsCatalog',
+    # 'GoldenMeasurementsReport',
+    # 'GoldenMeasurementsResult',
+    # 'GoldenMeasurementsVerifier',
     'GpuCollateral',
     'GpuEvidenceVerifier',
     'GpuVerifiers',
@@ -271,6 +260,7 @@ __all__ = [
     'SystemOneResponse',
     'SystemOneResult',
     'TcbStatus',
+    'TdxBootMeasurements',
     'TdxQuoteVerificationResult',
     'TdxQuoteVerifier',
     'VerificationError',
@@ -278,9 +268,6 @@ __all__ = [
     'VerifiedAttestationEvidence',
     'VerifiedCompletionResult',
     'VerifiedComposeManagerAttestation',
-    'VerifiedDirectCompletionResult',
-    'VerifiedDirectModelAttestation',
-    'VerifiedDirectModelAttestations',
     'VerifiedGatewayAttestation',
     'VerifiedGatewayCompletionResult',
     'VerifiedImageProvenance',
@@ -288,6 +275,7 @@ __all__ = [
     'VerifiedModelCompletionResult',
     'ant',
     'create_default_amd_cpu_verifier',
+    # 'create_default_golden_measurements_verifier',
     'create_default_intel_cpu_verifier',
     'create_default_nvidia_gpu_verifier',
     'create_gpu_evidence_verifier',
@@ -309,11 +297,9 @@ __all__ = [
     'typesafe',
     'verify_compose_manager_deployment_image_provenance',
     'verify_deployment_image_provenance',
-    'verify_direct_model_attestation',
-    'verify_direct_model_attestations',
-    'verify_direct_model_response',
     'verify_gateway_attestation',
     'verify_gateway_response',
+    # 'verify_golden_measurements',
     'verify_image_provenance',
     'verify_model_attestation',
     'verify_model_response',

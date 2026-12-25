@@ -104,11 +104,10 @@ export type InferenceClientCommonOptions = {
   /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
   readonly responseCacheTimeToLiveMs?: number;
   /**
-   * Encrypt Chat or Embeddings payloads to the verified model key. Embeddings require v4.
-   * Defaults to `false` in both Gateway and direct clients.
-   * Enabling E2EE requires verified NEAR model evidence. With E2EE disabled,
-   * supported NEAR deployments still use model verification and key routing;
-   * Incognito models use Gateway verification only.
+   * Encrypt Chat or Embeddings payloads to the verified model key.
+   * Defaults to `false`. Only Chat supports v3.
+   * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
+   * deployments still use model verification and key routing with E2EE off.
    */
   readonly e2ee?: boolean;
   /**
@@ -131,12 +130,12 @@ export type InferenceClientCommonOptions = {
   readonly modelVerification?: ModelVerificationOptions;
 };
 
-/** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
+/** OHTTP key attestations are signed with Ed25519 by the Gateway. */
 export type InferenceEncryptionOptions =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
-      /** Signing and field-encryption algorithm. Defaults to ed25519. */
+      /** Defaults to ed25519. ML-DSA selects Gateway receipts for plaintext or X-Wing model receipts with E2EE v4. */
       readonly signingAlgo?: SigningAlgo;
     }
   | {
@@ -168,7 +167,7 @@ export type VerifyOptions = {
 /** Gateway and model attestation results, shared by verify() and Chat for this model. */
 export type AttestationVerificationResult = {
   readonly gateway: VerifiedGatewayAttestation;
-  /** Every returned model report. Empty for Gateway-only models. */
+  /** Verified model reports. Empty for Gateway-only models. */
   readonly models: readonly VerifiedModelAttestation[];
   /** Unix time in milliseconds when verification completed. */
   readonly verifiedAt: number;
@@ -202,8 +201,7 @@ export type VerifiedGatewayCompletionResult = {
 
 /** Successful byte-exact response verification. */
 export type VerifiedCompletionResult =
-  | VerifiedModelCompletionResult
-  | VerifiedGatewayCompletionResult;
+  VerifiedModelCompletionResult | VerifiedGatewayCompletionResult;
 
 /** The supported OpenAI-compatible chat surface. */
 export type InferenceChat = {

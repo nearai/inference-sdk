@@ -1,16 +1,16 @@
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
 import {
-  InferenceClient,
   type CreateEmbeddingResponse,
   type EmbeddingCreateParams,
+  InferenceClient,
 } from '../src';
 import { decryptE2eeBytesWithSharedSecret } from '../src/core/e2ee';
 import {
   buildE2eeV4RequestAad,
   decodeE2eeV4RequestFrame,
-  encryptE2eeV4Blob,
   E2EE_V4_FRAME_KIND_RESPONSE,
+  encryptE2eeV4Blob,
 } from '../src/core/e2ee-v4';
 import {
   baseUrl,
@@ -30,6 +30,7 @@ test('embeddings encrypt the full request, decode the default encoding and verif
     providerType: 'vllm',
     attestationSupported: true,
   });
+  let malformed = true;
   let receipt: Record<string, string>;
   let signatureRequests = 0;
   const id = 'emb-test';
@@ -80,7 +81,9 @@ test('embeddings encrypt the full request, decode the default encoding and verif
         model,
         object: 'list',
         usage,
-        data: [{ object: 'embedding', index: 0, embedding: 'AACAPwAAAMA=' }],
+        data: malformed
+          ? [null]
+          : [{ object: 'embedding', index: 0, embedding: 'AACAPwAAAMA=' }],
       },
       replyKey,
       requestSharedSecret: decrypted.sharedSecret,
@@ -107,6 +110,15 @@ test('embeddings encrypt the full request, decode the default encoding and verif
     input: [[1, 2]],
     dimensions: 2,
   } satisfies EmbeddingCreateParams;
+  await expect(
+    client
+      .fetch(new URL('embeddings', baseUrl), {
+        method: 'POST',
+        body: JSON.stringify({ ...params, encoding_format: 'base64' }),
+      })
+      .then((response) => response.json()),
+  ).rejects.toMatchObject({ failure: { code: 'api.invalid_response' } });
+  malformed = false;
   const result = (await client.embeddings.create(params, {
     maxRetries: 1,
   })) satisfies CreateEmbeddingResponse;
@@ -217,4 +229,33 @@ test('unsupported embedding modes fail before preflight', async () => {
     ).rejects.toMatchObject({ failure: { code: 'api.invalid_input' } });
   }
   expect(fetch).not.toHaveBeenCalled();
+});
+
+test('an invalid entry does not reserve a plaintext receipt ID', async () => {
+  const gateway = createTestGateway();
+  const valid = { embedding: [1, 2] };
+  const id = 'retry-id';
+  let malformed = true;
+  jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, options) => {
+    const request = new Request(input, options);
+    if (new URL(request.url).pathname !== endpointPath)
+      return gateway.fetch(request);
+    return jsonResponse({ id, data: malformed ? [valid, null] : [valid] });
+  });
+  const client = new InferenceClient({
+    ...inferenceClientOptions(gateway),
+    e2ee: false,
+  });
+  const send = () =>
+    client
+      .fetch(new URL(endpointPath, baseUrl), {
+        method: 'POST',
+        body: JSON.stringify({ model, input: ['hello'] }),
+      })
+      .then((r) => r.json());
+  await expect(send()).rejects.toMatchObject({
+    failure: { code: 'api.invalid_response' },
+  });
+  malformed = false;
+  await expect(send()).resolves.toMatchObject({ id, data: [valid] });
 });

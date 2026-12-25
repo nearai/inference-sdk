@@ -15,6 +15,7 @@ import {
   mockNodeGatewayAttestation,
   model,
   retainedCapture,
+  GoldenTestClient,
   TestNodeInferenceClient,
 } from './inference-client-fixtures';
 
@@ -197,6 +198,35 @@ describe('systemone decisions', () => {
     }
   });
 
+  test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
+    'rejects %s before sending System One requests',
+    async (signingAlgo) => {
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error());
+      const client = new InferenceClient({ baseUrl, signingAlgo, e2ee: false });
+      const failure = { failure: { code: 'api.invalid_input' } };
+
+      await expect(client.systemOne(officialRequest)).rejects.toMatchObject(
+        failure,
+      );
+      await expect(
+        client.systemone.create({
+          ...officialRequest,
+          questions: { q: { type: 'noul', instructions: 'Choose' } },
+        }),
+      ).rejects.toMatchObject(failure);
+      await expect(
+        client.fetch(new URL('systemone', baseUrl), {
+          method: 'POST',
+          body: JSON.stringify(officialRequest),
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      ).rejects.toMatchObject(failure);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
   test('requires a model before sending a System One request', async () => {
     const fetch = jest
       .spyOn(globalThis, 'fetch')
@@ -299,6 +329,35 @@ describe('systemone decisions', () => {
       }),
     ).rejects.toMatchObject({ status: 503 });
     expect(fixture.requests).toHaveLength(2);
+  });
+
+  test('rechecks Golden before retrying a System One fetch', async () => {
+    const fixture = decisionGateway({ status: 503, tee: true });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const revoked = new Error('revoked');
+    const client = new GoldenTestClient({
+      ...inferenceClientOptions(fixture.gateway),
+      e2ee: false,
+      maxRetries: 1,
+      goldenMeasurements: () => {
+        if (fixture.requests.length) throw revoked;
+        return {
+          schemaVersion: 1,
+          digest: 'ab'.repeat(32),
+          publishedAt: '2025-02-01T00:00:00Z',
+          gateway: { boot: 'verified', mrKms: 'verified' },
+          models: [{ boot: 'verified', mrKms: 'verified' }],
+        };
+      },
+    });
+    await expect(
+      client.fetch(`${baseUrl}systemone`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(decisionRequest),
+      }),
+    ).rejects.toBe(revoked);
+    expect(fixture.requests).toHaveLength(1);
   });
 
   test('drops stale body headers from native System One requests', async () => {

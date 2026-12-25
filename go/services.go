@@ -21,7 +21,7 @@ type ChatCompletionChunk = openai.ChatCompletionChunk
 type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
 type EmbeddingNewParams = openai.EmbeddingNewParams
 
-// CreateEmbeddingResponse exposes the optional receipt ID alongside the OpenAI result.
+// CreateEmbeddingResponse exposes the receipt ID alongside the original OpenAI result.
 type CreateEmbeddingResponse struct {
 	*openai.CreateEmbeddingResponse
 	ID string `json:"id,omitempty"`
@@ -32,12 +32,11 @@ func (r *CreateEmbeddingResponse) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &result); err != nil {
 		return err
 	}
-	return r.setResult(&result)
+	return r.setResult(&result, "")
 }
 
-func (r *CreateEmbeddingResponse) setResult(result *openai.CreateEmbeddingResponse) error {
-	var id string
-	if field, ok := result.JSON.ExtraFields["id"]; ok {
+func (r *CreateEmbeddingResponse) setResult(result *openai.CreateEmbeddingResponse, id string) error {
+	if field, ok := result.JSON.ExtraFields["id"]; ok && id == "" {
 		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
 			return err
 		}
@@ -47,12 +46,23 @@ func (r *CreateEmbeddingResponse) setResult(result *openai.CreateEmbeddingRespon
 }
 
 type EmbeddingsService struct {
-	api     openai.EmbeddingService
-	options func(context.Context, []option.RequestOption) []option.RequestOption
+	api    openai.EmbeddingService
+	client *inferenceClient
 }
 
 func (s EmbeddingsService) New(ctx context.Context, params EmbeddingNewParams, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
-	result, err := s.api.New(ctx, params, s.options(ctx, opts)...)
+	var id string
+	options := s.client.openAIOptions(ctx, opts)
+	if !s.client.options.E2EE && s.client.options.SigningAlgo.isMLDSA() {
+		options = append(options, option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			resp, err := next(req)
+			if resp != nil {
+				id = resp.Header.Get("Inference-Id")
+			}
+			return resp, err
+		}))
+	}
+	result, err := s.api.New(ctx, params, options...)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +70,7 @@ func (s EmbeddingsService) New(ctx context.Context, params EmbeddingNewParams, o
 		return nil, failure("api.invalid_response", nil)
 	}
 	var response CreateEmbeddingResponse
-	if err := response.setResult(result); err != nil {
+	if err := response.setResult(result, id); err != nil {
 		return nil, err
 	}
 	return &response, nil
@@ -153,12 +163,10 @@ func (c *InferenceClient) messageOptions(ctx context.Context, opts []aoption.Req
 	return slices.Concat([]aoption.RequestOption{initial}, opts, []aoption.RequestOption{aoption.WithBaseURL(c.BaseURL()), aoption.WithHTTPClient(c.HTTPClient()), hook})
 }
 
-func (c *inferenceClient) chatService() ChatService {
-	chat := openai.NewChatCompletionService()
-	return ChatService{Completions: verified(&chat, c.openAIOptions)}
-}
 func (c *InferenceClient) initGatewayServices() {
-	c.Embeddings = EmbeddingsService{api: openai.NewEmbeddingService(), options: c.openAIOptions}
+	chat := openai.NewChatCompletionService()
+	c.Chat = ChatService{Completions: verified(&chat, c.openAIOptions)}
+	c.Embeddings = EmbeddingsService{api: openai.NewEmbeddingService(), client: c.inferenceClient}
 	response := responses.NewResponseService()
 	c.Responses = verified(&response, c.openAIOptions)
 	messages := ant.NewMessageService()

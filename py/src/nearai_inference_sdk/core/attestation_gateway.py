@@ -49,7 +49,13 @@ async def verify_gateway_attestation(
         policy=policy,
         tdx_quote_verifier=intel,
     )
-    if attestation.spki_fingerprint is not None:
+    if verified_quote.signer.signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+        from .pq_gateway import verify_binding
+
+        tls_binding = verify_binding(
+            attestation, client_binding, verified_quote.quote.report_data
+        )
+    elif attestation.spki_fingerprint is not None:
         peer_spki_fingerprint = client_binding.spki_fingerprint
         if peer_spki_fingerprint is None:
             raise verification_failure('binding.spki_fingerprint_required')
@@ -73,6 +79,7 @@ async def verify_gateway_attestation(
     deployment = await verify_dstack_deployment(verified_quote)
     provenance = await run_deployment_verifier(deployment, verifiers.deployment)
     return VerifiedGatewayAttestation(
+        boot_measurements=verified_quote.quote.boot_measurements,
         report=attestation,
         signer=verified_quote.signer,
         tcb_status=verified_quote.quote.tcb_status,

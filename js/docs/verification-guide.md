@@ -4,9 +4,9 @@ Use `InferenceClient` for Chat Completions with deployment verification and opti
 Use `AttestationClient` and the standalone verification functions to manage
 the verification steps yourself.
 
-The Gateway client verifies Gateway evidence and every returned model report
-before inference. Models without NEAR model attestation use Gateway-only
-verification. E2EE and model deployment policies require model attestation.
+The client verifies the Gateway before inference. For models that support NEAR
+attestation, it also verifies the model deployment. E2EE
+and model deployment policies require NEAR model attestation.
 
 ## Send an E2EE chat completion
 
@@ -92,8 +92,8 @@ const completion = await client.chat.completions.create({
 });
 ```
 
-`verify(model)` returns the verified Gateway, all model reports, and the
-verification time. `models` is empty for Gateway-only verification.
+`verify(model)` returns the verified attestations and the verification time.
+`models` is empty for Gateway-only verification.
 
 Each verified attestation includes the original `report` alongside verified
 fields such as `signer`, `tcbStatus`, and `deployment`.
@@ -252,15 +252,58 @@ const client = new InferenceClient({
 
 ## Configure attestation service URLs
 
-Browser verification uses NEAR AI's proxies for PCCS and NRAS. Node.js uses
-Intel and NVIDIA directly. The built-in verifiers use these defaults:
+| Service | Default URL |
+| --- | --- |
+| Intel PCS | `https://api.trustedservices.intel.com` |
+| Intel SGX Root CA CRL | `https://certificates.trustedservices.intel.com/IntelSGXRootCA.der` |
+| AMD KDS | `https://kdsintf.amd.com` |
+| NVIDIA NRAS | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
+| NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
 
-| Service | Browser | Node.js |
-| --- | --- | --- |
-| PCCS base | `https://cloud.near.ai/api/proxy/pccs` | `https://api.trustedservices.intel.com` |
-| AMD KDS base | `https://kdsintf.amd.com` | `https://kdsintf.amd.com` |
-| NRAS evidence | `https://cloud.near.ai/api/proxy/nras/v3/attest/gpu` | `https://nras.attestation.nvidia.com/v3/attest/gpu` |
-| NVIDIA signing keys | `https://nras.attestation.nvidia.com/.well-known/jwks.json` | `https://nras.attestation.nvidia.com/.well-known/jwks.json` |
+If CORS blocks a request, configure a proxy for that service. The SDK never
+switches to a proxy automatically. This example routes Intel collateral
+requests and NVIDIA GPU evidence through NEAR AI. The SDK still fetches
+AMD collateral and NVIDIA signing keys directly from the vendors.
+
+```ts
+import {
+  InferenceClient,
+  createDefaultIntelCpuVerifier,
+  createDefaultNvidiaGpuVerifier,
+} from '@nearai/inference-sdk';
+
+const cpu = {
+  intel: createDefaultIntelCpuVerifier({
+    pccsUrl: 'https://cloud.near.ai/api/proxy/pccs',
+  }),
+};
+const gpu = {
+  nvidia: createDefaultNvidiaGpuVerifier({
+    nrasUrl: 'https://cloud.near.ai/api/proxy/nras/v3/attest/gpu',
+  }),
+};
+
+const client = new InferenceClient({
+  apiKey,
+  gatewayVerification: { verifiers: { cpu } },
+  modelVerification: { verifiers: { cpu, gpu } },
+});
+```
+
+The Gateway and model use separate verifier settings. The model's Intel
+verifier also checks the Compose Manager quote when the model runs on AMD.
+For standalone model verification, pass `{ cpu, gpu }` as `verifiers`.
+
+Use a base URL for Intel `pccsUrl` and AMD `kdsUrl`, including any proxy path
+prefix and omitting query strings and fragments. The SDK appends the collateral
+paths and derives the VCEK query parameters from the AMD report.
+
+If a custom `pccsUrl` cannot serve the root CRL, the verifier can fetch it
+directly from Intel. To allow this fallback, include the root CRL origin in
+`connect-src`.
+
+Use the full POST URL for `nrasUrl`. Set `jwksUrl` only to a trusted source of
+NVIDIA signing keys. Both URLs can include query strings but not fragments.
 
 The built-in verifiers reuse verified Intel DCAP collateral, AMD KDS collateral
 and NVIDIA signing keys for up to 30 seconds per service URL, including custom
@@ -268,42 +311,6 @@ URLs. They verify each CPU report and submit each GPU payload to NRAS once. If
 the signing keys expire while waiting for the verdict or lack its key ID, the
 SDK refreshes them once without resubmitting the payload. Caller-supplied
 collateral bypasses these downloads and caches.
-
-For Intel PCCS and AMD KDS, include any proxy path prefix in the base URL
-and omit query strings and fragments. The SDK appends the collateral paths
-and derives the VCEK query parameters from the AMD report.
-
-Set `nrasUrl` to the full NRAS POST URL. The SDK still fetches signing keys
-from NVIDIA unless you set `jwksUrl` to a trusted key endpoint.
-NRAS and JWKS URLs can include query strings. The SDK rejects fragments.
-
-```ts
-import {
-  createDefaultIntelCpuVerifier,
-  createDefaultAmdCpuVerifier,
-  createDefaultNvidiaGpuVerifier,
-} from '@nearai/inference-sdk';
-
-const cpu = {
-  intel: createDefaultIntelCpuVerifier({
-    pccsUrl: 'https://attestation.example.com/pccs',
-  }),
-  amd: createDefaultAmdCpuVerifier({
-    kdsUrl: 'https://attestation.example.com/kds',
-  }),
-};
-const gpu = {
-  nvidia: createDefaultNvidiaGpuVerifier({
-    nrasUrl: 'https://attestation.example.com/nras/v3/attest/gpu',
-    jwksUrl: 'https://attestation.example.com/nras/.well-known/jwks.json',
-  }),
-};
-```
-
-Pass `{ cpu, gpu }` through `verifiers` for model verification. The model's Intel
-verifier also checks the Compose Manager quote when the model runs on AMD.
-Gateway verification uses its own `cpu.intel`. In `InferenceClient`, configure
-`modelVerification.verifiers` and `gatewayVerification.verifiers` separately.
 
 To replace verification logic, supply an `IntelCpuVerifier`, `AmdCpuVerifier` or
 `NvidiaGpuVerifier` callback. The deprecated `tdxQuote` and `gpuEvidence`
@@ -556,7 +563,7 @@ const request = new Request('https://cloud-api.near.ai/v1/chat/completions', {
 const prepared = await prepareE2eeChatRequest({
   request,
   modelKey: {
-    signingAlgo: selectedModelAttestation.signer.signingAlgo,
+    signingAlgo: 'ed25519',
     publicKey: selectedModelAttestation.signingPublicKey,
   },
 });
@@ -578,6 +585,52 @@ SSE `Response`; consume its body as events arrive while retaining the encrypted
 response clone for signature verification. HTTP error responses pass through
 unchanged. The [bare example](../../examples/example-js/gateway/chat-completions-bare.ts) demonstrates
 both response modes without handling protocol keys or encryption headers.
+
+### Standalone post-quantum requests
+
+Select `ml-dsa-65` or `ml-dsa-87` in `fetchModelAttestations`. The SDK
+requests ephemeral keys. Verify the returned report with its client binding
+and take both public keys from that same verified result.
+
+```ts
+import { prepareE2eeV4Request, verifyModelResponse } from '@nearai/inference-sdk/node';
+
+const { signer, signingPublicKey, report } = verifiedModel;
+const { signingAlgo } = signer;
+if (
+  (signingAlgo !== 'ml-dsa-65' && signingAlgo !== 'ml-dsa-87') ||
+  !signingPublicKey ||
+  !report.encryptionPublicKey
+) {
+  throw new Error('Expected a verified ML-DSA and X-Wing key pair');
+}
+const prepared = await prepareE2eeV4Request({
+  request,
+  modelKey: {
+    signingAlgo,
+    publicKey: signingPublicKey,
+    encryptionPublicKey: report.encryptionPublicKey,
+  },
+});
+```
+
+Send the prepared request and retain both encrypted bodies as above.
+After consuming the response, fetch the model signature using the response
+ID and the same signing algorithm. Verify it before trusting the result.
+
+```ts
+verifyModelResponse({
+  requestBody,
+  responseBody,
+  signature,
+  attestation: verifiedModel,
+  endpointPath: prepared.endpointPath,
+  requestNonce: prepared.requestNonce,
+});
+```
+
+The receipt uses the request nonce created during encryption. The attestation
+challenge is a separate value.
 
 ### Optional image build provenance
 
@@ -765,15 +818,6 @@ console.log(plaintext);
 For model-signed `verifyResponse()` results (`signatureKind === 'provider_tee'`),
 read the matching model reports from `result.attestations`. For `'gateway'`,
 read the Gateway report from `result.attestation`.
-
-## Use a direct model endpoint
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-js/direct/chat-completions.ts) · [Standalone verification example](../../examples/example-js/direct/chat-completions-bare.ts)
 
 ## Signature lookup access and retries
 

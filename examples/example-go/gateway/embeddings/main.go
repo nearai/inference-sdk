@@ -12,7 +12,7 @@ import (
 )
 
 func run() error {
-	c, err := demo.ConfigurationForModel(false, "Qwen/Qwen3-Embedding-0.6B")
+	c, err := demo.ConfigurationForModel("Qwen/Qwen3-Embedding-0.6B")
 	if err != nil {
 		return err
 	}
@@ -29,9 +29,6 @@ func run() error {
 	defer client.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if _, err := client.Verify(ctx, c.Model); err != nil {
-		return err
-	}
 	result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
 		Model:          c.Model,
 		Input:          openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
@@ -39,6 +36,13 @@ func run() error {
 	})
 	if err != nil {
 		return err
+	}
+	if result.ID != "" {
+		verified, err := client.VerifyResponse(ctx, result.ID)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Verified %s response.\n", verified.SignatureKind)
 	}
 	for _, item := range result.Data {
 		fmt.Printf("Embedding %d: %d dimensions\n", item.Index, len(item.Embedding))

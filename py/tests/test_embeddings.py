@@ -25,10 +25,17 @@ from nearai_inference_sdk.core.e2ee_v4 import (
 from .support.gateway import BASE_URL, MODEL, Gateway
 
 PATH = '/v1/embeddings'
+ID = 'emb-test'
+ITEM = {'index': 0, 'object': 'embedding', 'embedding': 'AACAPwAAAMA='}
 
 
 class EmbeddingGateway(Gateway):
     plaintext_reply = False
+    include_id = False
+
+    def __init__(self):
+        super().__init__()
+        self.data = [ITEM]
 
     async def handle(self, request):
         if request.url.path != PATH:
@@ -41,7 +48,7 @@ class EmbeddingGateway(Gateway):
         result = {
             'model': MODEL,
             'object': 'list',
-            'data': [{'index': 0, 'object': 'embedding', 'embedding': 'AACAPwAAAMA='}],
+            'data': self.data,
             'usage': usage,
         }
         if 'x-encryption-version' not in request.headers:
@@ -50,6 +57,8 @@ class EmbeddingGateway(Gateway):
                 'input': [[1, 2]],
                 'encoding_format': 'base64',
             }
+            if self.include_id:
+                return self.signed_response(request, {**result, 'id': ID})
             return httpx.Response(200, json=result)
         assert request.headers['x-encryption-version'] == '4'
         assert request.headers['x-model-pub-key'] == self.public_key
@@ -72,7 +81,7 @@ class EmbeddingGateway(Gateway):
         }
         if self.plaintext_reply:
             return httpx.Response(200, json=result)
-        result['id'] = 'emb-test'
+        result['id'] = ID
         ciphertext = encrypt_e2ee_v4_blob(
             result,
             reply,
@@ -85,10 +94,12 @@ class EmbeddingGateway(Gateway):
             0,
             True,
         )
-        response = httpx.Response(
-            200,
-            json={'id': result['id'], 'usage': usage, 'encrypted_response': ciphertext},
+        return self.signed_response(
+            request, {'id': ID, 'usage': usage, 'encrypted_response': ciphertext}
         )
+
+    def signed_response(self, request, result):
+        response = httpx.Response(200, json=result)
         text = f'{MODEL}:{hashlib.sha256(request.content).hexdigest()}:{hashlib.sha256(response.content).hexdigest()}'
         self.signatures[result['id']] = {
             'text': text,
@@ -114,7 +125,7 @@ async def test_embeddings_v4_and_wire_receipt(monkeypatch):
         assert_type(result.data[0].embedding, list[float])
         assert result.data[0].embedding == [1.0, -2.0]
         assert result.usage.total_tokens == 2
-        assert result.id == 'emb-test'
+        assert result.id == ID
         receipt = await client.verify_response(result.id)
         assert receipt.id == result.id
         assert receipt.signature_kind == 'provider_tee'
@@ -213,3 +224,33 @@ async def test_unsupported_modes_fail_before_preflight(
     assert not gateway.model_requests
     assert not gateway.completion_requests
     assert not gateway.signature_requests
+
+
+@pytest.mark.parametrize('encrypted', [False, True])
+async def test_invalid_embeddings_do_not_claim_receipt(monkeypatch, encrypted):
+    gateway = EmbeddingGateway()
+    gateway.include_id = True
+    gateway.install(monkeypatch)
+    params = {'model': MODEL, 'encoding_format': 'base64', 'input': [[1, 2]]}
+    if encrypted:
+        params.update(input='hello', dimensions=2)
+    async with gateway.build_client(e2ee=encrypted) as client:
+        for invalid in (
+            None,
+            {},
+            {'embedding': '  '},
+            {'embedding': []},
+            {'embedding': [1, True]},
+            {'embedding': [1, '2']},
+        ):
+            gateway.data = [ITEM, invalid]
+            with pytest.raises(ApiError, match='api.invalid_response'):
+                await client.send(
+                    httpx.Request('POST', BASE_URL + 'embeddings', json=params)
+                )
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response(ID)
+        assert gateway.signature_requests == 0
+        gateway.data = [ITEM]
+        result = await client.embeddings.create(**params)
+        assert (await client.verify_response(result.id)).id == ID

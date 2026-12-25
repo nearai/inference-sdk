@@ -1,4 +1,8 @@
 {
+  "golden_measurements": {
+    "base_url": "https://cloud-api.near.ai/v1",
+    "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+  },
   "chat": [
     {
       "id": "plaintext",
@@ -51,6 +55,65 @@
       "id": "e2ee_v4_ed25519_ohttp",
       "signing_algo": "ed25519",
       "ohttp": true,
+      "e2ee": true,
+      "version": 4,
+      "verify_first": false
+    },
+    {
+      "id": "e2ee_v4_ephemeral_ed25519",
+      "signing_algo": "ed25519",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "model_key_mode": "ephemeral",
+      "verify_first": true
+    },
+    {
+      "id": "e2ee_v4_ephemeral_ecdsa",
+      "signing_algo": "ecdsa",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "model_key_mode": "ephemeral",
+      "verify_first": false
+    },
+    {
+      "id": "e2ee_v4_ephemeral_ed25519_ohttp",
+      "signing_algo": "ed25519",
+      "ohttp": true,
+      "e2ee": true,
+      "version": 4,
+      "model_key_mode": "ephemeral",
+      "verify_first": true
+    },
+    {
+      "id": "pq_plaintext_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 4,
+      "verify_first": false
+    },
+    {
+      "id": "pq_plaintext_ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 4,
+      "verify_first": true
+    },
+    {
+      "id": "pq_e2ee_v4_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "verify_first": true
+    },
+    {
+      "id": "pq_e2ee_v4_ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false,
       "e2ee": true,
       "version": 4,
       "verify_first": false

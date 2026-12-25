@@ -2,11 +2,18 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
-import type {
+import gatewayKeys from '../../test-fixtures/pq-gateway.json';
+import {
+  type AttestationVerificationResult,
   InferenceClient,
-  InferenceClientOptions,
-  TdxQuoteVerificationResult,
+  type InferenceClientOptions,
+  type TdxQuoteVerificationResult,
+  type VerifyOptions,
 } from '../src';
+import type {
+  GoldenMeasurementsResult,
+  GoldenMeasurementsVerifier,
+} from '../src/core/golden-measurements';
 import type { GatewayAttestationHttpResponse } from '../src/core/cloud-api';
 import {
   buildE2eeFieldAad,
@@ -21,9 +28,35 @@ import {
 import {
   appCompose,
   createGatewayTlsQuote,
+  createRuntimeEvent,
   sha256,
   tlsFingerprint,
 } from './fixtures';
+
+export class GoldenTestClient extends InferenceClient {
+  protected override readonly golden?: GoldenMeasurementsVerifier;
+
+  constructor({
+    goldenMeasurements,
+    ...options
+  }: InferenceClientOptions & {
+    goldenMeasurements?: GoldenMeasurementsVerifier;
+  }) {
+    super(options);
+    this.golden = goldenMeasurements;
+  }
+
+  override verify(
+    model: string,
+    options?: VerifyOptions,
+  ): Promise<
+    AttestationVerificationResult & {
+      goldenMeasurements?: GoldenMeasurementsResult;
+    }
+  > {
+    return super.verify(model, options);
+  }
+}
 
 export const signedStreamTail = Buffer.from('data: tail\n\n\xff', 'latin1');
 
@@ -51,15 +84,7 @@ export const aggregatorHeader = {
   value: 'aggregator-token',
 };
 
-export const eventLog = [
-  {
-    digest: '00'.repeat(48),
-    imr: 3,
-    event_type: 0,
-    event: 'compose-hash',
-    event_payload: 'beef',
-  },
-];
+export const eventLog = [createRuntimeEvent('system-ready')];
 
 type CompletionRequest = {
   readonly body: Record<string, unknown>;
@@ -390,14 +415,35 @@ export function createTestGateway({
       state.gatewayAttestationIncludeSpkiFingerprints.push(
         includeSpkiFingerprint,
       );
-      return jsonResponse({
-        gateway_attestation: createAttestation(
-          nonce,
-          gatewayKeyPair,
-          false,
-          includeSpkiFingerprint ? tlsFingerprint : undefined,
-        ),
-      });
+      const report = createAttestation(
+        nonce,
+        gatewayKeyPair,
+        false,
+        includeSpkiFingerprint ? tlsFingerprint : undefined,
+      );
+      const pq = gatewayKeys.find(
+        ({ algorithm }) => algorithm === url.searchParams.get('signing_algo'),
+      );
+      if (pq) {
+        const key = pq.report.signing_public_key;
+        const reportData = createHash('sha512')
+          .update('nearai-gateway-key-v1\0')
+          .update(pq.algorithm)
+          .update(Buffer.of(0))
+          .update(Buffer.from(key, 'hex'))
+          .update(Buffer.of(includeSpkiFingerprint ? 1 : 0))
+          .update(
+            Buffer.from(includeSpkiFingerprint ? tlsFingerprint : '', 'hex'),
+          )
+          .update(Buffer.from(nonce, 'hex'))
+          .digest();
+        quotes.set(report.intel_quote, createGatewayTlsQuote({ reportData }));
+        report.signing_algo = pq.algorithm;
+        report.signing_address = pq.report.signing_address;
+        report.signing_public_key = key;
+        report.report_data = reportData.toString('hex');
+      }
+      return jsonResponse({ gateway_attestation: report });
     }
 
     if (url.pathname !== '/v1/chat/completions') {

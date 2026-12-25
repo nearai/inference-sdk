@@ -1,5 +1,6 @@
 /** Signing algorithms exposed by NEAR AI Cloud. */
-export type SigningAlgo = 'ecdsa' | 'ed25519';
+export type SigningAlgo = ClassicalSigningAlgo | 'ml-dsa-65' | 'ml-dsa-87';
+export type ClassicalSigningAlgo = 'ecdsa' | 'ed25519';
 
 /** Public identity of the key that signs a completion or attestation. */
 export type SigningIdentity = {
@@ -17,4 +18,5 @@ export type AttestationEvidence = {
   intelQuote: string;
   eventLog: AttestationEventLog;
   appCompose: string;
+  vmConfig?: string;
 };

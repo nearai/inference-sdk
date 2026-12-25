@@ -12,24 +12,28 @@ OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 async def main() -> None:
     api_key = os.environ['NEARAI_API_KEY']
-    async with InferenceClient(
-        api_key,
-        base_url=BASE_URL,
-        signing_algo=SIGNING_ALGO,
-        e2ee=True,
-        ohttp=OHTTP,
-    ) as inference_client:
-        openai_client = AsyncOpenAI(
+    async with (
+        InferenceClient(
+            api_key,
+            base_url=BASE_URL,
+            signing_algo=SIGNING_ALGO,
+            e2ee=True,
+            ohttp=OHTTP,
+        ) as inference_client,
+        AsyncOpenAI(
             api_key=api_key,
             base_url=BASE_URL,
             http_client=inference_client.http_client,
             max_retries=0,
-        )
+        ) as openai_client,
+    ):
         result = await openai_client.embeddings.create(
             model=MODEL,
             input=['hello', 'world'],
             encoding_format='float',
         )
+        if receipt_id := getattr(result, 'id', None):
+            await inference_client.verify_response(receipt_id)
         for item in result.data:
             print(f'Embedding {item.index}: {len(item.embedding)} dimensions')
 

@@ -11,7 +11,6 @@ For billable requests, follow the [live E2E guide](e2e/README.md).
 | Messages JSON and SSE receipts | [Offline](js/test/messages.spec.ts) · [Live](js/e2e/messages.test.ts) | [Offline](py/tests/test_messages.py) · [Live](py/e2e/test_messages.py) | [Offline](go/messages_test.go) · [Live](go/e2e/messages_test.go) | [Offline](rs/tests/inference/messages.rs) · [Live](rs/e2e/messages.rs) |
 | System One decisions and receipts | [Offline](js/test/systemone.spec.ts) · [Live](js/e2e/systemone.test.ts) | [Offline](py/tests/test_systemone.py) · [Live](py/e2e/test_systemone.py) | [Offline](go/systemone_test.go) · [Live](go/e2e/systemone_test.go) | [Offline](rs/tests/inference/systemone.rs) · [Live](rs/e2e/systemone.rs) |
 | System One compatibility | [Offline](js/test/legacy-systemone.spec.ts) | [Offline](py/tests/test_legacy_systemone.py) | [Offline](go/legacy_test.go) | [Offline](rs/tests/inference/legacy.rs) |
-| Direct Chat | [Offline](js/test/direct-inference-client.spec.ts) | [Offline](py/tests/test_direct_inference_client.py) | [Offline](go/direct_test.go) | [Offline](rs/tests/inference/direct.rs) |
 | Receipt signer mismatch | [Offline](js/test/response-signature.spec.ts) | [Offline](py/tests/test_response_signature.py) | [Offline](go/response_signature_test.go) | [Offline](rs/tests/response_signature.rs) |
 | Inference retries | [Offline](js/test/inference-retry.spec.ts) | [Offline](py/tests/test_inference_retry.py) | [Offline](go/inference_retry_test.go) | [Offline](rs/tests/inference/retry.rs) |
 | Caller-supplied AMD SEV-SNP collateral | [Offline](js/test/snp-collateral.spec.ts) | [Offline](py/tests/test_snp_collateral.py) | [Offline](go/snp_collateral_test.go) | [Offline](rs/src/local_model.rs) |
@@ -22,10 +21,16 @@ to the [original envelope](rs/src/dstack/fixtures/turin.scale). Both contain the
 ## Chat verification
 
 The [live cases](e2e/live-cases.json) exercise E2EE v3 and v4 in two ways.
-ECDSA calls `verify` before Chat. Ed25519 lets the first request trigger
+With default model keys, ECDSA calls `verify` before Chat. Ed25519 lets the first request trigger
 verification. The v4 Ed25519 case without OHTTP uses the SDK default.
-Repeated lookups check that signatures, evidence and verification timestamps
-stay stable. Offline tests check request counts and use [malformed streams](test-fixtures/stream-receipts.json)
+Repeated lookups check that signatures and evidence stay stable.
+
+Both ML-DSA profiles cover plaintext Gateway receipts and encrypted model
+receipts. Encrypted ML-DSA lookups timestamp each call to `verify`, so the tests
+compare the cached Gateway and model evidence directly. Other Chat cases
+also check that the verification timestamp stays stable.
+
+Offline tests check request counts and use [malformed streams](test-fixtures/stream-receipts.json)
 to test receipt handling across Chat, Responses and Messages.
 
 ## Browser-compatible entry

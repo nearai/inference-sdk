@@ -22,15 +22,8 @@ pub async fn verify_model_attestation<'a>(
     use crate::local_model::{invalid, LocalGpuVerifier, LocalQuoteVerifier};
     let crate::AttestationOptions { policy, collateral } = options.into();
     let Some(c) = collateral else {
-        return verify_model_with_binding(
-            attestation,
-            client_binding,
-            policy,
-            verifiers,
-            None,
-            None,
-        )
-        .await;
+        return verify_model_with_binding(attestation, client_binding, policy, verifiers, None)
+            .await;
     };
     let verifiers = verifiers.resolved();
     if verifiers.cpu.intel.is_some()
@@ -65,28 +58,10 @@ pub async fn verify_model_attestation<'a>(
             ..Default::default()
         },
         None,
-        None,
         Some(c),
     )
     .await
-}
-
-pub(crate) async fn verify_model_with_tls(
-    attestation: &ModelAttestation,
-    client_binding: &ModelClientBinding,
-    policy: Option<&ModelAttestationPolicy>,
-    verifiers: ModelAttestationVerifiers<'_>,
-    fingerprint: Option<&str>,
-) -> Result<VerifiedModelAttestation, VerificationError> {
-    verify_model_with_binding(
-        attestation,
-        client_binding,
-        policy,
-        verifiers,
-        fingerprint,
-        None,
-    )
-    .await
+    .map(|(verified, _)| verified)
 }
 
 pub(crate) async fn verify_model_with_binding(
@@ -94,7 +69,6 @@ pub(crate) async fn verify_model_with_binding(
     client_binding: &ModelClientBinding,
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
-    fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
 ) -> Result<VerifiedModelAttestation, VerificationError> {
     verify_model(
@@ -102,22 +76,27 @@ pub(crate) async fn verify_model_with_binding(
         client_binding,
         policy,
         verifiers.resolved(),
-        fingerprint,
         ephemeral_model,
         None,
     )
     .await
+    .map(|(verified, _)| verified)
 }
 
-async fn verify_model(
+pub(crate) async fn verify_model(
     attestation: &ModelAttestation,
     client_binding: &ModelClientBinding,
     policy: Option<&ModelAttestationPolicy>,
     verifiers: ModelAttestationVerifiers<'_>,
-    fingerprint: Option<&str>,
     ephemeral_model: Option<(&str, crate::SigningAlgo)>,
     local: Option<&crate::ModelCollateral>,
-) -> Result<VerifiedModelAttestation, VerificationError> {
+) -> Result<
+    (
+        VerifiedModelAttestation,
+        Option<crate::pq::e2ee_v4::ModelKeys>,
+    ),
+    VerificationError,
+> {
     let expected = if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
         Some((
             client_binding
@@ -164,6 +143,7 @@ async fn verify_model(
         attestation.reported_quote_data.as_deref(),
         &hardware.report_data,
     )?;
+    let mut model_keys = None;
     let verified_key = if let Some((model, algo)) = expected {
         if signer.signing_algo != algo {
             return Err(VerificationError::ReportDataMismatch {
@@ -175,31 +155,40 @@ async fn verify_model(
                 binding: "ephemeral_model",
             },
         )?;
-        crate::bindings::verify_ephemeral_model_binding_with_tls(
-            &hardware.report_data,
-            &client_binding.nonce,
-            &key,
-            model,
-            algo,
-            fingerprint,
-        )?;
-        Some(key)
-    } else {
-        if let Some(fingerprint) = fingerprint {
-            crate::bindings::verify_report_data_binding_with_tls_fingerprint(
-                &hardware.report_data,
+        if let Some(profile) = algo.pq_profile() {
+            let keys = profile.verify_model_keys(
+                attestation,
+                model,
                 &client_binding.nonce,
-                &signer.signing_address,
-                fingerprint,
-                fingerprint,
+                None,
+                &hardware.report_data,
             )?;
+            model_keys = Some(keys);
         } else {
-            verify_report_data_binding(
+            crate::bindings::verify_ephemeral_model_binding(
                 &hardware.report_data,
                 &client_binding.nonce,
-                &signer.signing_address,
+                &key,
+                model,
+                algo,
             )?;
         }
+        Some(key)
+    } else {
+        if signer.signing_algo.pq_profile().is_some()
+            || client_binding
+                .signing_algo
+                .is_some_and(|algo| algo.pq_profile().is_some())
+        {
+            return Err(VerificationError::ReportDataMismatch {
+                binding: "ephemeral_model",
+            });
+        }
+        verify_report_data_binding(
+            &hardware.report_data,
+            &client_binding.nonce,
+            &signer.signing_address,
+        )?;
         verify_signing_public_key(attestation)?
     };
     let local_manager = local
@@ -218,6 +207,7 @@ async fn verify_model(
             crate::compose_manager::verify_compose_manager_attestation(
                 manager,
                 &attestation.evidence.app_compose,
+                &hardware,
                 &client_binding.nonce,
                 common_policy.as_ref(),
                 verifier,
@@ -235,6 +225,7 @@ async fn verify_model(
     let deployment_provenance = run_deployment_verifier(&deployment, verifiers.deployment).await?;
     let evidence = VerifiedAttestationEvidence {
         signer,
+        boot_measurements: hardware.boot_measurements,
         tcb_status: hardware.tcb_status,
         advisory_ids: hardware.advisory_ids,
         deployment,
@@ -249,15 +240,18 @@ async fn verify_model(
         verifiers.gpu.nvidia,
     )
     .await?;
-    Ok(VerifiedModelAttestation {
+    let verified = VerifiedModelAttestation {
+        model_key_id: model_keys.as_ref().map(|keys| keys.pin()),
         report: std::sync::Arc::new(attestation.clone()),
         signing_public_key: verified_key,
         evidence,
         gpu_evidence,
-    })
+    };
+
+    Ok((verified, model_keys))
 }
 
-async fn verify_gpu_evidence(
+pub(crate) async fn verify_gpu_evidence(
     payload: Option<&str>,
     nonce: &str,
     requirement: GpuEvidenceRequirement,
@@ -307,6 +301,7 @@ fn verify_signing_public_key(
     let signer = &attestation.evidence.signer;
     let address = decode_hex(&signer.signing_address).map_err(|_| invalid())?;
     let matches = match signer.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => sha2::Sha512::digest(&key)[..] == address,
         SigningAlgo::Ed25519 => key.len() == 32 && key == address,
         SigningAlgo::Ecdsa => {
             if key.len() == 65 && key[0] == 4 {

@@ -14,6 +14,10 @@ path = "e2e/gateway.rs"
 harness = false
 
 [dependencies]
+hpke = { version = "0.14.1", default-features = false, features = ["aes", "alloc", "getrandom", "hkdfsha2", "mlkem", "x25519"] }
+ml-dsa = { version = "0.1.1", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+regex = "1"
 reqwest = { version = "0.12.26", features = ["json", "rustls-tls", "stream", "gzip", "brotli"] }
 x509-cert = { version = "0.2.5", default-features = false }
 

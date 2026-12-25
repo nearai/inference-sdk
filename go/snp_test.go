@@ -69,19 +69,15 @@ func TestCustomAMDCPUVerifierReplacesBuiltIn(t *testing.T) {
 		}
 		return result, nil
 	}
-	for _, verify := range []func(context.Context, Attestation, ClientBinding, VerificationOptions) (VerifiedAttestation, error){
-		VerifyModelAttestation, VerifyDirectModelAttestation,
-	} {
-		verified, err := verify(t.Context(), a, binding, opts)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if verified.TCBStatus != "UpToDate" || verified.Deployment.ComposeManager == nil ||
-			verified.Deployment.RuntimeMeasurements.SNPLaunchMeasurement != strings.Repeat("42", 48) {
-			t.Fatal("missing verified SNP deployment or Compose Manager")
-		}
+	verified, err := VerifyModelAttestation(t.Context(), a, binding, opts)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if intel != 2 || amd != 2 {
+	if verified.TCBStatus != "UpToDate" || verified.Deployment.ComposeManager == nil ||
+		verified.Deployment.RuntimeMeasurements.SNPLaunchMeasurement != strings.Repeat("42", 48) {
+		t.Fatal("missing verified SNP deployment or Compose Manager")
+	}
+	if intel != 1 || amd != 1 {
 		t.Fatalf("got %d Intel and %d AMD calls", intel, amd)
 	}
 }

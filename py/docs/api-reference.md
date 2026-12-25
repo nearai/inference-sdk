@@ -35,15 +35,24 @@ verified model key. With `stream=True`, take the ID from a completion chunk.
 
 ## Embeddings
 
-`POST /v1/embeddings`
+`POST /v1/embeddings` · `EmbeddingCreateParams` → `CreateEmbeddingResponse` or `Base64EmbeddingResponse`
 
 ```python
 result = await client.embeddings.create(model=model, input=['hello', 'world'])
+if result.id:
+    await client.verify_response(result.id)
 vector = result.data[0].embedding
 ```
 
-Use the Gateway client. Embeddings return all vectors at once and may omit
-the receipt ID. For encrypted inputs, use E2EE v4 with the default model key.
+Embeddings return all vectors at once. The default is a list of floats per
+item. Set `encoding_format='base64'` to receive encoded strings. Use E2EE v4
+for encrypted requests. With Ed25519 or ECDSA, leave `model_key_mode` unset.
+
+`result.id` is the receipt ID. Plaintext ML-DSA uses the required `Inference-Id`
+header, even when the body includes a different ID. Other profiles use the
+optional response ID, read after decryption when E2EE is enabled. If it is
+absent, the vectors are available without a receipt. Raw HTTP responses retain
+their original body ID.
 [Embeddings example](../../examples/example-py/gateway/embeddings.py)
 
 ## Responses
@@ -99,7 +108,7 @@ subclass `SystemOneDecision`.
 | `max_retries` | Extra inference attempts (default `0`). Override with `client.with_options(max_retries=n)`. |
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
-| `signing_algo` | `'ed25519'` by default, or `'ecdsa'`. |
+| `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`, `'ml-dsa-65'` and `'ml-dsa-87'`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
 | `e2ee`, `e2ee_version` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `e2ee_version=3` for Chat field encryption only. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `False` and requires Ed25519. |
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
@@ -114,10 +123,11 @@ an HTTP endpoint, use `GatewayVerificationOptions(include_spki_fingerprint=False
 ## Deployments and receipts
 
 **Before inference.** `await client.verify(model)` returns `gateway`, `models`,
-and `verified_at`. Every returned model report must verify. Models without NEAR
-model attestation use Gateway-only verification. Model E2EE and model deployment
-policies require verified model evidence. The verified Gateway and model
-attestations expose their original decoded reports in `report`.
+and `verified_at`. Models without NEAR model attestation use Gateway-only
+verification by default. Model E2EE and model deployment
+policies require verified model evidence.
+The verified Gateway and model attestations expose their original decoded
+reports in `report`.
 Pass `force_refresh=True` to refresh the model's cached reports.
 
 **After inference.** `await client.verify_response(id)` verifies the signature
@@ -175,20 +185,45 @@ Use `parse_model_collateral_params(report)` to get separate lookup parameters fo
 - **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpu_evidence='required'`.
 - **Compose Manager** — The report already contains the manager’s quote and action log. Use `compose_manager_attestation.intel_quote` to select its TDX collateral. Omitting `compose_manager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.compose_manager`.
 
-## Experimental Direct client
-
-Use `DirectInferenceClient` with the model endpoint in `base_url` to send Chat Completions directly.
-Call `verify_response(id)` with the completion ID to verify a response.
-The preflight result includes `serving_attestation` and `attestations`. The receipt’s `attestations` contains the reports matching its signer.
-For standalone verification, use `DirectAttestationClient`, `verify_direct_model_attestations`, and `verify_direct_model_response`.
-[Direct usage and examples](./verification-guide.md#direct-model-endpoints)
-
 ## Encryption and transport
 
 - `await prepare_e2ee_chat_request(request, model_key)` returns the encrypted `request` and its matching `decrypt_response` method.
 - `prepare_e2ee_v4_request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the resulting bytes to `create_ohttp_client` to create an OHTTP transport.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified SPKI fingerprints.
+
+### Standalone ML-DSA receipts
+
+Select `ml-dsa-65` or `ml-dsa-87` when fetching model evidence. The SDK
+requests ephemeral keys automatically. Take both the signing public key
+and the X-Wing encryption public key from the same verified model report.
+Use v4 for ML-DSA. V3 supports only Ed25519 and ECDSA.
+
+Install the `pq` extra. Pass the verified keys to `prepare_e2ee_chat_request`
+or `prepare_e2ee_v4_request`.
+
+```python
+model_key = E2eeModelKey(
+    signing_algo=verified.signer.signing_algo,
+    public_key=verified.signing_public_key,
+    encryption_public_key=verified.report.encryption_public_key,
+)
+prepared = await prepare_e2ee_v4_request(request, model_key)
+```
+
+After consuming the response and fetching its signature, verify the original
+encrypted bytes with the endpoint and nonce from the prepared request.
+
+```python
+verify_model_response(
+    request_body,
+    response_body,
+    signature,
+    verified,
+    endpoint_path=prepared.endpoint_path,
+    request_nonce=prepared.request_nonce,
+)
+```
 
 ## Image build provenance
 

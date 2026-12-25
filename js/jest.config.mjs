@@ -14,6 +14,6 @@ export default {
   },
   // These browser-compatible dependencies publish ESM only.
   transformIgnorePatterns: [
-    '/node_modules/(?!.*(?:@freedomofpress|@noble|jose|hpke|ohttp-ts|bhttp-ts|quicvarint)/)',
+    '/node_modules/(?!.*(?:@freedomofpress|@noble|@panva|jose|hpke|ohttp-ts|bhttp-ts|quicvarint)/)',
   ],
 };

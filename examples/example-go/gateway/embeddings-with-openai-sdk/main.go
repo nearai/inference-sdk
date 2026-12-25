@@ -13,7 +13,7 @@ import (
 )
 
 func run() error {
-	c, err := demo.ConfigurationForModel(false, "Qwen/Qwen3-Embedding-0.6B")
+	c, err := demo.ConfigurationForModel("Qwen/Qwen3-Embedding-0.6B")
 	if err != nil {
 		return err
 	}

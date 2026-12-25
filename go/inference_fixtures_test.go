@@ -29,7 +29,6 @@ import (
 )
 
 type fakeCloud struct {
-	direct           bool
 	authorization    string
 	expectedHost     string
 	encrypt          bool
@@ -61,6 +60,7 @@ type fakeCloud struct {
 	missingModelKey  bool
 	onlyLastModelKey bool
 	tee              bool
+	modelMetadata    *ModelMetadata
 	stream           bool
 	tamper           bool
 	badModel         bool
@@ -108,7 +108,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if f.expectedHost != "" && r.Host != f.expectedHost {
 		f.t.Errorf("unexpected authority %q", r.Host)
 	}
-	if strings.HasSuffix(r.URL.Path, "/attestation/report") && (f.direct || !r.URL.Query().Has("model")) {
+	if strings.HasSuffix(r.URL.Path, "/attestation/report") && !r.URL.Query().Has("model") {
 		for _, name := range []string{"Authorization", "Api-Key", "X-Api-Key"} {
 			if r.Header.Get(name) != "" {
 				f.t.Errorf("attestation sent %s", name)
@@ -124,11 +124,13 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if path := r.URL.EscapedPath(); path != "/v1/model/canonical%2Fmodel" && path != "/v1/model/other%2Fmodel" {
 			f.t.Errorf("model URL %s", r.URL.EscapedPath())
 		}
-		provider := "proxy"
-		if f.tee {
+		provider, supported := "proxy", f.tee
+		if f.modelMetadata != nil {
+			provider, supported = f.modelMetadata.ProviderType, f.modelMetadata.AttestationSupported
+		} else if f.tee {
 			provider = "vllm"
 		}
-		json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"providerType": provider, "attestationSupported": f.tee}})
+		json.NewEncoder(w).Encode(map[string]any{"metadata": map[string]any{"providerType": provider, "attestationSupported": supported}})
 	case strings.HasSuffix(r.URL.Path, "/attestation/report"):
 		f.attestations.Add(1)
 		if f.slow != nil {
@@ -158,11 +160,14 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"report_data":        hex.EncodeToString(report),
 			"info":               map[string]any{"tcb_info": map[string]any{"app_compose": f.a.AppCompose}},
 		}
+		if f.a.VMConfig != "" {
+			a["info"].(map[string]any)["vm_config"] = f.a.VMConfig
+		}
 		if keyMode == "ephemeral" {
 			a["key_mode"] = keyMode
 			a["model_name"] = model
 		}
-		if f.a.ComposeManagerAttestation != nil && (f.direct || r.URL.Query().Get("model") != "") {
+		if f.a.ComposeManagerAttestation != nil && model != "" {
 			manager := *f.a.ComposeManagerAttestation
 			manager.Nonce = n
 			managerQuote := q
@@ -173,13 +178,10 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			manager.IntelQuote = string(managerQuoteBytes)
 			a["compose_manager_attestation"] = manager
 		}
-		if f.direct || r.URL.Query().Get("model") != "" {
+		if model != "" {
 			generation := f.modelReports.Add(1)
 			if f.missingModelKey {
 				delete(a, "signing_public_key")
-			}
-			if f.direct {
-				a["model_name"] = "canonical/model"
 			}
 			items := []any{a}
 			if f.sharedModel {
@@ -196,12 +198,6 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				encoded, _ := json.Marshal(otherQuote)
 				other["intel_quote"] = string(encoded)
 				items = append(items, other)
-			}
-			if f.direct {
-				root := maps.Clone(a)
-				root["all_attestations"] = items
-				json.NewEncoder(w).Encode(root)
-				return
 			}
 			if f.extraModel {
 				other := maps.Clone(a)

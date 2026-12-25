@@ -1,4 +1,4 @@
-//! Verified Chat clients, encrypted transports, and verification primitives for
+//! Verified Gateway Chat, encrypted transports, and verification primitives for
 //! NEAR AI Cloud attestations and completion signatures.
 //!
 //! The public API deliberately separates three operations:
@@ -17,6 +17,8 @@ mod dstack;
 mod errors;
 mod event_log;
 mod gateway;
+#[cfg(test)]
+mod golden_measurements;
 mod intel_collateral;
 mod local_model;
 mod model;
@@ -52,6 +54,11 @@ pub use deployment_provenance::{
 };
 pub use errors::{ApiError, ApiResource, ApiTransportReason, InferenceError, VerificationError};
 pub use gateway::verify_gateway_attestation;
+#[cfg(test)]
+pub use golden_measurements::{
+    verify_golden_measurements, DefaultGoldenMeasurementsVerifier, GoldenMeasurementsCatalog,
+    GoldenMeasurementsReport, GoldenMeasurementsResult, GoldenMeasurementsVerifier,
+};
 pub use intel_collateral::{
     parse_intel_collateral_params, IntelCollateralParams, IntelPcsResponse, IntelTdxCollateral,
 };
@@ -70,7 +77,7 @@ pub use provenance::{
     verify_image_provenance_with_signer_identity, ImageProvenanceFetchOptions,
 };
 pub use quote::{verify_tdx_quote, DefaultIntelCpuVerifier, DEFAULT_INTEL_PCCS_URL};
-pub use response::{verify_gateway_response, verify_model_response};
+pub use response::{verify_gateway_response, verify_model_response, GatewayReceipt, ModelReceipt};
 pub use snp::{
     Claims as SnpReportVerificationResult, CollateralPaths as AmdSnpCollateralParams,
     SnpReportEvidence,
@@ -92,23 +99,17 @@ pub use types::*;
 
 mod e2ee;
 mod pinned_tls;
+mod pq;
 pub use e2ee::{
     prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_key_mode,
     prepare_e2ee_chat_request_with_version, prepare_e2ee_v4_request,
-    prepare_e2ee_v4_request_with_key_mode, E2eeModelKey, E2eeVersion, PreparedE2eeChatRequest,
+    prepare_e2ee_v4_request_with_key_mode, E2eeModelKey, E2eeModelKeys, E2eeVersion,
+    PreparedE2eeChatRequest,
 };
 pub use pinned_tls::create_pinned_tls_client;
-mod direct;
 mod inference;
 mod ohttp;
 mod sse;
-pub use direct::{
-    verify_direct_model_attestation, verify_direct_model_attestations,
-    verify_direct_model_response, DirectAttestationClient, DirectAttestationVerificationResult,
-    DirectClientBinding, DirectInferenceClient, DirectInferenceClientOptions,
-    DirectModelAttestation, FetchedDirectModelAttestations, VerifiedDirectCompletionResult,
-    VerifiedDirectModelAttestation,
-};
 pub use inference::{
     AttestationVerificationResult, ByteStream, ChatCompletionsStream, CreateChatCompletionParams,
     CreateEmbeddingParams, CreateMessageParams, CreateResponseParams, DeploymentPolicy,

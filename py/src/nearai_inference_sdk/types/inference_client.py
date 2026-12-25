@@ -13,6 +13,7 @@ import openai.types.responses
 from openai.types.create_embedding_response import Usage as EmbeddingUsage
 
 from .chat import CompletionSignature
+from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
     AttestationPolicy,
     AttestationVerifiers,
@@ -116,6 +117,11 @@ class AttestationVerificationResult:
     models: tuple[VerifiedModelAttestation, ...]
     # Unix milliseconds when verification completed.
     verified_at: int
+
+
+@dataclass(frozen=True, kw_only=True)
+class _GoldenAttestationVerificationResult(AttestationVerificationResult):
+    golden_measurements: GoldenMeasurementsResult
 
 
 @dataclass(frozen=True, kw_only=True)

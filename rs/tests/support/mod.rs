@@ -7,10 +7,17 @@ use nearai_inference_sdk::{
     AttestationEventLog, AttestationEvidence, CompletionSignature, CompletionSignatureKind,
     DeploymentProvenanceStatus, GatewayAttestation, GpuEvidenceStatus, IntelCpuVerifier,
     ModelAttestation, NvidiaGpuVerifier, SigningAlgo, SigningIdentity, TcbStatus,
-    TdxQuoteVerificationResult, VerificationError, VerifiedAttestationEvidence,
-    VerifiedGatewayAttestation, VerifiedModelAttestation,
+    TdxBootMeasurements, TdxQuoteVerificationResult, VerificationError,
+    VerifiedAttestationEvidence, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use sha2::Digest;
+
+const BOOT_MEASUREMENTS: TdxBootMeasurements = TdxBootMeasurements {
+    mr_td: [1; 48],
+    rt_mr0: [2; 48],
+    rt_mr1: [3; 48],
+    rt_mr2: [4; 48],
+};
 
 pub const NONCE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 pub const ECDSA_ADDRESS: &str = "2222222222222222222222222222222222222222";
@@ -40,6 +47,32 @@ impl NvidiaGpuVerifier for FixtureGpuVerifier {
     }
 }
 
+pub fn runtime_events(events: &[(&str, &str)]) -> (Vec<serde_json::Value>, Vec<u8>) {
+    let mut entries = Vec::new();
+    let mut replay = vec![0; 48];
+    for (event, payload) in events {
+        let digest = sha2::Sha384::new()
+            .chain_update(0x0800_0001_u32.to_le_bytes())
+            .chain_update(format!(":{event}:"))
+            .chain_update(hex::decode(payload).unwrap())
+            .finalize();
+        replay = sha2::Sha384::new()
+            .chain_update(replay)
+            .chain_update(digest)
+            .finalize()
+            .to_vec();
+        entries.push(serde_json::json!({
+            "imr": 3, "event_type": 0x0800_0001_u32, "event": event,
+            "event_payload": payload, "digest": hex::encode(digest),
+        }));
+    }
+    (entries, replay)
+}
+
+pub fn boot_events() -> Vec<serde_json::Value> {
+    runtime_events(&[("system-ready", "")]).0
+}
+
 pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
     let report_data = hex::encode(model_quote(TcbStatus::UpToDate).report_data);
     ModelAttestation {
@@ -47,18 +80,17 @@ pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
         key_mode: None,
         model_name: None,
         signing_public_key: None,
+        encryption_public_key: None,
         compose_manager_attestation: None,
         evidence: AttestationEvidence {
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
                 signing_address: ECDSA_ADDRESS.to_owned(),
             },
             intel_quote: "fixture".to_owned(),
-            event_log: AttestationEventLog::Entries(vec![serde_json::json!({
-                "digest": "00".repeat(48),
-                "imr": 3,
-            })]),
+            event_log: AttestationEventLog::Entries(boot_events()),
             app_compose: APP_COMPOSE.to_owned(),
         },
         reported_quote_data: Some(report_data),
@@ -70,17 +102,16 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let quote = gateway_tls_quote(TcbStatus::UpToDate);
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
+        signing_public_key: None,
         evidence: AttestationEvidence {
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
                 signing_address: ECDSA_ADDRESS.to_owned(),
             },
             intel_quote: "fixture".to_owned(),
-            event_log: AttestationEventLog::Entries(vec![serde_json::json!({
-                "digest": "00".repeat(48),
-                "imr": 3,
-            })]),
+            event_log: AttestationEventLog::Entries(boot_events()),
             app_compose: APP_COMPOSE.to_owned(),
         },
         spki_fingerprint: Some(TLS_FINGERPRINT.to_owned()),
@@ -92,17 +123,16 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let quote = model_quote(TcbStatus::UpToDate);
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
+        signing_public_key: None,
         evidence: AttestationEvidence {
+            vm_config: None,
             nonce: NONCE.to_owned(),
             signer: SigningIdentity {
                 signing_algo: SigningAlgo::Ecdsa,
                 signing_address: ECDSA_ADDRESS.to_owned(),
             },
             intel_quote: "fixture".to_owned(),
-            event_log: AttestationEventLog::Entries(vec![serde_json::json!({
-                "digest": "00".repeat(48),
-                "imr": 3,
-            })]),
+            event_log: AttestationEventLog::Entries(boot_events()),
             app_compose: APP_COMPOSE.to_owned(),
         },
         spki_fingerprint: None,
@@ -132,9 +162,6 @@ fn quote_with_report_data(
 ) -> TdxQuoteVerificationResult {
     report_data.extend(hex::decode(NONCE).expect("fixture nonce is hexadecimal"));
 
-    let event_digest = vec![0u8; 48];
-    let mut rtmr_input = vec![0u8; 48];
-    rtmr_input.extend(event_digest);
     let mut mr_config_id = vec![0x01];
     mr_config_id.extend(sha256_bytes(APP_COMPOSE.as_bytes()));
     mr_config_id.extend([0u8; 15]);
@@ -145,7 +172,8 @@ fn quote_with_report_data(
         debug_enabled: false,
         report_data,
         mr_config_id,
-        rt_mr3: sha384_bytes(&rtmr_input),
+        boot_measurements: BOOT_MEASUREMENTS,
+        rt_mr3: runtime_events(&[("system-ready", "")]).1,
     }
 }
 
@@ -167,6 +195,7 @@ pub fn verified_model_attestation(signer: SigningIdentity) -> VerifiedModelAttes
     let mut report = model_attestation(None);
     report.evidence.signer = signer.clone();
     VerifiedModelAttestation {
+        model_key_id: None,
         report: report.into(),
         signing_public_key: None,
         evidence: verified_evidence(signer),
@@ -188,6 +217,7 @@ pub fn verified_gateway_attestation(signer: SigningIdentity) -> VerifiedGatewayA
 
 fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
     VerifiedAttestationEvidence {
+        boot_measurements: Some(BOOT_MEASUREMENTS),
         signer,
         tcb_status: TcbStatus::UpToDate,
         advisory_ids: vec![],
@@ -202,10 +232,6 @@ fn verified_evidence(signer: SigningIdentity) -> VerifiedAttestationEvidence {
 
 pub fn sha256_bytes(value: impl AsRef<[u8]>) -> Vec<u8> {
     sha2::Sha256::digest(value.as_ref()).to_vec()
-}
-
-fn sha384_bytes(value: impl AsRef<[u8]>) -> Vec<u8> {
-    sha2::Sha384::digest(value.as_ref()).to_vec()
 }
 
 pub fn sha256_hex(value: impl AsRef<[u8]>) -> String {

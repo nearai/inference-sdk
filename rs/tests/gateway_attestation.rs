@@ -2,9 +2,9 @@ mod support;
 
 use async_trait::async_trait;
 use nearai_inference_sdk::{
-    verify_gateway_attestation, AttestationPolicy, AttestationVerifiers, CpuVerifiers,
-    DeploymentProvenanceStatus, DeploymentVerifier, GatewayClientBinding, GatewayTlsBinding,
-    MeasuredDeployment, TcbStatus, VerificationError,
+    verify_gateway_attestation, AttestationEventLog, AttestationPolicy, AttestationVerifiers,
+    CpuVerifiers, DeploymentProvenanceStatus, DeploymentVerifier, GatewayClientBinding,
+    GatewayTlsBinding, MeasuredDeployment, TcbStatus, VerificationError,
 };
 use support::{
     gateway_attestation, gateway_attestation_without_tls_binding, gateway_tls_quote, model_quote,
@@ -41,6 +41,55 @@ impl DeploymentVerifier for RejectingDeploymentVerifier {
 }
 
 #[tokio::test]
+async fn gateway_boot_measurements() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        duplicate: bool,
+        rtmr3: String,
+        events: Vec<serde_json::Value>,
+    }
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../test-fixtures/boot-events.json")).unwrap();
+    for case in cases {
+        let mut attestation = gateway_attestation();
+        attestation.evidence.event_log = AttestationEventLog::Entries(case.events);
+        let mut quote = gateway_tls_quote(TcbStatus::UpToDate);
+        quote.rt_mr3 = hex::decode(case.rtmr3).unwrap();
+        let result = verify_gateway_attestation(
+            &attestation,
+            &client_binding(Some(TLS_FINGERPRINT.to_owned())),
+            None,
+            AttestationVerifiers {
+                cpu: CpuVerifiers {
+                    intel: Some(&FixtureIntelCpuVerifier(quote)),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+        .await;
+        if case.duplicate {
+            assert!(
+                matches!(
+                    result,
+                    Err(VerificationError::EventLogInvalid {
+                        reason: "duplicate_boot_measurement",
+                        ..
+                    })
+                ),
+                "{}",
+                case.name
+            );
+        } else {
+            let measured = result.unwrap().evidence.deployment.runtime_measurements;
+            assert_eq!(measured.app_id, Some("11".repeat(20)));
+            assert_eq!(measured.mr_kms, Some("22".repeat(32)));
+        }
+    }
+}
+
+#[tokio::test]
 async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fingerprint() {
     let tdx_quote = FixtureIntelCpuVerifier(gateway_tls_quote(TcbStatus::UpToDate));
     let attestation = gateway_attestation();
@@ -60,6 +109,10 @@ async fn binds_the_observed_tls_peer_when_gateway_attestation_reports_an_spki_fi
     .await
     .unwrap();
 
+    assert_eq!(
+        verified.evidence.boot_measurements,
+        Some(tdx_quote.0.boot_measurements)
+    );
     assert_eq!(
         verified.tls_binding,
         GatewayTlsBinding::Attested {
@@ -332,5 +385,69 @@ async fn local_gateway_checks_pck_tcb_before_verifying_the_quote() {
                 "input.invalid"
             }
         );
+    }
+}
+
+#[tokio::test]
+async fn verifies_mldsa_gateway_receipts_with_original_id_and_bytes() {
+    use nearai_inference_sdk::{
+        verify_gateway_response, CompletionSignature, CompletionSignatureKind, SigningIdentity,
+    };
+
+    let cases: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../test-fixtures/pq-gateway.json")).unwrap();
+
+    for case in cases {
+        let mut report = gateway_attestation_without_tls_binding();
+        let mut quote = model_quote(TcbStatus::UpToDate);
+        let data = case["report_data"].as_str().unwrap();
+        quote.report_data = hex::decode(data).unwrap();
+        report.reported_quote_data = data.into();
+        report.evidence.nonce = case["nonce"].as_str().unwrap().into();
+        report.evidence.signer = SigningIdentity {
+            signing_algo: serde_json::from_value(case["algorithm"].clone()).unwrap(),
+            signing_address: case["report"]["signing_address"].as_str().unwrap().into(),
+        };
+        report.signing_public_key = case["report"]["signing_public_key"]
+            .as_str()
+            .map(str::to_owned);
+        report.spki_fingerprint = case["tls"].as_str().map(str::to_owned);
+
+        let binding = GatewayClientBinding {
+            nonce: report.evidence.nonce.clone(),
+            spki_fingerprint: report.spki_fingerprint.clone(),
+        };
+        let verifier = FixtureIntelCpuVerifier(quote);
+        let verifiers = || AttestationVerifiers {
+            cpu: CpuVerifiers {
+                intel: Some(&verifier),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let verified = verify_gateway_attestation(&report, &binding, None, verifiers())
+            .await
+            .unwrap();
+
+        report.signing_public_key = Some("00".into());
+        assert!(
+            verify_gateway_attestation(&report, &binding, None, verifiers())
+                .await
+                .is_err()
+        );
+
+        let mut receipt = CompletionSignature {
+            signer: report.evidence.signer,
+            kind: CompletionSignatureKind::Gateway,
+            signed_text: case["receipt"]["text"].as_str().unwrap().into(),
+            signature: case["receipt"]["signature"].as_str().unwrap().into(),
+        };
+        verify_gateway_response(&[1], &[2], (&receipt, "id"), &verified).unwrap();
+        assert!(verify_gateway_response(&[1], &[2], &receipt, &verified).is_err());
+        assert!(verify_gateway_response(&[1], &[2], (&receipt, "other"), &verified).is_err());
+        assert!(verify_gateway_response(&[1], &[3], (&receipt, "id"), &verified).is_err());
+
+        receipt.kind = CompletionSignatureKind::ProviderTee;
+        assert!(verify_gateway_response(&[1], &[2], (&receipt, "id"), &verified).is_err());
     }
 }

@@ -271,6 +271,33 @@ async def test_system_one_retry_uses_transport_http_decisions(monkeypatch):
     assert len(gateway.requests) == 2
 
 
+async def test_system_one_rechecks_golden_before_retry(monkeypatch):
+    gateway = DecisionGateway(kind='provider_tee')
+    gateway.response_fault = 'status'
+    gateway.install(monkeypatch)
+
+    def verify(_, models):
+        assert models
+        if gateway.requests:
+            raise RuntimeError('revoked')
+        return {
+            'schema_version': 1,
+            'digest': 'ab' * 32,
+            'published_at': '2025-02-01T00:00:00Z',
+            'gateway': {'boot': 'verified', 'mr_kms': 'verified'},
+            'models': [{'boot': 'verified', 'mr_kms': 'verified'} for _ in models],
+        }
+
+    async with gateway.client(
+        e2ee=False, max_retries=1, golden_measurements=verify
+    ) as client:
+        with pytest.raises(RuntimeError, match='revoked'):
+            await client.send(
+                httpx.Request('POST', client.base_url + 'systemone', json=REQUEST)
+            )
+    assert len(gateway.requests) == 1
+
+
 async def test_clear_response_cache_allows_reusing_decision_id(monkeypatch):
     gateway = DecisionGateway()
     gateway.install(monkeypatch)
@@ -782,3 +809,27 @@ async def test_typesafe_images_sent_as_json_and_box_receipt_verified(monkeypatch
         '<photo>': {'type': 'image', 'format': 'jpeg', 'data_base64': jpeg},
     }
     assert len(gateway.requests) == 1
+
+
+@pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
+async def test_system_one_rejects_ml_dsa_before_inference(monkeypatch, algorithm):
+    pytest.importorskip('nearai_inference_sdk.core.pq_e2ee_v4')
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(
+        e2ee=False, e2ee_version=4, signing_algo=algorithm
+    ) as client:
+        with pytest.raises(ApiError) as failed:
+            await client.system_one(**REQUEST)
+        assert failed.value.failure.code == 'api.invalid_input'
+        with pytest.raises(ApiError) as legacy:
+            await client.systemone.create(REQUEST)
+        assert legacy.value.failure.code == 'api.invalid_input'
+        with pytest.raises(ApiError) as raw:
+            await client.send(
+                httpx.Request(
+                    'POST', httpx.URL(client.base_url).join('systemone'), json=REQUEST
+                )
+            )
+        assert raw.value.failure.code == 'api.invalid_input'
+    assert not gateway.requests

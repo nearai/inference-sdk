@@ -2,7 +2,12 @@ import * as v from 'valibot';
 import type { ComposeManagerAction } from './types/compose-manager';
 
 /** Values accepted at external HTTP, adapter, and signed-byte boundaries. */
-const SigningAlgoValues = ['ecdsa', 'ed25519'] as const;
+const SigningAlgoValues = [
+  'ecdsa',
+  'ed25519',
+  'ml-dsa-65',
+  'ml-dsa-87',
+] as const;
 const CompletionSignatureKindValues = ['provider_tee', 'gateway'] as const;
 const TcbStatusValues = [
   'UpToDate',
@@ -18,7 +23,6 @@ const TcbStatusValues = [
 ] as const;
 
 export const SigningAlgoSchema = v.picklist(SigningAlgoValues);
-
 export const TcbStatusSchema = v.picklist(TcbStatusValues);
 
 function isUint8Array(value: unknown): boolean {
@@ -200,6 +204,14 @@ export const TdxQuoteVerificationResultSchema = objectSchema({
   reportData: Uint8ArraySchema,
   mrConfigId: Uint8ArraySchema,
   rtMr3: Uint8ArraySchema,
+  bootMeasurements: v.optional(
+    objectSchema({
+      mrTd: Uint8ArraySchema,
+      rtMr0: Uint8ArraySchema,
+      rtMr1: Uint8ArraySchema,
+      rtMr2: Uint8ArraySchema,
+    }),
+  ),
 });
 
 export const CloudApiTcbInfoSchema = objectSchema({
@@ -215,6 +227,7 @@ const CloudApiTcbInfoJsonSchema = v.pipe(
 export const CloudApiInfoSchema = objectSchema({
   // Cloud API has returned this field both as an object and as a JSON string.
   // Decode either wire form into the same object before domain mapping.
+  vm_config: v.optional(v.unknown()),
   tcb_info: v.union([CloudApiTcbInfoSchema, CloudApiTcbInfoJsonSchema]),
 });
 
@@ -289,7 +302,7 @@ const CloudApiAttestationEntries = {
   report_data: OptionalCloudApiStringSchema,
 };
 
-const CloudApiModelAttestationEntries = {
+export const CloudApiModelAttestationSchema = objectSchema({
   ...CloudApiAttestationEntries,
   intel_quote: v.optional(v.string()),
   event_log: v.optional(AttestationEventLogSchema),
@@ -298,38 +311,13 @@ const CloudApiModelAttestationEntries = {
   key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
   signing_public_key: OptionalCloudApiStringSchema,
-};
-
-export const CloudApiModelAttestationSchema = objectSchema({
-  ...CloudApiModelAttestationEntries,
+  encryption_public_key: OptionalCloudApiStringSchema,
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
-});
-
-const DirectApiModelAttestationEntries = {
-  ...CloudApiModelAttestationEntries,
-  model_name: v.pipe(v.string(), v.minLength(1)),
-  info: objectSchema({
-    tcb_info: v.union([CloudApiTcbInfoSchema, CloudApiTcbInfoJsonSchema]),
-    instance_id: OptionalCloudApiStringSchema,
-  }),
-};
-
-export const DirectApiModelAttestationSchema = objectSchema(
-  DirectApiModelAttestationEntries,
-);
-
-export const DirectApiAttestationReportSchema = objectSchema({
-  ...DirectApiModelAttestationEntries,
-  compose_manager_attestation: OptionalComposeManagerAttestationSchema,
-  all_attestations: v.pipe(
-    v.array(DirectApiModelAttestationSchema),
-    v.minLength(1),
-  ),
-  ohttp_attestation: OptionalOhttpAttestationSchema,
 });
 
 export const CloudApiGatewayAttestationSchema = objectSchema({
   ...CloudApiAttestationEntries,
+  signing_public_key: OptionalCloudApiStringSchema,
   report_data: v.string(),
 });
 
@@ -399,19 +387,6 @@ export const CloudApiCompletionSignatureResponseSchema = objectSchema({
 
 export const CloudApiCompletionSignatureResultSchema = v.union([
   CloudApiCompletionSignatureResponseSchema,
-  CloudApiUnavailableSignatureResponseSchema,
-]);
-
-export const DirectApiCompletionSignatureResultSchema = v.union([
-  objectSchema({
-    text: v.string(),
-    signature: v.string(),
-    signing_address: v.string(),
-    signing_algo: SigningAlgoSchema,
-    // Direct provider signatures do not carry a kind discriminator. An
-    // explicit Gateway discriminator must not be silently reinterpreted.
-    signature_kind: v.optional(v.literal('provider_tee')),
-  }),
   CloudApiUnavailableSignatureResponseSchema,
 ]);
 

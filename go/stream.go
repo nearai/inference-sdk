@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -260,6 +261,27 @@ func replaceSSEData(record, encoded []byte) []byte {
 
 // DecryptSSE streams protocol fields while retaining SSE controls. It owns source.
 func (p *PreparedE2EEChatRequest) DecryptSSE(source io.ReadCloser) io.ReadCloser {
+	if p.pq != nil {
+		x := *p.pq
+		return pqResponseStream(source, func(wire io.Reader, out io.Writer) error {
+			if !x.stream {
+				return invalidCiphertext()
+			}
+			limited := &io.LimitedReader{R: wire, N: (64 << 20) + 1}
+			_, err := x.decode(limited, func(event json.RawMessage) error {
+				_, err := fmt.Fprintf(out, "data: %s\n\n", event)
+				return err
+			})
+			if err != nil {
+				return err
+			}
+			if limited.N == 0 {
+				return invalidCiphertext()
+			}
+			_, err = io.WriteString(out, "data: [DONE]\n\n")
+			return err
+		})
+	}
 	dec, fin := p.newSSEDecryptor()
 	return &sseReader{
 		source:     source,

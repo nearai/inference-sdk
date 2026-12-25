@@ -19,9 +19,13 @@
 
 ## Why NEAR AI Inference SDK?
 
-Use Chat Completions, Embeddings, Responses, Messages or System One on NEAR AI Cloud.
-The SDK verifies deployments before inference and lets you check signed receipts
-against the exact request and response bytes.
+Use Chat Completions, Embeddings, Responses, Messages, or System One on
+NEAR AI Cloud. Supported Chat and embeddings models offer built-in
+**end-to-end encryption (E2EE)**.
+
+The client verifies deployments before inference and reuses that verification
+across requests. After inference, you can check the response signature against
+the exact request and response bytes.
 
 ## SDKs and installation
 
@@ -38,10 +42,10 @@ See each language guide for runtime requirements and configuration.
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and
    model evidence when supported. Required verification failures stop the request.
-2. **Send the request.** Use end-to-end encryption (E2EE) for supported Chat
-   and Embeddings models, or OHTTP to encrypt requests to the Gateway.
-3. **Check the receipt** if the response includes one. For streaming responses,
-   finish reading the stream first.
+2. **Send the request.** Enable E2EE to encrypt Chat or embeddings
+   payloads for the model, or OHTTP to encrypt supported requests to the Gateway.
+3. **Verify the response.** Use the SDK's response verification before using the
+   answer. For streaming, consume the entire stream first.
 
 A `provider_tee` receipt is signed by an attested model signer. A `gateway`
 receipt is signed by an attested Gateway signer.
@@ -54,12 +58,6 @@ key. Default mode verifies all reports and uses the first eligible key.
 A stale key or `ephemeral_replica_unavailable` switches the next attempt to
 another verified key. Ordinary rate limits keep the current key. The SDK refreshes
 evidence when it runs out of keys or the session expires (one hour by default).
-
-Direct model clients are experimental. See the guides for
-[TypeScript](./js/docs/verification-guide.md#use-a-direct-model-endpoint),
-[Python](./py/docs/verification-guide.md#direct-model-endpoints),
-[Rust](./rs/docs/verification-guide.md#experimental-direct-endpoints), and
-[Go](./go/docs/verification-guide.md#experimental-direct-endpoints).
 
 ### AMD model attestation
 

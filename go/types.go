@@ -18,6 +18,8 @@ type SigningAlgo string
 const (
 	Ed25519 SigningAlgo = "ed25519"
 	ECDSA   SigningAlgo = "ecdsa"
+	MLDSA65 SigningAlgo = "ml-dsa-65"
+	MLDSA87 SigningAlgo = "ml-dsa-87"
 )
 
 type SigningIdentity struct {
@@ -25,6 +27,7 @@ type SigningIdentity struct {
 	SigningAddress string      `json:"signingAddress"`
 }
 type Attestation struct {
+	VMConfig                  string
 	ComposeManagerAttestation *ComposeManagerAttestation
 	Nonce                     string
 	Signer                    SigningIdentity
@@ -34,6 +37,7 @@ type Attestation struct {
 	AppCompose                string
 	ReportedQuoteData         string
 	SigningPublicKey          string
+	EncryptionPublicKey       string
 	NvidiaPayload             *string
 	SPKIFingerprint           string
 	ModelName                 string
@@ -60,10 +64,8 @@ type FetchedGatewayAttestation struct {
 	OHTTPAttestation *OHTTPAttestation
 }
 type FetchedModelAttestations struct {
-	Attestations       []Attestation
-	ClientBinding      ClientBinding
-	ServingAttestation *Attestation
-	OHTTPAttestation   *OHTTPAttestation
+	Attestations  []Attestation
+	ClientBinding ClientBinding
 }
 type ModelMetadata struct {
 	ModelID              string `json:"model_id"`
@@ -76,13 +78,20 @@ type CompletionSignature struct {
 	Signature  string          `json:"signature"`
 	Signer     SigningIdentity `json:"signer"`
 }
+
+// TDXBootMeasurements holds the verified TDX boot registers.
+type TDXBootMeasurements struct {
+	MRTD, RTMR0, RTMR1, RTMR2 []byte
+}
+
 type QuoteVerificationResult struct {
+	BootMeasurements              TDXBootMeasurements
 	TCBStatus                     string
 	AdvisoryIDs                   []string
 	DebugEnabled                  bool
 	ReportData, MRConfigID, RTMR3 []byte
 }
-type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement string }
+type RuntimeMeasurements struct{ OSImageHash, ComposeHash, SNPLaunchMeasurement, AppID, MRKMS, InstanceID string }
 type MeasuredDeployment struct {
 	ComposeManager      *VerifiedComposeManagerAttestation
 	AppCompose          string
@@ -146,6 +155,7 @@ type VerificationOptions struct {
 	GPUVerifier GPUEvidenceVerifier
 }
 type VerifiedAttestation struct {
+	BootMeasurements TDXBootMeasurements
 	// Report is the original decoded attestation for read-only inspection.
 	Report                Attestation
 	Signer                SigningIdentity
@@ -155,19 +165,22 @@ type VerifiedAttestation struct {
 	DeploymentProvenance  string
 	GPUEvidence           string
 	SigningPublicKey      string
+	ModelKeyID            string
 	SPKIFingerprint       string
 	ModelName, InstanceID string
 }
 
-// VerifyOptions controls how VerifyWithOptions uses the model's cached attestation.
+// VerifyOptions controls how VerifyWithOptions uses cached verification data.
 type VerifyOptions struct {
+	// Refresh this model's attestation even while its cached session is valid.
 	ForceRefresh bool
 }
 
 type AttestationVerificationResult struct {
-	Gateway    *VerifiedAttestation
-	Models     []VerifiedAttestation
-	VerifiedAt time.Time
+	goldenMeasurements *goldenMeasurementsResult
+	Gateway            *VerifiedAttestation
+	Models             []VerifiedAttestation
+	VerifiedAt         time.Time
 }
 type VerifiedCompletionResult struct {
 	ID string
@@ -175,7 +188,7 @@ type VerifiedCompletionResult struct {
 	CompletionID  string
 	SignatureKind string
 	Signature     CompletionSignature
-	// Attestation contains Gateway evidence for gateway receipts and is nil for Direct.
+	// Attestation contains Gateway evidence for gateway receipts.
 	// For provider_tee receipts, this field holds the report selected for the request
 	// key. Its use for model receipts is deprecated. Use Attestations instead.
 	Attestation *VerifiedAttestation
@@ -187,8 +200,8 @@ type VerifiedCompletionResult struct {
 // ClientOptions configures evidence retrieval. HTTPClient is borrowed, never closed.
 // A custom transport is part of the trust boundary and must perform normal TLS verification.
 type ClientOptions struct {
-	// API Key is optional. Gateway and direct reports omit authentication;
-	// model reports through the Gateway use it for organization access.
+	// APIKey is optional. Gateway reports omit authentication.
+	// Model reports use it for organization access.
 	APIKey     string
 	BaseURL    string
 	Headers    http.Header
@@ -225,11 +238,7 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification VerificationOptions
 	ModelVerification   VerificationOptions
-	DeploymentPolicy    func(context.Context, string, MeasuredDeployment) error
-}
-
-type VerifiedDirectModelAttestations struct {
-	ServingAttestation VerifiedAttestation
-	Attestations       []VerifiedAttestation
-	SPKIFingerprints   []string
+	// goldenMeasurements requires Gateway and model evidence. Nil disables this check.
+	goldenMeasurements goldenMeasurementsVerifier
+	DeploymentPolicy   func(context.Context, string, MeasuredDeployment) error
 }

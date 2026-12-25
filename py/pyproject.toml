@@ -32,6 +32,9 @@ dependencies = [
     "wasmtime>=51.0.0",
 ]
 
+[project.optional-dependencies]
+pq = ["cryptography>=50.0.2"]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0.0",

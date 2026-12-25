@@ -14,7 +14,6 @@ async fn main() -> Result<()> {
         ohttp: ohttp(),
         ..Default::default()
     })?;
-    client.verify(&model).await?;
 
     let result = client
         .create_embedding(json!({
@@ -23,6 +22,10 @@ async fn main() -> Result<()> {
             "encoding_format": "float",
         }))
         .await?;
+    if let Some(id) = result["id"].as_str() {
+        let receipt = client.verify_response(id).await?;
+        println!("Verified {:?} response.", receipt.signature_kind());
+    }
     for item in result["data"].as_array().ok_or("missing embedding data")? {
         let vector = item["embedding"].as_array().ok_or("missing vector")?;
         println!("Embedding {}: {} dimensions", item["index"], vector.len());

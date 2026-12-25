@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 from dataclasses import replace
+from functools import partial
+from pathlib import Path
 
 import httpx
 import pytest
@@ -24,18 +27,19 @@ from nearai_inference_sdk import (
     ModelAttestationVerifiers,
     ModelVerificationOptions,
 )
-from nearai_inference_sdk.core import cloud_api
+from nearai_inference_sdk.core import cloud_api, e2ee_v4
 from nearai_inference_sdk.core.e2ee import (
     EcdsaE2eeClientKeyPair,
     Ed25519E2eeClientKeyPair,
     build_e2ee_request_aad,
+    decrypt_e2ee_bytes_with_shared_secret,
     decrypt_e2ee_text,
     e2ee_field_aad,
     encrypt_e2ee_text,
 )
 from nearai_inference_sdk.utils.fetch import FetchResponse
 
-from .attestation import APP_COMPOSE, TLS_FINGERPRINT, create_model_quote
+from .attestation import APP_COMPOSE, TLS_FINGERPRINT, create_model_quote, runtime_log
 
 BASE_URL = 'https://gateway.test/v1/'
 MODEL = 'test-model'
@@ -52,6 +56,34 @@ class ChunkStream(httpx.AsyncByteStream):
             if self.tail_gate is not None and index == len(self.chunks) - 1:
                 await self.tail_gate.wait()
             yield chunk
+
+
+def _v4_chat_response(completion, encrypt, stream: bool) -> bytes:
+    if not stream:
+        encrypted = encrypt(
+            completion,
+            frame_kind=e2ee_v4.E2EE_V4_FRAME_KIND_RESPONSE,
+            chunk_seq=0,
+            is_final=True,
+        )
+        return json.dumps({'encrypted_response': encrypted}).encode()
+
+    event = encrypt(
+        completion,
+        frame_kind=e2ee_v4.E2EE_V4_FRAME_KIND_STREAM_EVENT,
+        chunk_seq=0,
+        is_final=False,
+    )
+    end = encrypt(
+        {'chunk_count': 1},
+        frame_kind=e2ee_v4.E2EE_V4_FRAME_KIND_STREAM_END,
+        chunk_seq=1,
+        is_final=True,
+    )
+    return b''.join(
+        f'data: {json.dumps(record)}\r\n\r\n'.encode()
+        for record in ({'encrypted_event': event}, {'encrypted_end': end})
+    )
 
 
 class Gateway:
@@ -107,6 +139,25 @@ class Gateway:
                 public_key=self.public_key, private_key=private_key
             )
 
+    def bind_gateway_key(self, report, algorithm: str, public: bytes):
+        tls = report.get('tls_cert_fingerprint')
+        digest = hashlib.sha512(
+            b'nearai-gateway-key-v1\0'
+            + algorithm.encode()
+            + b'\0'
+            + public
+            + (b'\x01' + bytes.fromhex(tls) if tls else b'\0')
+            + bytes.fromhex(report['request_nonce'])
+        ).digest()
+        quote = report['intel_quote']
+        self.quotes[quote] = replace(self.quotes[quote], report_data=digest)
+        report.update(
+            signing_algo=algorithm,
+            signing_public_key=public.hex(),
+            signing_address=hashlib.sha512(public).hexdigest(),
+            report_data=digest.hex(),
+        )
+
     def attestation(self, nonce: str):
         quote_id = f'{len(self.quotes) + 1:02x}'
         quote = create_model_quote(signing_address=self.address)
@@ -123,17 +174,32 @@ class Gateway:
             'signing_public_key': self.public_key,
             'intel_quote': quote_id,
             'report_data': quote.report_data.hex(),
-            'event_log': [
-                {
-                    'digest': '00' * 48,
-                    'imr': 3,
-                    'event_type': 0,
-                    'event': 'compose-hash',
-                    'event_payload': 'beef',
-                }
-            ],
+            'event_log': runtime_log(('system-ready', ''))[0],
             'info': {'tcb_info': {'app_compose': APP_COMPOSE}},
         }
+
+    def _open_v4_chat(self, request, envelope):
+        reply_key = E2eeModelKey(
+            signing_algo=self.signing_algo,
+            public_key=request.headers['x-client-pub-key'],
+        )
+        aad = e2ee_v4.build_e2ee_v4_request_aad(
+            reply_key, request.url.path, envelope['model'], envelope['stream']
+        )
+        frame, secret = decrypt_e2ee_bytes_with_shared_secret(
+            envelope['encrypted_request'], self.encryption_key, 'encrypted_request', aad
+        )
+        decoded = e2ee_v4.decode_e2ee_v4_request_frame(frame)
+        encrypt = partial(
+            e2ee_v4.encrypt_e2ee_v4_blob,
+            reply_key=reply_key,
+            request_shared_secret=secret,
+            request_nonce=decoded.request_nonce,
+            response_salt=secrets.token_bytes(e2ee_v4.E2EE_V4_RESPONSE_SALT_BYTES),
+            endpoint_path=request.url.path,
+            outer_stream=envelope['stream'],
+        )
+        return json.loads(decoded.inner_json_bytes), encrypt
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
         if (
@@ -177,6 +243,13 @@ class Gateway:
                 self.quotes[report['intel_quote']] = quote
                 report['report_data'] = quote.report_data.hex()
                 report['tls_cert_fingerprint'] = TLS_FINGERPRINT
+            algorithm = request.url.params.get('signing_algo')
+            if algorithm in ('ml-dsa-65', 'ml-dsa-87'):
+                fixtures = Path(__file__).resolve().parents[3] / 'test-fixtures'
+                keys = json.loads((fixtures / 'pq-gateway.json').read_text())
+                key = next(k for k in keys if k['algorithm'] == algorithm)
+                public = bytes.fromhex(key['report']['signing_public_key'])
+                self.bind_gateway_key(report, algorithm, public)
             return httpx.Response(200, json={'gateway_attestation': report})
 
         if request.url.path.startswith('/v1/signature/'):
@@ -189,7 +262,13 @@ class Gateway:
         assert request.url.path == '/v1/chat/completions'
         self.completion_requests.append(request)
         body = json.loads(request.content)
-        client_key = request.headers.get('x-client-pub-key')
+        encrypt_v4 = None
+        client_key = None
+        if request.headers.get('x-encryption-version') == '4':
+            body, encrypt_v4 = self._open_v4_chat(request, body)
+        else:
+            client_key = request.headers.get('x-client-pub-key')
+
         content = body['messages'][0]['content']
         if client_key:
             aad = e2ee_field_aad(
@@ -229,16 +308,25 @@ class Gateway:
                     'finish_reason': 'stop',
                 }
             ]
+
+        if encrypt_v4 is not None:
+            response_bytes = _v4_chat_response(
+                completion, encrypt_v4, body.get('stream', False)
+            )
+        elif body.get('stream'):
             # A multiline CRLF event exercises both decryption and receipt capture.
             text = json.dumps(completion)
             first, rest = text.split(',', 1)
             response_bytes = f'data: {first},\r\ndata: {rest}\r\n\r\n'.encode()
+        else:
+            response_bytes = json.dumps(completion).encode()
+
+        if body.get('stream'):
             response_bytes += b'data: [DONE]\r\n\r\n'
             if self.tail_gate is not None:
                 response_bytes += b': signed trailing bytes\r\n\r\n'
             content_type = 'text/event-stream'
         else:
-            response_bytes = json.dumps(completion).encode()
             content_type = 'application/json'
         if self.chat_body is not None:
             completion_id, response_bytes = 'chat-1', self.chat_body
@@ -286,7 +374,11 @@ class Gateway:
             return FetchResponse(
                 status=response.status_code,
                 body=response.content,
-                peer_spki_fingerprint=self.peer_spki_fingerprint,
+                peer_spki_fingerprint=(
+                    self.peer_spki_fingerprint
+                    if kwargs.get('_capture_peer_spki')
+                    else None
+                ),
             )
 
         monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
@@ -323,8 +415,11 @@ class Gateway:
                 ),
             ),
         )
-        return InferenceClient(
+        golden = options.pop('golden_measurements', None)
+        client = InferenceClient(
             api_key,
             base_url=BASE_URL,
             **options,
         )
+        client._golden = golden
+        return client

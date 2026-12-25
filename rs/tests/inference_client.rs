@@ -1,5 +1,3 @@
-#[path = "inference/direct.rs"]
-mod direct;
 #[path = "inference/embeddings.rs"]
 mod embeddings;
 #[path = "support/inference.rs"]
@@ -33,7 +31,7 @@ use std::{
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[tokio::test]
-async fn clients_propagate_custom_amd_rejection_without_falling_back() {
+async fn client_propagates_custom_amd_rejection_without_falling_back() {
     struct RejectAmd;
     #[async_trait]
     impl AmdCpuVerifier for RejectAmd {
@@ -45,69 +43,43 @@ async fn clients_propagate_custom_amd_rejection_without_falling_back() {
             Err(VerificationError::DebugEnabled)
         }
     }
-    for direct in [false, true] {
-        let (_server, _, mut options) = setup(Fixture {
-            direct,
-            snp: true,
-            ..Default::default()
-        })
-        .await;
-        options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
-        let error = if direct {
-            DirectInferenceClient::with_options(options.into())
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap_err()
-        } else {
-            InferenceClient::with_options(options)
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap_err()
-        };
-        assert_eq!(error.code(), "policy.debug_enabled");
-    }
+    let (_server, _, mut options) = setup(Fixture {
+        snp: true,
+        ..Default::default()
+    })
+    .await;
+    options.model_verification.cpu.amd = Some(Arc::new(RejectAmd));
+    let error = InferenceClient::with_options(options)
+        .unwrap()
+        .verify("vendor/model")
+        .await
+        .unwrap_err();
+    assert_eq!(error.code(), "policy.debug_enabled");
 }
 
 #[tokio::test]
-async fn clients_use_the_configured_nvidia_verifier_for_each_model_report() {
-    for direct in [false, true] {
-        let (_server, _, mut options) = setup(Fixture {
-            direct,
-            nvidia: true,
-            extra_model: true,
-            ..Default::default()
-        })
-        .await;
-        options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
-        options.model_verification.policy = Some(ModelAttestationPolicy {
-            gpu_evidence: GpuEvidenceRequirement::Required,
-            ..Default::default()
-        });
-        let reports = if direct {
-            DirectInferenceClient::with_options(options.into())
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap()
-                .attestations
-                .into_iter()
-                .map(|report| report.attestation)
-                .collect()
-        } else {
-            InferenceClient::with_options(options)
-                .unwrap()
-                .verify("vendor/model")
-                .await
-                .unwrap()
-                .models
-        };
-        assert_eq!(reports.len(), 2);
-        assert!(reports
-            .iter()
-            .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
-    }
+async fn client_uses_the_configured_nvidia_verifier_for_each_model_report() {
+    let (_server, _, mut options) = setup(Fixture {
+        nvidia: true,
+        extra_model: true,
+        ..Default::default()
+    })
+    .await;
+    options.model_verification.gpu.nvidia = Some(Arc::new(support::FixtureGpuVerifier));
+    options.model_verification.policy = Some(ModelAttestationPolicy {
+        gpu_evidence: GpuEvidenceRequirement::Required,
+        ..Default::default()
+    });
+    let reports = InferenceClient::with_options(options)
+        .unwrap()
+        .verify("vendor/model")
+        .await
+        .unwrap()
+        .models;
+    assert_eq!(reports.len(), 2);
+    assert!(reports
+        .iter()
+        .all(|report| report.gpu_evidence == GpuEvidenceStatus::Verified));
 }
 
 #[derive(serde::Deserialize)]
@@ -489,14 +461,29 @@ async fn gateway_verification_precedes_authenticated_requests() {
             Quote.verify(quote).await
         }
     }
-    for reject in [false, true] {
+    for (reject, pq) in [(false, false), (true, false), (true, true)] {
         let (server, fixture, mut options) = setup(Fixture::default()).await;
         let server = Arc::new(server);
         options.gateway_verification.cpu.intel = Some(Arc::new(CheckingGateway {
             server: server.clone(),
             reject,
         }));
+        if pq {
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.signing_algo = SigningAlgo::MlDsa65;
+        }
         let client = InferenceClient::with_options(options).unwrap();
+        if pq {
+            let result = client
+                .create_chat_completion(json!({"model":"vendor/model"}))
+                .await;
+
+            assert_eq!(result.unwrap_err().code(), "policy.debug_enabled");
+            assert_eq!(server.received_requests().await.unwrap().len(), 1);
+            continue;
+        }
+
         let result = client.verify("vendor/model").await;
         if reject {
             assert_eq!(result.unwrap_err().code(), "policy.debug_enabled");
@@ -505,6 +492,31 @@ async fn gateway_verification_precedes_authenticated_requests() {
             result.unwrap();
             assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
         }
+    }
+}
+
+#[tokio::test]
+async fn encrypted_ml_dsa_rejects_a_classical_gateway_before_model_requests() {
+    for signing_algo in [SigningAlgo::MlDsa65, SigningAlgo::MlDsa87] {
+        let (server, _, mut options) = setup(Fixture::default()).await;
+        options.e2ee = true;
+        options.e2ee_version = E2eeVersion::V4;
+        options.signing_algo = signing_algo;
+        let client = InferenceClient::with_options(options).unwrap();
+
+        let failure = client.verify("vendor/model").await.unwrap_err();
+        let requests = server.received_requests().await.unwrap();
+
+        assert_eq!(failure.code(), "signature.signer_mismatch");
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].headers.contains_key("authorization"));
+
+        let query = requests[0]
+            .url
+            .query_pairs()
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(query["signing_algo"], signing_algo.to_string());
+        assert!(!query.contains_key("model"));
     }
 }
 
@@ -643,6 +655,55 @@ async fn incognito_requires_explicitly_valid_metadata_and_rejects_model_policy()
         "policy.model_attestation_required"
     );
 }
+
+/* Golden Measurements is only available to unit tests.
+#[tokio::test]
+async fn golden_requires_model_attestation_for_builtin_and_custom_verifiers() {
+    struct Unreachable;
+
+    #[async_trait]
+    impl GoldenMeasurementsVerifier for Unreachable {
+        async fn verify(
+            &self,
+            _: &VerifiedGatewayAttestation,
+            _: &[VerifiedModelAttestation],
+        ) -> Result<GoldenMeasurementsResult, VerificationError> {
+            panic!("Golden verifier must not receive Gateway-only evidence")
+        }
+    }
+
+    // Keep the built-in verifier's parallel catalog request local.
+    let catalog = MockServer::start().await;
+    let built_in =
+        DefaultGoldenMeasurementsVerifier::from_url(catalog.uri(), Duration::ZERO).unwrap();
+    let verifiers: [Arc<dyn GoldenMeasurementsVerifier>; 2] =
+        [Arc::new(built_in), Arc::new(Unreachable)];
+    for verifier in verifiers {
+        for (provider, supported) in [("external", true), ("vllm", false)] {
+            let (_server, fixture, mut options) = setup(Fixture {
+                metadata: Mutex::new(Some(json!({
+                    "metadata": {"providerType": provider, "attestationSupported": supported}
+                }))),
+                ..Default::default()
+            })
+            .await;
+            options.golden_measurements = Some(verifier.clone());
+            let client = InferenceClient::with_options(options).unwrap();
+            for error in [
+                client.verify("vendor/model").await.unwrap_err(),
+                client.create_chat_completion(body()).await.unwrap_err(),
+            ] {
+                assert_eq!(error.code(), "policy.model_attestation_required");
+            }
+            // Neither attempt may cache a Gateway-only session.
+            assert_eq!(fixture.gateway.load(Ordering::SeqCst), 2);
+            assert_eq!(fixture.model.load(Ordering::SeqCst), 0);
+            assert_eq!(fixture.chat.load(Ordering::SeqCst), 0);
+        }
+    }
+}
+*/
+
 #[tokio::test]
 async fn malformed_metadata_never_falls_back_to_incognito() {
     for metadata in [
@@ -1428,5 +1489,24 @@ async fn ephemeral_recovery_reuses_candidates_and_preserves_gateway_limits() {
             .collect();
         assert_eq!(pins.len(), 3);
         assert_eq!(pins[0] != pins[1], rotates);
+    }
+}
+
+#[test]
+fn ml_dsa_allows_plaintext_and_rejects_v3() {
+    for signing_algo in [SigningAlgo::MlDsa65, SigningAlgo::MlDsa87] {
+        let options = InferenceClientOptions {
+            signing_algo,
+            ..Default::default()
+        };
+        assert!(InferenceClient::with_options(options).is_ok());
+
+        let options = InferenceClientOptions {
+            signing_algo,
+            e2ee: true,
+            e2ee_version: E2eeVersion::V3,
+            ..Default::default()
+        };
+        assert!(InferenceClient::with_options(options).is_err());
     }
 }

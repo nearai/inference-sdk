@@ -23,7 +23,7 @@ from utils.chat_output import RecordingStream, read_stream
 BASE_URL = (
     os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/').rstrip('/') + '/'
 )
-MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
+MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 SIGNING_ALGO = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
 
 
@@ -56,8 +56,7 @@ async def fetch_and_verify_model_attestations(
     if not fetched.attestations:
         raise RuntimeError('Gateway returned no model attestations')
 
-    # These are model reports fetched through the Gateway, not direct model TLS
-    # connections. Verify every report before choosing an encryption recipient.
+    # Verify every report before choosing an encryption recipient.
     model_attestations = []
     for attestation in fetched.attestations:
         verified = await verify_model_attestation(
@@ -187,6 +186,7 @@ async def main() -> None:
         model_attestations = await fetch_and_verify_model_attestations(
             attestation_client
         )
+
         selected_model_attestation = find_model_attestation_for_encryption(
             model_attestations
         )

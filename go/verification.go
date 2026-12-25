@@ -48,10 +48,15 @@ func verifyReportDataClaim(claimedReportData string, authenticatedReportData []b
 	return nil
 }
 
-func unhex(s string) ([]byte, error) {
+func trimHexPrefix(s string) string {
 	if strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X") {
-		s = s[2:]
+		return s[2:]
 	}
+	return s
+}
+
+func unhex(s string) ([]byte, error) {
+	s = trimHexPrefix(s)
 	if s == "" {
 		return nil, fmt.Errorf("empty hex")
 	}
@@ -87,7 +92,14 @@ func keccak(b []byte) []byte { h := sha3.NewLegacyKeccak256(); h.Write(b); retur
 
 func hashText(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+// ModelResponseContext contains the original route and 16-byte nonce
+// retained when sealing an encrypted request.
+type ModelResponseContext struct {
+	EndpointPath string
+	RequestNonce []byte
+}
+
+func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation, original ...ModelResponseContext) error {
 	var body map[string]json.RawMessage
 	err := json.Unmarshal(request, &body)
 	var model string
@@ -103,10 +115,48 @@ func VerifyModelResponse(request, response []byte, signature CompletionSignature
 			Cause:   err,
 		}
 	}
+	if attestation.Signer.SigningAlgo.isMLDSA() {
+		if len(original) != 1 || len(original[0].RequestNonce) != 16 {
+			return detail("input.invalid", "field", "requestNonce")
+		}
+		path, err := resolveV4EndpointPath(original[0].EndpointPath)
+		if err != nil || path != original[0].EndpointPath {
+			return detail("input.invalid", "field", "endpointPath")
+		}
+		var ciphertext string
+		if model != attestation.ModelName || len(attestation.ModelKeyID) != 130 || json.Unmarshal(body["encrypted_request"], &ciphertext) != nil || ciphertext == "" {
+			return failure("signature.payload_mismatch", nil)
+		}
+		var stream bool
+		if raw, ok := body["stream"]; ok && (bytes.Equal(raw, []byte("null")) || json.Unmarshal(raw, &stream) != nil) {
+			return failure("signature.payload_mismatch", nil)
+		}
+		if signature.Kind != "provider_tee" {
+			return failure("signature.kind_mismatch", nil)
+		}
+		if signature.Signer != attestation.Signer {
+			return failure("signature.signer_mismatch", nil)
+		}
+		record := pqRecord{Algorithm: string(attestation.Signer.SigningAlgo), Address: attestation.Signer.SigningAddress, PublicKey: attestation.SigningPublicKey}
+		if err := record.setTranscript(attestation.ModelKeyID, original[0].RequestNonce, path, model, stream, request, pqDigest(response)); err != nil {
+			return err
+		}
+		if record.Text != signature.SignedText {
+			return failure("signature.payload_mismatch", nil)
+		}
+		return record.verifySignature(signature.Signature)
+	}
 	return verifyResponse(signature, "provider_tee", model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
-func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+// VerifyGatewayResponse requires the original response ID for ML-DSA receipts.
+func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation, responseID ...string) error {
+	if attestation.Signer.SigningAlgo.isMLDSA() {
+		if len(responseID) != 1 || strings.TrimSpace(responseID[0]) == "" {
+			return detail("input.invalid", "field", "responseID")
+		}
+		return verifyGatewayReceipt(responseID[0], request, response, signature, attestation)
+	}
 	return verifyResponse(signature, "gateway", hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
@@ -181,7 +231,7 @@ func VerifyGatewayAttestation(ctx context.Context, a Attestation, b ClientBindin
 	if e != nil {
 		return v, e
 	}
-	if a.SPKIFingerprint != "" && !sameHex(a.SPKIFingerprint, b.SPKIFingerprint) {
+	if (a.SPKIFingerprint != "" || (a.Signer.SigningAlgo.isMLDSA() && b.SPKIFingerprint != "")) && !sameHex(a.SPKIFingerprint, b.SPKIFingerprint) {
 		return VerifiedAttestation{}, failure("binding.spki_fingerprint_mismatch", nil)
 	}
 	return v, nil
@@ -202,12 +252,9 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 		}
 		return verifyAttestationWithModel(ctx, a, b, o, false, b.ModelName)
 	}
-	return verifyAttestation(ctx, a, b, o, false)
-}
-
-// VerifyDirectModelAttestation authenticates an individual direct model report.
-// Its fingerprint is quote-bound but is not a claim about the observed TLS peer.
-func VerifyDirectModelAttestation(ctx context.Context, a Attestation, b ClientBinding, o VerificationOptions) (VerifiedAttestation, error) {
+	if b.SigningAlgo.isMLDSA() || a.Signer.SigningAlgo.isMLDSA() {
+		return VerifiedAttestation{}, failure("input.invalid", nil)
+	}
 	return verifyAttestation(ctx, a, b, o, false)
 }
 
@@ -218,7 +265,7 @@ func verifyAttestation(ctx context.Context, a Attestation, b ClientBinding, o Ve
 	return verifyAttestationWithModel(ctx, a, b, o, gateway, "")
 }
 
-func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]byte) [32]byte {
+func ephemeralModelBinding(key []byte, model string, algo SigningAlgo) [32]byte {
 	domain := "nearai-ephemeral-ed25519-model-key-v1\x00"
 	if algo == ECDSA {
 		domain = "nearai-ephemeral-ecdsa-model-key-v1\x00"
@@ -226,10 +273,6 @@ func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]
 	data := append([]byte(domain), key...)
 	data = binary.BigEndian.AppendUint32(data, uint32(len(model)))
 	data = append(data, model...)
-	if len(tls) > 0 && tls[0] != nil {
-		data = append(data, 1)
-		return sha256.Sum256(append(data, tls[0]...))
-	}
 	return sha256.Sum256(append(data, 0))
 }
 
@@ -242,9 +285,21 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	if !sameHex(a.Nonce, b.Nonce) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
-	signer, e := signingBytes(a.Signer)
-	if e != nil {
-		return v, e
+	pqGateway := gateway && a.Signer.SigningAlgo.isMLDSA()
+	pqModel := !gateway && ephemeralModel != "" && a.Signer.SigningAlgo.isMLDSA()
+	var signer []byte
+	if pqGateway {
+		if a.ReportedQuoteData == "" {
+			return v, failure("binding.report_data_mismatch", nil)
+		}
+		if b.SigningAlgo != "" && b.SigningAlgo != a.Signer.SigningAlgo {
+			return v, failure("signature.signer_mismatch", nil)
+		}
+	} else if !pqModel {
+		signer, e = signingBytes(a.Signer)
+		if e != nil {
+			return v, e
+		}
 	}
 	o.applyLegacyVerifiers()
 	var managerOptions *VerificationOptions
@@ -257,18 +312,17 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		managerOptions = &o
 	}
 	var q QuoteVerificationResult
-	var deployment MeasuredDeployment
+	var events runtimeEvidence
 	envelope := !gateway && a.DstackAttestation != ""
 	if envelope {
-		q, deployment.RuntimeMeasurements, e = verifyModelHardware(ctx, a, o)
-		deployment.AppCompose = a.AppCompose
+		q, events, e = verifyModelHardware(ctx, a, o)
 	} else {
 		q, e = verifyQuote(ctx, a.IntelQuote, o)
 	}
 	if e != nil {
 		return v, e
 	}
-	if !bytes.Equal(nonce, q.ReportData[32:]) {
+	if !pqGateway && !pqModel && !bytes.Equal(nonce, q.ReportData[32:]) {
 		return v, failure("binding.nonce_mismatch", nil)
 	}
 	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
@@ -277,7 +331,36 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 	binding := make([]byte, 32)
 	copy(binding, signer)
 	var publicKey []byte
-	if ephemeralModel != "" {
+	var modelKeyID string
+	if pqModel {
+		publicKey, e = hex.DecodeString(a.SigningPublicKey)
+		if e != nil || pqDigest(publicKey) != a.Signer.SigningAddress {
+			return v, failure("binding.model_public_key_mismatch", e)
+		}
+		encryption, err := hex.DecodeString(a.EncryptionPublicKey)
+		if err != nil {
+			return v, failure("binding.model_public_key_mismatch", err)
+		}
+		var tls []byte
+		if b.SPKIFingerprint != "" {
+			tls, err = hexSize(b.SPKIFingerprint, 32)
+			if err != nil {
+				return v, err
+			}
+		}
+		modelKeyID, e = verifyPQModelBinding(string(a.Signer.SigningAlgo), ephemeralModel, encryption, publicKey, nonce, tls, q.ReportData)
+		if e != nil {
+			return v, failure("binding.model_public_key_mismatch", e)
+		}
+	} else if pqGateway {
+		publicKey, e = hex.DecodeString(a.SigningPublicKey)
+		if e != nil {
+			return v, failure("binding.report_data_mismatch", e)
+		}
+		if err := verifyGatewayKeyBinding(a, publicKey, nonce, q.ReportData); err != nil {
+			return v, err
+		}
+	} else if ephemeralModel != "" {
 		publicKey, e = verifyAttestedPublicKey(a, signer)
 		if e != nil {
 			return v, e
@@ -292,29 +375,32 @@ func verifyAttestationWithModel(ctx context.Context, a Attestation, b ClientBind
 		h := sha256.Sum256(append(signer, fp...))
 		binding = h[:]
 	}
-	if !bytes.Equal(binding, q.ReportData[:32]) {
+	if !pqGateway && !pqModel && !bytes.Equal(binding, q.ReportData[:32]) {
 		return v, failure("binding.report_data_mismatch", nil)
 	}
 	if !envelope {
-		deployment, e = verifyDstackDeployment(a, q)
+		events, e = verifyDstackDeployment(a.AppCompose, a.EventLog, q)
 		if e != nil {
 			return v, e
 		}
 	}
 	v = VerifiedAttestation{
+		BootMeasurements:     q.BootMeasurements,
 		Report:               a,
 		Signer:               a.Signer,
 		TCBStatus:            q.TCBStatus,
 		AdvisoryIDs:          append([]string(nil), q.AdvisoryIDs...),
-		Deployment:           deployment,
+		Deployment:           MeasuredDeployment{AppCompose: a.AppCompose, RuntimeMeasurements: events.measurements()},
 		DeploymentProvenance: "not_checked",
 		SPKIFingerprint:      a.SPKIFingerprint,
 		ModelName:            a.ModelName,
 		InstanceID:           a.InstanceID,
 		SigningPublicKey:     hex.EncodeToString(publicKey),
+		ModelKeyID:           modelKeyID,
 	}
 	if managerOptions != nil && a.ComposeManagerAttestation != nil {
-		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, a.AppCompose, b.Nonce, *managerOptions)
+		model := modelBoot{appCompose: a.AppCompose, registers: q.BootMeasurements, events: events}
+		v.Deployment.ComposeManager, e = verifyComposeManager(ctx, *a.ComposeManagerAttestation, model, b.Nonce, *managerOptions)
 		if e != nil {
 			return VerifiedAttestation{}, e
 		}
@@ -385,16 +471,12 @@ func verifyAttestedPublicKey(a Attestation, signer []byte) ([]byte, error) {
 	return key, nil
 }
 
-func verifyDstackDeployment(a Attestation, q QuoteVerificationResult) (MeasuredDeployment, error) {
-	compose := sha256.Sum256([]byte(a.AppCompose))
+func verifyDstackDeployment(appCompose string, log json.RawMessage, q QuoteVerificationResult) (runtimeEvidence, error) {
+	compose := sha256.Sum256([]byte(appCompose))
 	if q.MRConfigID[0] != 1 || !bytes.Equal(q.MRConfigID[1:33], compose[:]) {
-		return MeasuredDeployment{}, failure("measurement.app_compose_mrconfigid_mismatch", nil)
+		return runtimeEvidence{}, failure("measurement.app_compose_mrconfigid_mismatch", nil)
 	}
-	measurements, err := replayEvents(a.EventLog, q.RTMR3)
-	if err != nil {
-		return MeasuredDeployment{}, err
-	}
-	return MeasuredDeployment{AppCompose: a.AppCompose, RuntimeMeasurements: measurements}, nil
+	return replayEvents(log, q.RTMR3, compose)
 }
 
 func runDeploymentVerifier(ctx context.Context, deployment MeasuredDeployment, verifier DeploymentVerifier) (string, error) {
@@ -407,8 +489,8 @@ func runDeploymentVerifier(ctx context.Context, deployment MeasuredDeployment, v
 	return "verified", nil
 }
 
-func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, error) {
-	var result RuntimeMeasurements
+func replayEvents(raw json.RawMessage, expected []byte, compose [32]byte) (runtimeEvidence, error) {
+	var result runtimeEvidence
 	var encoded string
 	if json.Unmarshal(raw, &encoded) == nil {
 		raw = []byte(encoded)
@@ -424,7 +506,9 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 		return result, failure("measurement.event_log_invalid", nil)
 	}
 	replay := make([]byte, 48)
-	count := 0
+	boot := true
+	hasEvents := false
+	seen := make(map[string]bool)
 	for _, entry := range entries {
 		if entry.IMR == nil || entry.Digest == nil {
 			return result, failure("measurement.event_log_invalid", nil)
@@ -432,44 +516,59 @@ func replayEvents(raw json.RawMessage, expected []byte) (RuntimeMeasurements, er
 		if *entry.IMR != 3 {
 			continue
 		}
-		count++
-		var digest []byte
-		if entry.Type == 0x08000001 {
-			var payload []byte
-			var e error
-			if entry.Payload != "" {
-				payload, e = unhex(entry.Payload)
-			}
-			if e != nil {
-				return result, failure("measurement.event_log_invalid", e)
-			}
-			data := make([]byte, 4)
-			binary.LittleEndian.PutUint32(data, entry.Type)
-			data = append(data, []byte(":"+entry.Event+":")...)
-			data = append(data, payload...)
-			h := sha512.Sum384(data)
-			digest = h[:]
-			if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest)) {
-				return result, failure("measurement.event_log_invalid", nil)
-			}
-			if entry.Event == "os-image-hash" {
-				result.OSImageHash = entry.Payload
-			}
-			if entry.Event == "compose-hash" {
-				result.ComposeHash = entry.Payload
-			}
-		} else {
-			var e error
-			digest, e = hexSize(*entry.Digest, 48)
-			if e != nil {
-				return result, failure("measurement.event_log_invalid", e)
-			}
+		hasEvents = true
+		if entry.Type != 0x08000001 || strings.Contains(entry.Event, ":") {
+			return result, failure("measurement.event_log_invalid", nil)
 		}
-		h := sha512.Sum384(append(replay, digest...))
+		payload, err := hex.DecodeString(trimHexPrefix(entry.Payload))
+		if err != nil {
+			return result, failure("measurement.event_log_invalid", err)
+		}
+		data := binary.LittleEndian.AppendUint32(nil, entry.Type)
+		data = append(data, ":"+entry.Event+":"...)
+		digest := sha512.Sum384(append(data, payload...))
+		if *entry.Digest != "" && !sameHex(*entry.Digest, hex.EncodeToString(digest[:])) {
+			return result, failure("measurement.event_log_invalid", nil)
+		}
+		h := sha512.Sum384(append(replay, digest[:]...))
 		replay = h[:]
+		if !boot {
+			continue
+		}
+		if seen[entry.Event] {
+			return result, failure("measurement.event_log_invalid", nil)
+		}
+		switch entry.Event {
+		case "system-ready":
+			boot = false
+		case "instance-id":
+			if len(payload) == 20 {
+				result.InstanceID = hex.EncodeToString(payload)
+			}
+		case "mr-kms":
+			result.MRKMS = &entry.Payload
+		case "app-id":
+			result.AppID = &entry.Payload
+		case "os-image-hash":
+			result.OSImageHash = &entry.Payload
+		case "compose-hash":
+			result.ComposeHash = entry.Payload
+		default:
+			continue
+		}
+		seen[entry.Event] = true
 	}
-	if count == 0 || !bytes.Equal(replay, expected) {
-		return result, failure("measurement.rtmr3_mismatch", nil)
+	if !hasEvents {
+		return result, detail("measurement.rtmr3_mismatch", "reason", "no_events")
+	}
+	if boot {
+		return result, detail("measurement.rtmr3_mismatch", "reason", "missing_system_ready")
+	}
+	if !bytes.Equal(replay, expected) {
+		return result, detail("measurement.rtmr3_mismatch", "reason", "replay_mismatch")
+	}
+	if seen["compose-hash"] && !sameHex(result.ComposeHash, hex.EncodeToString(compose[:])) {
+		return result, failure("measurement.app_compose_mrconfigid_mismatch", nil)
 	}
 	return result, nil
 }

@@ -20,8 +20,6 @@ from ..schemas import (
     CloudModelAttestationResponseSchema,
     CloudModelAttestationSchema,
     CloudUnavailableSignatureSchema,
-    DirectCompletionSignatureSchema,
-    DirectModelAttestationSchema,
     ModelMetadataResponseSchema,
     OhttpAttestationSchema,
 )
@@ -83,8 +81,13 @@ class _CloudApiJsonResponse:
     peer_spki_fingerprint: str | None
 
 
-class _ApiClient:
-    """Shared HTTP configuration and signature retrieval for both endpoint types."""
+class AttestationClient:
+    """Fetch Gateway evidence, model reports, metadata, and signatures.
+
+    ``http_client`` supplies the transport for model reports, metadata, and
+    completion signatures.
+    Gateway evidence uses the default transport to capture its own TLS peer.
+    """
 
     def __init__(
         self,
@@ -125,7 +128,7 @@ class _ApiClient:
             ),
             'completion_signature',
         )
-        return self._decode_signature(response.json)
+        return _decode_completion_signature(response.json)
 
     async def _get_json(
         self,
@@ -190,19 +193,6 @@ class _ApiClient:
             peer_spki_fingerprint=response.peer_spki_fingerprint,
         )
 
-    @staticmethod
-    def _decode_signature(value: object) -> CompletionSignature:
-        return _decode_completion_signature(value)
-
-
-class AttestationClient(_ApiClient):
-    """Fetch Gateway evidence, model reports, metadata, and signatures.
-
-    ``http_client`` supplies the transport for model reports, metadata, and
-    completion signatures.
-    Gateway evidence uses the default transport to capture its own TLS peer.
-    """
-
     async def fetch_model_metadata(self, model: str) -> ModelMetadata:
         """Read catalog capabilities; metadata alone is not model verification."""
 
@@ -236,6 +226,8 @@ class AttestationClient(_ApiClient):
                 'api.invalid_input',
                 {'field': 'key_mode', 'reason': 'unsupported_value'},
             )
+        if signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+            key_mode = 'ephemeral'
         if key_mode == 'ephemeral' and signing_algo is None:
             signing_algo = 'ed25519'
 
@@ -457,10 +449,9 @@ def _decode_gateway_attestation_report(value: object) -> GatewayAttestation:
 
 
 def _map_model_attestation(
-    raw: CloudModelAttestationSchema | DirectModelAttestationSchema, label: str
+    raw: CloudModelAttestationSchema, label: str
 ) -> ModelAttestation:
-    # Direct reports carry manager evidence only on the response envelope.
-    manager = getattr(raw, 'compose_manager_attestation', None)
+    manager = raw.compose_manager_attestation
     if raw.signing_public_key is not None:
         _api_hex_to_bytes(raw.signing_public_key, f'{label}.signing_public_key')
     return ModelAttestation(
@@ -470,11 +461,13 @@ def _map_model_attestation(
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,
+        vm_config=raw.info.vm_config if isinstance(raw.info.vm_config, str) else None,
         reported_quote_data=raw.report_data,
         nvidia_payload=raw.nvidia_payload,
         signing_public_key=raw.signing_public_key,
+        encryption_public_key=raw.encryption_public_key,
         reported_model_name=raw.model_name,
-        key_mode=raw.key_mode if isinstance(raw, CloudModelAttestationSchema) else None,
+        key_mode=raw.key_mode,
         compose_manager_attestation=(
             None
             if manager is None
@@ -497,11 +490,13 @@ def _map_gateway_attestation(
     ohttp_attestation: OhttpAttestation | None = None,
 ) -> GatewayAttestation:
     return GatewayAttestation(
+        signing_public_key=raw.signing_public_key,
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
         signer=_api_signer(raw.signing_algo, raw.signing_address, label),
         intel_quote=raw.intel_quote,
         event_log=raw.event_log,
         app_compose=raw.info.tcb_info.app_compose,
+        vm_config=raw.info.vm_config if isinstance(raw.info.vm_config, str) else None,
         spki_fingerprint=raw.tls_cert_fingerprint,
         reported_quote_data=raw.report_data,
         ohttp_attestation=ohttp_attestation,
@@ -528,12 +523,7 @@ def _map_ohttp_attestation(raw: OhttpAttestationSchema) -> OhttpAttestation:
     )
 
 
-def _decode_completion_signature(
-    value: object,
-    schema: type[
-        CloudCompletionSignatureSchema | DirectCompletionSignatureSchema
-    ] = CloudCompletionSignatureSchema,
-) -> CompletionSignature:
+def _decode_completion_signature(value: object) -> CompletionSignature:
     if isinstance(value, dict) and not (SIGNATURE_RESPONSE_FIELDS & set(value)):
         try:
             unavailable = CloudUnavailableSignatureSchema.model_validate(value)
@@ -547,7 +537,7 @@ def _decode_completion_signature(
             },
         )
     try:
-        raw = schema.model_validate(value)
+        raw = CloudCompletionSignatureSchema.model_validate(value)
     except ValidationError as error:
         _raise_invalid_wire_response(error, root='signature')
     return CompletionSignature(
@@ -659,7 +649,9 @@ def _validate_input_signing_address(
         valid_lengths = (20, 32)
         expected = 'a 20- or 32-byte hexadecimal signing address'
     else:
-        expected_length = 20 if algorithm == 'ecdsa' else 32
+        expected_length = (
+            20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64
+        )
         valid_lengths = (expected_length,)
         expected = f'{expected_length}-byte hexadecimal signing address'
     if len(address_bytes) not in valid_lengths:
@@ -682,7 +674,9 @@ def _input_hex_to_bytes(value: str, field: str) -> bytes:
 def _validate_api_signing_address(
     address: str, algorithm: SigningAlgo, label: str
 ) -> None:
-    expected_bytes = 20 if algorithm == 'ecdsa' else 32
+    expected_bytes = (
+        20 if algorithm == 'ecdsa' else 32 if algorithm == 'ed25519' else 64
+    )
     if len(_api_hex_to_bytes(address, label)) != expected_bytes:
         raise _invalid_response(
             label, f'{expected_bytes}-byte hexadecimal signing address', address

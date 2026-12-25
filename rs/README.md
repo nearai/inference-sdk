@@ -1,7 +1,9 @@
 # NEAR AI Inference SDK for Rust
 
-Use NEAR AI Cloud for Chat Completions,
-[Embeddings](./docs/api-reference.md#embeddings), Responses, Messages or System One.
+`nearai_inference_sdk` provides Chat Completions,
+[embeddings](./docs/api-reference.md#embeddings), Responses, Messages,
+and System One with deployment attestation, response signature verification,
+and optional encryption.
 
 ## Install
 
@@ -43,9 +45,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The client uses the NEAR AI Cloud Gateway by default. It verifies the Gateway and
-every returned model report before inference. Call `verify_response(id)` to verify
-the response signature. For streaming Chat, finish iterating before verifying the completion ID.
+The client uses the NEAR AI Cloud Gateway by default. Before inference, it
+verifies the Gateway and supported model deployments.
+Call `verify_response(id)` to verify the response signature.
+For streaming Chat, finish iterating before verifying the completion ID.
 
 Use `create_chat_completion()` for JSON and `create_chat_completion_stream()` for streaming.
 The [runnable project](../examples/example-rs) includes the Tokio setup.
@@ -55,19 +58,22 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat and Embeddings models | Off by default. Enable with `e2ee: true` |
-| OHTTP for Chat, Embeddings, Responses and Messages | Off by default. Enable with `ohttp: true` and Ed25519 |
+| Signing algorithm | Ed25519 by default. ECDSA, ML-DSA-65 and ML-DSA-87 are also supported. |
+| E2EE for supported Chat and embeddings models | Disabled. Enable with `e2ee: true`. |
+| OHTTP for Chat, embeddings, Responses, and Messages | Disabled. Enable with `ohttp: true` and Ed25519. |
 
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.
-For models without model attestation, use Gateway-only verification with E2EE
-disabled and no model attestation policy or deployment checks configured.
+For models without NEAR model attestation, the SDK can verify just the Gateway.
+To allow this, leave E2EE disabled and omit model
+attestation policies and deployment checks.
 
 ## Documentation
+
+- [Post-quantum inference](../docs/post-quantum.md) covers encrypted requests, streaming, and receipt recovery.
 
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
   encryption, deployment policies, and standalone verification.
 - [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#rust-setup): Gateway and experimental Direct workflows.
+- [Runnable examples](../examples/README.md#rust-setup) for Gateway inference and standalone verification.
 - [Live E2E tests](../e2e/README.md).

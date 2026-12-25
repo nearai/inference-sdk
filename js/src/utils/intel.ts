@@ -190,6 +190,12 @@ function verifyWithCollateral(
       reportData: bufferView(td10.reportData),
       mrConfigId: bufferView(td10.mrConfigId),
       rtMr3: bufferView(td10.rtMr3),
+      bootMeasurements: {
+        mrTd: td10.mrTd,
+        rtMr0: td10.rtMr0,
+        rtMr1: td10.rtMr1,
+        rtMr2: td10.rtMr2,
+      },
     };
   } catch (cause) {
     throw invalidDcapResult(cause);

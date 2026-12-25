@@ -24,6 +24,9 @@ async def main() -> None:
             input=['hello', 'world'],
             encoding_format='float',
         )
+        if result.id:
+            verified = await inference_client.verify_response(result.id)
+            print(f'Verified {verified.signature_kind} response.')
         for item in result.data:
             print(f'Embedding {item.index}: {len(item.embedding)} dimensions')
 

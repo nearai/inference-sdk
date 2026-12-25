@@ -55,6 +55,10 @@ async fn inference_retry_send_count() {
                     .await
                     .err()
                     .unwrap(),
+                ("embeddings", false) => client
+                    .create_embedding(json!({"model":"vendor/model","input":"Hello"}))
+                    .await
+                    .unwrap_err(),
                 ("responses", false) => client
                     .create_response(response_request_body(false))
                     .await

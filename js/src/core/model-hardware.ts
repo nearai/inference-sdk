@@ -6,6 +6,7 @@ import type {
   ModelAttestationPolicy,
   SnpReportVerificationResult,
   TcbStatus,
+  TdxBootMeasurements,
 } from '../types/verification';
 import { parseIntelCollateralParams } from '../utils/intel';
 import {
@@ -22,8 +23,7 @@ import {
 import { verifyDstackDeployment, verifyTdxQuote } from './dstack-attestation';
 
 type Prepared =
-  | { kind: 'tdx'; quote: string }
-  | ({ kind: 'sev-snp' } & EncodedSnpEvidence);
+  { kind: 'tdx'; quote: string } | ({ kind: 'sev-snp' } & EncodedSnpEvidence);
 type SnpClaims = {
   kind: 'sev-snp';
   report_data: string;
@@ -37,6 +37,9 @@ type TdxClaims = {
   rtmr3: string;
 };
 type Measurements = {
+  app_id: string | null;
+  mr_kms: string | null;
+  instance_id: string | null;
   snp_launch_measurement: string | null;
   os_image_hash: string | null;
   compose_hash: string | null;
@@ -154,9 +157,9 @@ export async function verifyModelHardware(
     const deployment = await verifyDstackDeployment({
       quote,
       attestation: model,
-      signer: model.signer,
     });
     return {
+      bootMeasurements: quote.bootMeasurements,
       reportData: quote.reportData,
       tcbStatus: quote.tcbStatus,
       advisoryIds: quote.advisoryIds,
@@ -164,6 +167,7 @@ export async function verifyModelHardware(
     };
   }
   const proof = await prepareModel(attestation);
+  let bootMeasurements: TdxBootMeasurements | undefined;
   let claims: TdxClaims | SnpClaims;
   let tcbStatus: TcbStatus = 'UpToDate';
   let advisoryIds: readonly string[] = [];
@@ -173,6 +177,7 @@ export async function verifyModelHardware(
       policy,
       verifier: cpu.intel,
     });
+    bootMeasurements = quote.bootMeasurements;
     if (quote.reportData.length !== 64) {
       throw new VerificationError({
         code: 'binding.report_data_invalid',
@@ -214,10 +219,16 @@ export async function verifyModelHardware(
     app_compose: model.appCompose,
   });
   return {
+    bootMeasurements,
     reportData: Buffer.from(claims.report_data, 'hex'),
     tcbStatus,
     advisoryIds,
     measurements: {
+      ...(measured.app_id === null ? {} : { appId: measured.app_id }),
+      ...(measured.mr_kms === null ? {} : { mrKms: measured.mr_kms }),
+      ...(measured.instance_id === null
+        ? {}
+        : { instanceId: measured.instance_id }),
       ...(measured.snp_launch_measurement === null
         ? {}
         : { snpLaunchMeasurement: measured.snp_launch_measurement }),
