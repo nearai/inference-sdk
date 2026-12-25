@@ -1,4 +1,4 @@
-import type { AttestationEventLog } from '../types/attestation-common';
+import type { AttestationEvidence } from '../types/attestation-common';
 import { type CpuChecks, intelVerifier } from './verifiers';
 import type {
   AttestationPolicy,
@@ -63,12 +63,11 @@ export function requireTcbStatus(
   }
 }
 
+type NativeTdxEvidence = Pick<AttestationEvidence, 'intelQuote' | 'eventLog'>;
+
 // Native TDX reports carry their event log separately from the quote.
 export async function verifyNativeTdx(
-  {
-    intelQuote,
-    eventLog,
-  }: { intelQuote: string; eventLog: AttestationEventLog },
+  { intelQuote, eventLog }: NativeTdxEvidence,
   checks: CpuChecks,
 ): Promise<VerifiedCpu> {
   const quote = await verifyIntelCpu(intelQuote, checks);

@@ -274,10 +274,12 @@ function mapAttestationEvidence(
   };
 }
 
-function mapSigner(
-  wire: { signing_algo: SigningAlgo; signing_address: string },
-  label: string,
-) {
+type WireSigner = {
+  signing_algo: SigningAlgo;
+  signing_address: string;
+};
+
+function mapSigner(wire: WireSigner, label: string) {
   const signingAlgo = wire.signing_algo;
   const expectedBytes = signingAlgo === 'ecdsa' ? 20 : 32;
   const signingAddress = validateWireHex({

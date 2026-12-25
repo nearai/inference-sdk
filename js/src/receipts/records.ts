@@ -10,10 +10,12 @@ export type ResponseRecord = {
   expiry?: ReturnType<typeof setTimeout>;
 };
 
+type OnResponseSettled = () => void;
+
 export function retainResponse(
   record: ResponseRecord,
   captured: CapturedResponse,
-  onSettled?: () => void,
+  onSettled?: OnResponseSettled,
 ) {
   if (record.captured || record.bodyFailure || record.verification) {
     throw new ApiError({ code: 'api.duplicate_completion_id' });
@@ -68,50 +70,55 @@ function verifyOnce(
 }
 
 export class Receipts {
-  private generation = 0;
-  private records = new Map<string, ResponseRecord>();
-  constructor(private ttl: number) {}
+  #ttl: number;
+  #generation = 0;
+  #records = new Map<string, ResponseRecord>();
+
+  constructor(ttl: number) {
+    this.#ttl = ttl;
+  }
 
   verify(id: string): Promise<VerifiedCompletionResult> {
-    return verifyRecord(this.get(id));
+    return verifyRecord(this.#get(id));
   }
 
   /** Clear captured response verification records. */
   clear(): void {
-    this.generation++;
-    for (const record of this.records.values()) {
+    this.#generation++;
+    for (const record of this.#records.values()) {
       clearTimeout(record.expiry);
     }
-    this.records.clear();
+    this.#records.clear();
   }
 
   // A request that started before clear() must not repopulate the cache on retry.
   recorder() {
-    const generation = this.generation;
+    const generation = this.#generation;
     return (captured: CapturedResponse) => {
-      if (generation === this.generation && this.ttl !== 0) this.save(captured);
+      if (generation === this.#generation && this.#ttl !== 0)
+        this.#save(captured);
     };
   }
 
-  private save(captured: CapturedResponse): void {
+  #save(captured: CapturedResponse): void {
     const id = captured.id;
-    if (this.get(id) !== undefined) {
+    if (this.#get(id) !== undefined) {
       throw new ApiError({ code: 'api.duplicate_completion_id' });
     }
     const record: ResponseRecord = {};
-    this.records.set(id, record);
-    retainResponse(record, captured, () => this.scheduleExpiry(id, record));
+    this.#records.set(id, record);
+    retainResponse(record, captured, () => this.#scheduleExpiry(id, record));
   }
 
-  private scheduleExpiry(id: string, record: ResponseRecord): void {
-    if (this.records.get(id) !== record) return;
-    const expiresAt = Date.now() + this.ttl;
+  #scheduleExpiry(id: string, record: ResponseRecord): void {
+    if (this.#records.get(id) !== record) return;
+    const expiresAt = Date.now() + this.#ttl;
     record.expiresAt = expiresAt;
     const release = (): void => {
-      if (this.records.get(id) !== record) return;
+      if (this.#records.get(id) !== record) return;
       const remaining = expiresAt - Date.now();
       if (remaining <= 0) {
-        this.records.delete(id);
+        this.#records.delete(id);
         return;
       }
       // JavaScript timers accept at most a signed 32-bit delay.
@@ -121,11 +128,11 @@ export class Receipts {
     release();
   }
 
-  private get(id: string): ResponseRecord | undefined {
-    const record = this.records.get(id);
+  #get(id: string): ResponseRecord | undefined {
+    const record = this.#records.get(id);
     if (record?.expiresAt !== undefined && record.expiresAt <= Date.now()) {
       clearTimeout(record.expiry);
-      this.records.delete(id);
+      this.#records.delete(id);
       return undefined;
     }
     return record;

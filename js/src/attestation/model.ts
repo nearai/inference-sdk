@@ -25,11 +25,16 @@ import { verifyComposeManagerAttestation } from './manager';
 import { legacyDeployment } from '../compat/verifiers';
 import { requireHardwarePolicy, runDeploymentPolicy } from './deployment';
 
+type DstackModelAttestation = Omit<
+  ModelAttestation,
+  'intelQuote' | 'eventLog'
+> & {
+  dstackAttestation: string;
+};
+
 /** Construct an unverified model report from a dstack envelope. */
 export function modelAttestationFromDstack(
-  report: Omit<ModelAttestation, 'intelQuote' | 'eventLog'> & {
-    dstackAttestation: string;
-  },
+  report: DstackModelAttestation,
 ): ModelAttestation {
   return { ...report, intelQuote: '', eventLog: [] };
 }

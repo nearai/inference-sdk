@@ -17,6 +17,9 @@ export type ProviderOptions = {
   startRequest: () => ProviderSend;
 };
 
+type CallWithResponse = { asResponse(): Promise<Response> };
+type ProviderCallFactory<T extends CallWithResponse> = () => T;
+
 // One SDK call owns its receipt registration and original serialized body.
 // Each attempt uses the native client's new request deadline.
 export function createProviderRequest(
@@ -52,9 +55,9 @@ export function createProviderRequest(
     throw new Error(`Retryable inference response (${response.status})`);
   }
 
-  function run<T extends { asResponse(): Promise<Response> }>(
+  function run<T extends CallWithResponse>(
     caller: AbortSignal | null | undefined,
-    create: () => T,
+    create: ProviderCallFactory<T>,
   ) {
     return withRetries(
       maxRetries,

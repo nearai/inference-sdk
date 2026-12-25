@@ -105,9 +105,11 @@ function fixtureCatalog(
   return GoldenMeasurementsCatalog.fromSigned(catalogJson, '{}', composeFiles);
 }
 
+type ComposeFileDownload = (url: string) => Response | Promise<Response>;
+
 function onlineVerifier(
   catalogJson = snapshot,
-  download?: (url: string) => Response | Promise<Response>,
+  download?: ComposeFileDownload,
   catalogCacheTimeToLiveMs?: number,
 ) {
   const signature = mockSignature();

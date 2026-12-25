@@ -48,6 +48,12 @@ type DecodeInferenceRequestParams = {
   readonly request: Request;
 };
 
+type DecodedInferenceRequest = {
+  body: InferenceRequestBody;
+  rawBytes: Uint8Array;
+  wireBytes: Uint8Array<ArrayBuffer>;
+};
+
 type DecryptE2eeResponseParams = {
   readonly response: Response;
   readonly clientKeyPair: E2eeClientKeyPair;
@@ -135,7 +141,7 @@ export async function prepareE2eeChatRequest({
 
 export function prepareDecodedRequest(
   options: EncryptionOptions,
-  decoded: { body: InferenceRequestBody; rawBytes: Uint8Array },
+  decoded: DecodedInferenceRequest,
   endpointPath: E2eeV4EndpointPath,
 ) {
   if (options.version === 4)
@@ -354,7 +360,7 @@ async function readRequestJson({
 /** Keep the original entity for replay and the BOM-free JSON for v4 encryption. */
 export async function decodeInferenceRequest(
   params: DecodeInferenceRequestParams,
-) {
+): Promise<DecodedInferenceRequest> {
   const { wireBytes, rawBytes, value } = await readRequestJson(params);
   const parsed = v.safeParse(InferenceRequestSchema, value);
   if (!parsed.success)

@@ -649,15 +649,18 @@ function parseStreamEnvelope(data: string) {
 }
 
 class V4StreamDecoder {
-  private phase: 'events' | 'ended' | 'done' = 'events';
-  private chunkSeq = 0;
-  private responseSalt?: Uint8Array;
-  private streamId?: string;
+  readonly #context: E2eeV4ResponseContext;
+  #phase: 'events' | 'ended' | 'done' = 'events';
+  #chunkSeq = 0;
+  #responseSalt?: Uint8Array;
+  #streamId?: string;
 
-  constructor(private readonly context: E2eeV4ResponseContext) {}
+  constructor(context: E2eeV4ResponseContext) {
+    this.#context = context;
+  }
 
   processRecord(record: string) {
-    if (this.phase === 'done') {
+    if (this.#phase === 'done') {
       if (record.trim() === '') return;
       throw decryptionFailed('sse_trailing_data');
     }
@@ -667,72 +670,69 @@ class V4StreamDecoder {
     if (data === undefined) return;
     if (data === '') throw decryptionFailed('sse_chunk');
     if (data === '[DONE]') {
-      if (this.phase !== 'ended') throw decryptionFailed('encrypted_end');
-      this.phase = 'done';
+      if (this.#phase !== 'ended') throw decryptionFailed('encrypted_end');
+      this.#phase = 'done';
       return;
     }
 
     const { field, ciphertext, id } = parseStreamEnvelope(data);
-    if (this.phase === 'ended') throw decryptionFailed('encrypted_end');
-    const frame = this.decryptFrame(field, ciphertext);
-    if (field === 'encrypted_event') return this.acceptEvent(frame, id);
-    this.acceptTerminal(frame, field, id);
+    if (this.#phase === 'ended') throw decryptionFailed('encrypted_end');
+    const frame = this.#decryptFrame(field, ciphertext);
+    if (field === 'encrypted_event') return this.#acceptEvent(frame, id);
+    this.#acceptTerminal(frame, field, id);
   }
 
-  private decryptFrame(field: StreamField, ciphertext: unknown) {
+  #decryptFrame(field: StreamField, ciphertext: unknown) {
     if (typeof ciphertext !== 'string' || !ciphertext)
       throw decryptionFailed(field);
     const frame = decryptE2eeV4Payload({
-      ...this.context,
+      ...this.#context,
       ciphertext,
       outerStream: true,
       frameKind: streamFrames[field],
-      chunkSeq: this.chunkSeq,
+      chunkSeq: this.#chunkSeq,
       isFinal: field !== 'encrypted_event',
       field,
-      expectedResponseSalt: this.responseSalt,
+      expectedResponseSalt: this.#responseSalt,
     });
-    this.responseSalt ??= frame.responseSalt;
+    this.#responseSalt ??= frame.responseSalt;
     return frame;
   }
 
-  private acceptEvent(
-    { payload, rawText }: DecryptedE2eeV4Payload,
-    outerId: unknown,
-  ) {
+  #acceptEvent({ payload, rawText }: DecryptedE2eeV4Payload, outerId: unknown) {
     const { id } = payload;
     if (id != null) {
       if (typeof id !== 'string' || !id) throw decryptionFailed('id');
-      if (this.streamId !== undefined && this.streamId !== id)
+      if (this.#streamId !== undefined && this.#streamId !== id)
         throw decryptionFailed('id');
-      this.streamId = id;
+      this.#streamId = id;
     }
     if (outerId != null && outerId !== id) throw decryptionFailed('id');
-    this.chunkSeq++;
+    this.#chunkSeq++;
     return formatSseDataRecord(rawText);
   }
 
-  private acceptTerminal(
+  #acceptTerminal(
     frame: DecryptedE2eeV4Payload,
     field: 'encrypted_end' | 'encrypted_abort',
     outerId: unknown,
   ) {
-    requireTerminalCount(frame, field, this.chunkSeq);
+    requireTerminalCount(frame, field, this.#chunkSeq);
     const error = asJsonObject(frame.payload.error);
     if (field === 'encrypted_abort' && !error) throw decryptionFailed(field);
     if (
       outerId != null &&
-      this.streamId !== undefined &&
-      outerId !== this.streamId
+      this.#streamId !== undefined &&
+      outerId !== this.#streamId
     )
       throw decryptionFailed('id');
     if (error) throw streamAbort(error, frame.rawText);
-    this.phase = 'ended';
+    this.#phase = 'ended';
   }
 
   // Delay [DONE] until EOF so trailing data fails before completion is visible.
   finish() {
-    if (this.phase !== 'done') throw decryptionFailed('encrypted_end');
+    if (this.#phase !== 'done') throw decryptionFailed('encrypted_end');
     return 'data: [DONE]\n\n';
   }
 }

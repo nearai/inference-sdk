@@ -2,6 +2,7 @@ import { parseJsonBytes } from '../utils/common';
 import { isNetworkFailure } from '../transport/backoff';
 import {
   BACKOFF,
+  type RequestResult,
   retryCount,
   retryRequest,
   shouldRetryResponse,
@@ -163,12 +164,14 @@ export async function getCloudApiJson(
   return data;
 }
 
+type CloudApiSend<T> = () => Promise<T>;
+
 // Keep the response metadata (including a Gateway TLS peer) and body from the same attempt.
-export async function requestCloudApiJson<T extends { response: Response }>(
+export async function requestCloudApiJson<T extends RequestResult>(
   request: Request,
   resource: ApiResource,
   maxRetries: number,
-  send: () => Promise<T>,
+  send: CloudApiSend<T>,
 ) {
   const extraStatuses =
     resource === 'completion_signature' ? [425, 404] : [425];
@@ -202,8 +205,8 @@ function networkDelay(error: unknown) {
     return BACKOFF;
 }
 
-async function readAttempt<T extends { response: Response }>(
-  send: () => Promise<T>,
+async function readAttempt<T extends RequestResult>(
+  send: CloudApiSend<T>,
   resource: ApiResource,
 ) {
   let reason: 'request' | 'response_body' = 'request';

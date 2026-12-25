@@ -131,8 +131,10 @@ function jsonResponse(value: unknown, status = 200): Response {
   return new Response(JSON.stringify(value), { status });
 }
 
+type CloudRequestHandler = (request: Request) => Response;
+
 function cloudFor(
-  response: (request: Request) => Response,
+  response: CloudRequestHandler,
   options: CloudApiOptions = { baseUrl, apiKey: 'test' },
 ) {
   let lastRequest: Request | undefined;

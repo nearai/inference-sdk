@@ -190,18 +190,20 @@ export function decryptE2eeBytes(params: DecryptE2eeBytesParams): Uint8Array {
   return decryptE2eeBytesWithSharedSecret(params).plaintext;
 }
 
+type DeriveHkdfSha256Params = {
+  readonly ikm: Uint8Array;
+  readonly salt?: Uint8Array;
+  readonly info: Uint8Array;
+  readonly length?: number;
+};
+
 /** Derive a 32-byte key with HKDF-SHA256. */
 export function deriveHkdfSha256({
   ikm,
   salt,
   info,
   length = E2EE_KEY_BYTES,
-}: {
-  readonly ikm: Uint8Array;
-  readonly salt?: Uint8Array;
-  readonly info: Uint8Array;
-  readonly length?: number;
-}): Uint8Array {
+}: DeriveHkdfSha256Params): Uint8Array {
   return hkdf(sha256, ikm, salt, info, length);
 }
 
@@ -210,6 +212,14 @@ export function symmetricNonceBytes(signingAlgo: SigningAlgo): number {
   return signingAlgo === 'ecdsa' ? ECDSA_NONCE_BYTES : ED25519_NONCE_BYTES;
 }
 
+type EncryptE2eeSymmetricParams = {
+  readonly signingAlgo: SigningAlgo;
+  readonly key: Uint8Array;
+  readonly nonce?: Uint8Array;
+  readonly plaintext: Uint8Array;
+  readonly associatedData?: Uint8Array;
+};
+
 /** Encrypt with the suite's symmetric AEAD (AES-256-GCM for ECDSA, XChaCha20-Poly1305 for Ed25519). */
 export function encryptE2eeSymmetric({
   signingAlgo,
@@ -217,13 +227,10 @@ export function encryptE2eeSymmetric({
   nonce,
   plaintext,
   associatedData,
-}: {
-  readonly signingAlgo: SigningAlgo;
-  readonly key: Uint8Array;
-  readonly nonce?: Uint8Array;
-  readonly plaintext: Uint8Array;
-  readonly associatedData?: Uint8Array;
-}): { readonly nonce: Uint8Array; readonly ciphertextWithTag: Uint8Array } {
+}: EncryptE2eeSymmetricParams): {
+  readonly nonce: Uint8Array;
+  readonly ciphertextWithTag: Uint8Array;
+} {
   const expectedNonceLen = symmetricNonceBytes(signingAlgo);
   const actualNonce = nonce ?? nacl.randomBytes(expectedNonceLen);
   if (
@@ -242,6 +249,15 @@ export function encryptE2eeSymmetric({
   };
 }
 
+type DecryptE2eeSymmetricParams = {
+  readonly signingAlgo: SigningAlgo;
+  readonly key: Uint8Array;
+  readonly nonce: Uint8Array;
+  readonly ciphertextWithTag: Uint8Array;
+  readonly associatedData?: Uint8Array;
+  readonly field: string;
+};
+
 /** Decrypt with the suite's symmetric AEAD. */
 export function decryptE2eeSymmetric({
   signingAlgo,
@@ -250,14 +266,7 @@ export function decryptE2eeSymmetric({
   ciphertextWithTag,
   associatedData,
   field,
-}: {
-  readonly signingAlgo: SigningAlgo;
-  readonly key: Uint8Array;
-  readonly nonce: Uint8Array;
-  readonly ciphertextWithTag: Uint8Array;
-  readonly associatedData?: Uint8Array;
-  readonly field: string;
-}): Uint8Array {
+}: DecryptE2eeSymmetricParams): Uint8Array {
   const expectedNonceLen = symmetricNonceBytes(signingAlgo);
   if (
     key.length !== E2EE_KEY_BYTES ||

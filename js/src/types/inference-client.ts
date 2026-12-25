@@ -27,15 +27,19 @@ export type ChatCompletionsCreateParams =
 export type ChatCompletion = openai.OpenAI.ChatCompletion;
 export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
 export type EmbeddingCreateParams = openai.OpenAI.EmbeddingCreateParams;
+export type Base64EmbeddingCreateParams = EmbeddingCreateParams & {
+  encoding_format: 'base64';
+};
+export type FloatEmbeddingCreateParams = EmbeddingCreateParams & {
+  encoding_format?: 'float';
+};
 type WithReceiptId<T> = T & { id?: string };
 export type CreateEmbeddingResponse =
   WithReceiptId<openai.OpenAI.CreateEmbeddingResponse>;
 // The OpenAI SDK exposes the encoded response only through its first overload.
 export type EncodedEmbeddingResponse =
   openai.OpenAI.Embeddings['create'] extends {
-    (
-      body: EmbeddingCreateParams & { encoding_format: 'base64' },
-    ): openai.APIPromise<infer Encoded>;
+    (body: Base64EmbeddingCreateParams): openai.APIPromise<infer Encoded>;
     (body: EmbeddingCreateParams): unknown;
   }
     ? WithReceiptId<Encoded>
@@ -218,11 +222,11 @@ export type InferenceChatCompletions = Pick<
 >;
 export type InferenceEmbeddings = {
   create(
-    body: EmbeddingCreateParams & { encoding_format: 'base64' },
+    body: Base64EmbeddingCreateParams,
     options?: openai.OpenAI.RequestOptions,
   ): openai.APIPromise<EncodedEmbeddingResponse>;
   create(
-    body: EmbeddingCreateParams & { encoding_format?: 'float' },
+    body: FloatEmbeddingCreateParams,
     options?: openai.OpenAI.RequestOptions,
   ): openai.APIPromise<CreateEmbeddingResponse>;
   create(

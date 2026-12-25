@@ -28,18 +28,23 @@ type ClientInvocation = SendOptions & {
 };
 
 export class Inference {
-  private execute;
+  #sessions: Sessions;
+  #receipts?: Receipts;
+  #execute;
   readonly provider: ProviderOptions;
+
   constructor(
     config: InferenceConfig,
-    private sessions: Sessions,
-    private receipts?: Receipts,
+    sessions: Sessions,
+    receipts?: Receipts,
   ) {
-    this.execute = createSender(config);
+    this.#sessions = sessions;
+    this.#receipts = receipts;
+    this.#execute = createSender(config);
     this.provider = {
       cloud: config.cloud,
       startRequest: () => {
-        const saveReceipt = this.receipts?.recorder();
+        const saveReceipt = this.#receipts?.recorder();
         return (request, deadline) =>
           this.send(request, { source: 'provider', deadline, saveReceipt });
       },
@@ -47,19 +52,20 @@ export class Inference {
   }
 
   send(request: Request, invocation: ClientInvocation) {
-    const saveReceipt = invocation.saveReceipt ?? this.receipts?.recorder();
-    return this.execute(request, {
+    const saveReceipt = invocation.saveReceipt ?? this.#receipts?.recorder();
+    return this.#execute(request, {
       ...invocation,
-      target: (model, signal) => this.requestTarget(model, signal, saveReceipt),
+      target: (model, signal) =>
+        this.#requestTarget(model, signal, saveReceipt),
     });
   }
 
-  private async requestTarget(
+  async #requestTarget(
     model: string,
     signal: AbortSignal,
     saveReceipt: ClientInvocation['saveReceipt'],
   ): Promise<RequestTarget> {
-    const session = await this.sessions.forRequest(model, signal);
+    const session = await this.#sessions.forRequest(model, signal);
     return {
       fetch: session.fetch,
       modelKey: session.route?.modelKey,
@@ -70,7 +76,7 @@ export class Inference {
       onResponse: session.route?.ephemeral
         ? async (response) => {
             if (await isKeyRejected(response))
-              this.sessions.rejectKey(model, session);
+              this.#sessions.rejectKey(model, session);
           }
         : undefined,
     };

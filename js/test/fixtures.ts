@@ -53,7 +53,9 @@ export function createRuntimeEvent(event: string, payload = '') {
   };
 }
 
-export function replayRtmr3(events: readonly { digest: string }[]) {
+type RuntimeEventDigest = Pick<ReturnType<typeof createRuntimeEvent>, 'digest'>;
+
+export function replayRtmr3(events: readonly RuntimeEventDigest[]) {
   let rtMr3: Buffer = Buffer.alloc(48);
   for (const event of events) {
     rtMr3 = sha384(Buffer.concat([rtMr3, Buffer.from(event.digest, 'hex')]));

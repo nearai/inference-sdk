@@ -54,9 +54,11 @@ export async function captureCompletion(
   return captureStream(stream, protocol, signal, receipt, chunks);
 }
 
+type ReadReceiptId = (value: unknown) => string | undefined;
+
 export async function captureJson(
   { response, receipt, decryptResponse }: Reply,
-  receiptId: (value: unknown) => string | undefined,
+  receiptId: ReadReceiptId,
 ) {
   function capture(bytes: Uint8Array, wire = bytes) {
     let value: unknown;
@@ -95,7 +97,9 @@ function captureWire(response: Response, chunks?: Uint8Array[]) {
   );
 }
 
-function captureChunks(chunks: Uint8Array[], flush?: () => void) {
+type FlushCapture = () => void;
+
+function captureChunks(chunks: Uint8Array[], flush?: FlushCapture) {
   return new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       // Buffer.slice() shares memory with the chunk handed to the reader.
@@ -137,67 +141,67 @@ function captureStream(
 type StreamController = TransformStreamDefaultController<Uint8Array>;
 
 class ReceiptTransform implements Transformer<Uint8Array, Uint8Array> {
-  private readonly decoder = new TextDecoder('utf-8', { fatal: true });
-  private pending?: Uint8Array;
-  private terminal?: Uint8Array;
-  private id?: string;
-  private readonly chunks: Uint8Array[];
-  private readonly capturePlaintext: boolean;
-  private resolveBody?: (body: Uint8Array) => void;
-  private rejectBody?: (reason: unknown) => void;
+  readonly #protocol: StreamProtocol;
+  readonly #receipt?: PendingReceipt;
+  readonly #decoder = new TextDecoder('utf-8', { fatal: true });
+  #pending?: Uint8Array;
+  #terminal?: Uint8Array;
+  #id?: string;
+  readonly #chunks: Uint8Array[];
+  readonly #capturePlaintext: boolean;
+  #resolveBody?: (body: Uint8Array) => void;
+  #rejectBody?: (reason: unknown) => void;
   error?: ApiError;
 
   constructor(
-    private readonly protocol: StreamProtocol,
-    private readonly receipt?: PendingReceipt,
+    protocol: StreamProtocol,
+    receipt?: PendingReceipt,
     wire?: Uint8Array[],
   ) {
-    this.chunks = wire ?? [];
-    this.capturePlaintext = !wire && !!receipt;
+    this.#protocol = protocol;
+    this.#receipt = receipt;
+    this.#chunks = wire ?? [];
+    this.#capturePlaintext = !wire && !!receipt;
   }
 
   transform(chunk: Uint8Array, controller: StreamController) {
     // The signature also covers bytes after the last visible event.
-    if (this.capturePlaintext) this.chunks.push(new Uint8Array(chunk));
-    this.frame(chunk, false, controller);
+    if (this.#capturePlaintext) this.#chunks.push(new Uint8Array(chunk));
+    this.#frame(chunk, false, controller);
   }
 
   flush(controller: StreamController) {
-    this.frame(new Uint8Array(), true, controller);
+    this.#frame(new Uint8Array(), true, controller);
     if (this.error) return;
     if (
-      this.id === undefined ||
-      (this.protocol === 'messages' && !this.terminal)
+      this.#id === undefined ||
+      (this.#protocol === 'messages' && !this.#terminal)
     )
-      this.fail(controller, invalidCompletionId());
+      this.#fail(controller, invalidCompletionId());
   }
 
-  private frame(chunk: Uint8Array, eof: boolean, controller: StreamController) {
-    if (this.terminal) return;
-    const bytes = this.pending ? concatChunks([this.pending, chunk]) : chunk;
+  #frame(chunk: Uint8Array, eof: boolean, controller: StreamController) {
+    if (this.#terminal) return;
+    const bytes = this.#pending ? concatChunks([this.#pending, chunk]) : chunk;
     const { records, pendingStart } = sseRecordRanges(bytes, eof);
-    this.pending = undefined;
+    this.#pending = undefined;
     for (const { start, end } of records) {
-      this.accept(bytes.subarray(start, end), true, controller);
-      if (this.terminal || this.error) return;
+      this.#accept(bytes.subarray(start, end), true, controller);
+      if (this.#terminal || this.error) return;
     }
     if (pendingStart === bytes.length) return;
     const tail = bytes.subarray(pendingStart);
-    if (eof) this.accept(tail, false, controller);
-    else this.pending = tail;
+    if (eof) this.#accept(tail, false, controller);
+    else this.#pending = tail;
   }
 
-  private accept(
-    record: Uint8Array,
-    complete: boolean,
-    controller: StreamController,
-  ) {
+  #accept(record: Uint8Array, complete: boolean, controller: StreamController) {
     let event: ReturnType<typeof observeReceiptEvent>;
     try {
-      const text = this.decoder.decode(record, { stream: complete });
-      event = observeReceiptEvent(this.protocol, text, complete, this.id);
+      const text = this.#decoder.decode(record, { stream: complete });
+      event = observeReceiptEvent(this.#protocol, text, complete, this.#id);
     } catch (cause) {
-      return this.fail(
+      return this.#fail(
         controller,
         isApiError(cause) ? cause : invalidCompletionId(cause),
       );
@@ -205,36 +209,36 @@ class ReceiptTransform implements Transformer<Uint8Array, Uint8Array> {
     if (event.providerError) {
       // Native SDKs consume the upstream error event, but it cannot produce a receipt.
       controller.enqueue(record);
-      return this.fail(controller, invalidCompletionId());
+      return this.#fail(controller, invalidCompletionId());
     }
-    if (event.id !== undefined && this.id === undefined)
-      this.startReceipt(event.id);
+    if (event.id !== undefined && this.#id === undefined)
+      this.#startReceipt(event.id);
     if (!event.terminal) return controller.enqueue(record);
-    if (this.id === undefined)
-      return this.fail(controller, invalidCompletionId());
-    this.terminal = record;
+    if (this.#id === undefined)
+      return this.#fail(controller, invalidCompletionId());
+    this.#terminal = record;
   }
 
-  private startReceipt(id: string) {
-    this.id = id;
-    if (!this.receipt) return;
+  #startReceipt(id: string) {
+    this.#id = id;
+    if (!this.#receipt) return;
     const body = new Promise<Uint8Array>((resolve, reject) => {
-      this.resolveBody = resolve;
-      this.rejectBody = reject;
+      this.#resolveBody = resolve;
+      this.#rejectBody = reject;
     });
     void body.catch(() => undefined);
-    fillReceipt(this.receipt, id, body);
+    fillReceipt(this.#receipt, id, body);
   }
 
-  private fail(controller: StreamController, error: ApiError) {
+  #fail(controller: StreamController, error: ApiError) {
     this.error = error;
     this.cancel(error);
     controller.terminate();
   }
 
   readonly cancel = (cause: unknown) => {
-    this.chunks.length = 0;
-    this.rejectBody?.(
+    this.#chunks.length = 0;
+    this.#rejectBody?.(
       cause ?? new DOMException('Response stream cancelled', 'AbortError'),
     );
   };
@@ -242,8 +246,8 @@ class ReceiptTransform implements Transformer<Uint8Array, Uint8Array> {
   // The source may close while events are still queued. Commit only when
   // the consumer reaches the terminal record or EOF.
   readonly finish = () => {
-    this.resolveBody?.(concatChunks(this.chunks));
-    this.chunks.length = 0;
-    return this.terminal;
+    this.#resolveBody?.(concatChunks(this.#chunks));
+    this.#chunks.length = 0;
+    return this.#terminal;
   };
 }

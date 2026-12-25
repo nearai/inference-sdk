@@ -121,10 +121,12 @@ test('ephemeral ECDSA evidence binds the full secp256k1 public key', async () =>
   }
 });
 
+type ChatReply = (attempt: number) => Response;
+
 async function ephemeralChat(
   stream: boolean,
   ohttp: boolean,
-  reply: (attempt: number) => Response,
+  reply: ChatReply,
 ) {
   const gateway = createTestGateway({ includeSecondModelAttestation: true });
   const pins: Array<string | null> = [];

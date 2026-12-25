@@ -559,21 +559,21 @@ type MockNodeGatewayAttestationParams = {
 
 export class TestNodeInferenceClient extends NodeInferenceClient {
   readonly pinnedSpkiFingerprints: string[] = [];
-  private readonly testPinnedFetch: typeof globalThis.fetch;
+  readonly #testPinnedFetch: typeof globalThis.fetch;
 
   constructor(
     options: NodeInferenceClientOptions,
     testPinnedFetch: typeof globalThis.fetch,
   ) {
     super(options);
-    this.testPinnedFetch = testPinnedFetch;
+    this.#testPinnedFetch = testPinnedFetch;
   }
 
   protected override createPinnedTlsFetch(
     spkiFingerprint: string,
   ): typeof globalThis.fetch {
     this.pinnedSpkiFingerprints.push(spkiFingerprint);
-    return this.testPinnedFetch;
+    return this.#testPinnedFetch;
   }
 }
 

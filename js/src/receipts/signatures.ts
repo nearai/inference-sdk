@@ -25,7 +25,7 @@ export function verifyModelResponse({
   assertSignatureKind(signature, 'provider_tee');
   const model = getCanonicalModelIdFromRequest(requestBody);
   const expectedText = `${model}:${bodyHashes(requestBody, responseBody)}`;
-  verifySignature(signature, expectedText, attestation);
+  verifySignature(signature, expectedText, attestation.signer);
 }
 
 /**
@@ -41,7 +41,7 @@ export function verifyGatewayResponse({
   verifySignature(
     signature,
     bodyHashes(requestBody, responseBody),
-    attestation,
+    attestation.signer,
   );
 }
 
@@ -66,7 +66,7 @@ function assertSignatureKind(
 function verifySignature(
   signature: CompletionSignature,
   expectedText: string,
-  attestation: { signer: SigningIdentity },
+  signer: SigningIdentity,
 ): void {
   if (signature.signedText !== expectedText) {
     throw new VerificationError({
@@ -78,7 +78,6 @@ function verifySignature(
     signature.signer.signingAlgo === 'ecdsa'
       ? verifyEcdsaSignature(signature)
       : verifyEd25519Signature(signature);
-  const { signer } = attestation;
   if (
     signature.signer.signingAlgo !== signer.signingAlgo ||
     !address.equals(hexToBuffer(signer.signingAddress))

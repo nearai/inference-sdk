@@ -43,9 +43,11 @@ const list = {
 
 afterEach(() => jest.restoreAllMocks());
 
+type EmbeddingHandler = (request: Request) => Response | Promise<Response>;
+
 function mockEmbeddings(
   gateway: TestGateway,
-  respond: (request: Request) => Response | Promise<Response>,
+  respond: EmbeddingHandler,
   sign?: TestGateway['createProviderSignature'],
 ) {
   let signature: Record<string, string> | undefined;

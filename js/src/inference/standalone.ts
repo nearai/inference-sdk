@@ -8,20 +8,28 @@ import type { ProviderOptions } from '../cloud-api/inference/provider';
 import { systemOne as createDecision } from '../cloud-api/inference/typesafe';
 import { claimReceipt } from '../receipts/receipt';
 import type {
+  Base64EmbeddingCreateParams,
   ChatCompletion,
   CreateEmbeddingResponse,
   EmbeddingCreateParams,
   EncodedEmbeddingResponse,
+  FloatEmbeddingCreateParams,
   Response as InferenceResponse,
   Message,
 } from '../types/inference-client';
 import type {
   ChatCompletionInput,
+  ChatCompletionInputNonStreaming,
+  ChatCompletionInputStreaming,
   ChatCompletionOptions,
   EmbeddingOptions,
   MessageInput,
+  MessageInputNonStreaming,
+  MessageInputStreaming,
   MessageOptions,
   ResponseInput,
+  ResponseInputNonStreaming,
+  ResponseInputStreaming,
   ResponseOptions,
   StandaloneOptions,
   SystemOneOptions,
@@ -77,12 +85,12 @@ function providerOptions(options: StandaloneOptions): ProviderOptions {
 
 /** Create a Chat completion using the supplied connection. */
 export function createChatCompletion(
-  body: ChatCompletionInput & { stream?: false | null },
+  body: ChatCompletionInputNonStreaming,
   options?: ChatCompletionOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<ChatCompletion>;
 export function createChatCompletion(
-  body: ChatCompletionInput & { stream: true },
+  body: ChatCompletionInputStreaming,
   options?: ChatCompletionOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<ChatCompletionsStream>;
@@ -103,12 +111,12 @@ export function createChatCompletion(
 
 /** Create embeddings using the supplied connection. */
 export function createEmbedding(
-  body: EmbeddingCreateParams & { encoding_format: 'base64' },
+  body: Base64EmbeddingCreateParams,
   options?: EmbeddingOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<EncodedEmbeddingResponse>;
 export function createEmbedding(
-  body: EmbeddingCreateParams & { encoding_format?: 'float' },
+  body: FloatEmbeddingCreateParams,
   options?: EmbeddingOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<CreateEmbeddingResponse>;
@@ -130,12 +138,12 @@ export function createEmbedding(
 
 /** Create a Response using the supplied connection. */
 export function createResponse(
-  body: ResponseInput & { stream?: false | null },
+  body: ResponseInputNonStreaming,
   options?: ResponseOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<InferenceResponse>;
 export function createResponse(
-  body: ResponseInput & { stream: true },
+  body: ResponseInputStreaming,
   options?: ResponseOptions,
   requestOptions?: openai.OpenAI.RequestOptions,
 ): openai.APIPromise<ResponsesStream>;
@@ -157,12 +165,12 @@ export function createResponse(
 
 /** Create a Message using the supplied connection. */
 export function createMessage(
-  body: MessageInput & { stream?: false },
+  body: MessageInputNonStreaming,
   options?: MessageOptions,
   requestOptions?: anthropic.Anthropic.RequestOptions,
 ): anthropic.APIPromise<Message>;
 export function createMessage(
-  body: MessageInput & { stream: true },
+  body: MessageInputStreaming,
   options?: MessageOptions,
   requestOptions?: anthropic.Anthropic.RequestOptions,
 ): anthropic.APIPromise<MessagesStream>;

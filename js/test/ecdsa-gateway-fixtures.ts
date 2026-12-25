@@ -42,6 +42,18 @@ type CreateEcdsaGatewayParams = {
   readonly modelReportCount?: number;
 };
 
+type QuoteForSignerParams = {
+  readonly nonce: string;
+  readonly signerAddress: string;
+};
+
+type CreateAttestationParams = {
+  readonly nonce: string;
+  readonly signer: ethers.Wallet;
+  readonly includeModelKey: boolean;
+  readonly replica?: number;
+};
+
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), {
     headers: { 'content-type': 'application/json' },
@@ -55,10 +67,7 @@ function sha256(value: Uint8Array): string {
 function quoteForSigner({
   nonce,
   signerAddress,
-}: {
-  readonly nonce: string;
-  readonly signerAddress: string;
-}): TdxQuoteVerificationResult {
+}: QuoteForSignerParams): TdxQuoteVerificationResult {
   const signerBinding = Buffer.alloc(32);
   Buffer.from(signerAddress.slice(2), 'hex').copy(signerBinding);
   return createGatewayTlsQuote({
@@ -89,12 +98,7 @@ export function createEcdsaGateway({
     signer,
     includeModelKey,
     replica = 0,
-  }: {
-    readonly nonce: string;
-    readonly signer: ethers.Wallet;
-    readonly includeModelKey: boolean;
-    readonly replica?: number;
-  }): Record<string, unknown> {
+  }: CreateAttestationParams): Record<string, unknown> {
     const quoteId = `${signer.address}:${nonce}:${replica}`;
     const quote = quoteForSigner({ nonce, signerAddress: signer.address });
     quotes.set(quoteId, quote);

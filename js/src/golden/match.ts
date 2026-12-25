@@ -31,24 +31,26 @@ const aliases: Record<string, string> = {
   nvswitches: 'num_nvswitches',
 };
 
+type ValidityWindow = {
+  valid_from: string;
+  revoked_at?: string;
+};
+
 // Track the earliest revocation while checking the reports and downloading files.
 class GoldenDecision {
   readonly now = Date.now();
-  private first?: { at: number; reason: string };
+  #first?: { at: number; reason: string };
 
-  check(
-    entry: { valid_from: string; revoked_at?: string } | undefined,
-    reason: string,
-  ) {
+  check(entry: ValidityWindow | undefined, reason: string) {
     if (!entry || !(Date.parse(entry.valid_from) <= this.now)) fail(reason);
     if (entry.revoked_at === undefined) return;
     const at = Date.parse(entry.revoked_at);
     if (!(this.now < at)) fail(reason);
-    if (!this.first || at < this.first.at) this.first = { at, reason };
+    if (!this.#first || at < this.#first.at) this.#first = { at, reason };
   }
 
   finish() {
-    if (this.first && Date.now() >= this.first.at) fail(this.first.reason);
+    if (this.#first && Date.now() >= this.#first.at) fail(this.#first.reason);
   }
 }
 
@@ -86,15 +88,14 @@ function tdxRegisters(boot: TdxBootMeasurements) {
   );
 }
 
-function matchesShape(
-  shape: BootShape,
-  input: {
-    snp?: string;
-    registers?: string[];
-    vm: Record<string, unknown>;
-    now: number;
-  },
-) {
+type BootShapeInput = {
+  snp?: string;
+  registers?: string[];
+  vm: Record<string, unknown>;
+  now: number;
+};
+
+function matchesShape(shape: BootShape, input: BootShapeInput) {
   const { snp, registers, vm, now } = input;
   const matches =
     shape.platform === 'snp'
@@ -140,13 +141,23 @@ export type GoldenMeasurementsMaterials = {
 
 /** A verified production snapshot shared by Gateway and model policies. */
 export class GoldenMeasurementsCatalog {
+  #data: Snapshot;
+  #catalogJson: Uint8Array;
+  #signatureBundle: string;
+  #composeFiles: Map<string, ManagedCompose>;
+
   private constructor(
-    private data: Snapshot,
+    data: Snapshot,
     readonly digest: string,
-    private catalogJson: Uint8Array,
-    private signatureBundle: string,
-    private composeFiles: Map<string, ManagedCompose>,
-  ) {}
+    catalogJson: Uint8Array,
+    signatureBundle: string,
+    composeFiles: Map<string, ManagedCompose>,
+  ) {
+    this.#data = data;
+    this.#catalogJson = catalogJson;
+    this.#signatureBundle = signatureBundle;
+    this.#composeFiles = composeFiles;
+  }
 
   static async fromSigned(
     catalogJson: Uint8Array,
@@ -171,18 +182,18 @@ export class GoldenMeasurementsCatalog {
   /** Save the original inputs for GoldenMeasurementsCatalog.fromSigned. */
   exportMaterials(): GoldenMeasurementsMaterials {
     return {
-      catalogJson: this.catalogJson.slice(),
-      signatureBundle: this.signatureBundle,
-      composeFiles: Array.from(this.composeFiles.values(), (file) =>
+      catalogJson: this.#catalogJson.slice(),
+      signatureBundle: this.#signatureBundle,
+      composeFiles: Array.from(this.#composeFiles.values(), (file) =>
         file.bytes.slice(),
       ),
     };
   }
 
-  private resolveComposeFiles(actions: readonly ComposeManagerAction[]) {
+  #resolveComposeFiles(actions: readonly ComposeManagerAction[]) {
     return activeComposeFiles(actions).map(({ path, digest }) => {
       if (!/^[0-9a-f]{64}$/.test(digest)) fail('compose_file');
-      const entry = this.data.compose_files[digest];
+      const entry = this.#data.compose_files[digest];
       if (!entry || entry.path !== path) fail('compose_file');
       return { digest, entry };
     });
@@ -197,14 +208,14 @@ export class GoldenMeasurementsCatalog {
     for (const report of [gateway, ...models]) {
       const manager = report.deployment.composeManager;
       if (!manager) continue;
-      const files = this.resolveComposeFiles(manager.actions);
+      const files = this.#resolveComposeFiles(manager.actions);
       for (const { digest, entry } of files) selected.set(digest, entry);
     }
     for (const [digest, entry] of selected)
-      this.composeFiles.set(digest, await load(digest, entry));
+      this.#composeFiles.set(digest, await load(digest, entry));
   }
 
-  private checkBoot(
+  #checkBoot(
     kind: DeploymentKind,
     {
       bootMeasurements: boot,
@@ -219,14 +230,14 @@ export class GoldenMeasurementsCatalog {
       mrKms,
       snpLaunchMeasurement: snp,
     } = deployment.runtimeMeasurements;
-    const { keys } = this.data;
+    const { keys } = this.#data;
     if (!appId || appId !== keys.app_ids[kind]) fail('keys');
     if (snp === undefined && (!mrKms || !keys.accepted_mr_kms.includes(mrKms)))
       fail('keys');
 
     const vm = bootVmConfig(report.vmConfig, kind, snp, boot);
     const hash = snp === undefined ? osImageHash : vm.os_image_hash;
-    const os = typeof hash === 'string' && hash && this.data.os_images[hash];
+    const os = typeof hash === 'string' && hash && this.#data.os_images[hash];
     if (!os || os.kind !== kind) fail('os_image');
     decision.check(os, 'os_image');
 
@@ -237,10 +248,10 @@ export class GoldenMeasurementsCatalog {
       now: decision.now,
     };
     if (!os.shapes.some((shape) => matchesShape(shape, input))) fail('shape');
-    this.checkBootImages(kind, deployment, decision);
+    this.#checkBootImages(kind, deployment, decision);
   }
 
-  private checkBootImages(
+  #checkBootImages(
     kind: DeploymentKind,
     deployment: MeasuredDeployment,
     decision: GoldenDecision,
@@ -248,23 +259,23 @@ export class GoldenMeasurementsCatalog {
     const text = parseObject(deployment.appCompose)?.docker_compose_file;
     if (typeof text !== 'string') fail('image');
     const { refs, requiresManager } = composeImages(text);
-    this.checkImages(refs, decision);
+    this.#checkImages(refs, decision);
     if (kind === 'inference' && requiresManager && !deployment.composeManager)
       fail('missing_manager');
   }
 
-  private checkImages(refs: ImageRef[], decision: GoldenDecision) {
+  #checkImages(refs: ImageRef[], decision: GoldenDecision) {
     for (const [name, digest] of refs)
-      decision.check(this.data.images[name]?.[digest], 'image');
+      decision.check(this.#data.images[name]?.[digest], 'image');
   }
 
-  private async checkReport(
+  async #checkReport(
     report: VerifiedModelAttestation | VerifiedGatewayAttestation,
     role: DeploymentKind,
     decision: GoldenDecision,
     loadCompose?: LoadCompose,
   ) {
-    this.checkBoot(role, report, decision);
+    this.#checkBoot(role, report, decision);
     const { runtimeMeasurements, composeManager: manager } = report.deployment;
     const snp = runtimeMeasurements.snpLaunchMeasurement !== undefined;
     const mrKms = snp ? ('unavailable' as const) : ('verified' as const);
@@ -282,7 +293,7 @@ export class GoldenMeasurementsCatalog {
       boot: 'verified' as const,
       mrKms,
       composeManager: 'verified' as const,
-      composeFiles: await this.checkComposeFiles(
+      composeFiles: await this.#checkComposeFiles(
         manager.actions,
         decision,
         loadCompose,
@@ -290,27 +301,27 @@ export class GoldenMeasurementsCatalog {
     };
   }
 
-  private async checkComposeFiles(
+  async #checkComposeFiles(
     actions: readonly ComposeManagerAction[],
     decision: GoldenDecision,
     loadCompose?: LoadCompose,
   ) {
     for (const action of actions) {
       if (action.action === 'compose_manager_started')
-        this.checkImages(imageRefs(action.image ?? ''), decision);
+        this.#checkImages(imageRefs(action.image ?? ''), decision);
     }
-    const files = this.resolveComposeFiles(actions);
+    const files = this.#resolveComposeFiles(actions);
     if (!files.length) fail('compose_file');
     for (const { entry } of files) decision.check(entry, 'compose_file');
     const hashes: string[] = [];
     for (const { digest, entry } of files) {
-      let file = this.composeFiles.get(digest);
+      let file = this.#composeFiles.get(digest);
       if (file === undefined) {
         if (!loadCompose) fail('missing_compose_file');
         file = await loadCompose(digest, entry);
       }
       file.images ??= composeImages(file.text, true).refs;
-      this.checkImages(file.images, decision);
+      this.#checkImages(file.images, decision);
       hashes.push(digest);
     }
     return hashes.sort();
@@ -322,7 +333,7 @@ export class GoldenMeasurementsCatalog {
     loadCompose?: LoadCompose,
   ): Promise<GoldenMeasurementsResult> {
     const decision = new GoldenDecision();
-    const gateway = await this.checkReport(
+    const gateway = await this.#checkReport(
       result.gateway,
       'cloud_api',
       decision,
@@ -331,13 +342,13 @@ export class GoldenMeasurementsCatalog {
     const models = [];
     for (const model of result.models)
       models.push(
-        await this.checkReport(model, 'inference', decision, loadCompose),
+        await this.#checkReport(model, 'inference', decision, loadCompose),
       );
     decision.finish();
     return {
-      schemaVersion: this.data.schema_version,
+      schemaVersion: this.#data.schema_version,
       digest: this.digest,
-      publishedAt: this.data.published_at,
+      publishedAt: this.#data.published_at,
       gateway,
       models,
     };

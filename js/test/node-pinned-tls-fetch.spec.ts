@@ -42,6 +42,7 @@ jest.mock('node:tls', () => ({
 
 type HttpsRequestOptions = Parameters<typeof https.request>[1];
 type HttpsResponseHandler = (response: IncomingMessage) => void;
+type HttpsErrorHandler = (error: Error) => void;
 type NativeRequestCall = {
   readonly url: string | URL;
   readonly options: HttpsRequestOptions;
@@ -78,11 +79,11 @@ function installHttpsRequests({
     options: HttpsRequestOptions,
     callback?: HttpsResponseHandler,
   ) => {
-    let onError: ((error: Error) => void) | undefined;
+    let onError: HttpsErrorHandler | undefined;
     const call: NativeRequestCall = { url, options };
     calls.push(call);
     const request = {
-      once(event: string, listener: (error: Error) => void) {
+      once(event: string, listener: HttpsErrorHandler) {
         if (event === 'error') {
           onError = listener;
         }

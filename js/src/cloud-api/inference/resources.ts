@@ -18,9 +18,17 @@ type ProviderResource = {
   create(body: never, options: RequestOptions): ProviderCall;
 };
 
+type ResourceSelector<Client, Resource> = (client: Client) => Resource;
+type AbortErrorFactory = () => Error;
+type ResourceRequest = {
+  path: string;
+  body: never;
+  options: RequestOptions;
+};
+
 export type ProviderAdapter<Client extends ProviderClient> = {
   clientFor: (send: ProviderSend) => Client;
-  abortError: () => Error;
+  abortError: AbortErrorFactory;
   wrap: (
     client: Client,
     retry: ReturnType<typeof createWithRetries>,
@@ -33,7 +41,7 @@ export function createOnly<
   Resource extends ProviderResource,
 >(
   adapter: ProviderAdapter<Client>,
-  select: (client: Client) => Resource,
+  select: ResourceSelector<Client, Resource>,
   provider: ProviderOptions,
   path: string,
 ): Pick<Resource, 'create'> {
@@ -68,10 +76,10 @@ function requestSignal(controller: AbortController, options: RequestOptions) {
 }
 
 function createWithRetries(
-  abortError: () => Error,
+  abortError: AbortErrorFactory,
   resource: ProviderResource,
   operation: ReturnType<typeof createProviderRequest>,
-  request: { path: string; body: never; options: RequestOptions },
+  request: ResourceRequest,
 ) {
   const { path, body, options } = request;
   const controller = new AbortController();

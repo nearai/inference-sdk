@@ -69,14 +69,17 @@ export function parseSseFields(record: string) {
   return { event, data, lines, dataLines };
 }
 
+type GetSseError = () => Error | undefined;
+type SseEndHandler = {
+  signal: AbortSignal;
+  finish(): Uint8Array | undefined;
+  cancel(reason: unknown): void;
+};
+
 export function drainSseRecords(
   body: ReadableStream<Uint8Array>,
-  getError: () => Error | undefined,
-  onEnd?: {
-    signal: AbortSignal;
-    finish(): Uint8Array | undefined;
-    cancel(reason: unknown): void;
-  },
+  getError: GetSseError,
+  onEnd?: SseEndHandler,
 ) {
   // Throwing inside the transform discards queued records. Surface the error
   // on the first read after the last valid record instead.

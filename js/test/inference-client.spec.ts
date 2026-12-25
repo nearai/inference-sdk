@@ -288,10 +288,10 @@ describe('inference client', () => {
     expect(gateway.state.modelAttestationRequests).toBe(1);
   });
 
+  type ChatResponseBuilder = (request: Request, body: Uint8Array) => Uint8Array;
+
   function signedChatResponse(
-    responseBytes:
-      | Uint8Array
-      | ((request: Request, body: Uint8Array) => Uint8Array),
+    responseBytes: Uint8Array | ChatResponseBuilder,
     contentType = 'text/event-stream',
     stream?: ReadableStream<Uint8Array>,
   ) {

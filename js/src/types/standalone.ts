@@ -1,3 +1,5 @@
+import type * as anthropic from '@anthropic-ai/sdk';
+import type * as openai from 'openai';
 import type { ModelKey } from '../inference/model-key';
 import type { ResponseReceipt } from '../receipts/receipt';
 import type { CloudApiOptions } from './cloud-api';
@@ -5,9 +7,9 @@ import type {
   AttestationVerificationResult,
   DeploymentSettings,
   E2eeOptions,
-  InferenceChatCompletions,
-  InferenceMessages,
-  InferenceResponses,
+  ChatCompletionsCreateParams,
+  MessagesCreateParams,
+  ResponsesCreateParams,
   VerifyOptions,
 } from './inference-client';
 
@@ -31,13 +33,25 @@ export type ResponseOptions = RoutedInferenceOptions;
 export type MessageOptions = InferenceOptions;
 export type SystemOneOptions = RoutedInferenceOptions;
 
-export type ChatCompletionInput = Parameters<
-  InferenceChatCompletions['create']
->[0];
-export type ResponseInput = Parameters<InferenceResponses['create']>[0] & {
-  model: string;
-};
-export type MessageInput = Parameters<InferenceMessages['create']>[0];
+export type ChatCompletionInput = ChatCompletionsCreateParams;
+export type ChatCompletionInputNonStreaming =
+  openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
+export type ChatCompletionInputStreaming =
+  openai.OpenAI.ChatCompletionCreateParamsStreaming;
+
+type RequiredResponseModel = { model: string };
+export type ResponseInput = ResponsesCreateParams & RequiredResponseModel;
+export type ResponseInputNonStreaming =
+  openai.OpenAI.Responses.ResponseCreateParamsNonStreaming &
+    RequiredResponseModel;
+export type ResponseInputStreaming =
+  openai.OpenAI.Responses.ResponseCreateParamsStreaming & RequiredResponseModel;
+
+export type MessageInput = MessagesCreateParams;
+export type MessageInputNonStreaming =
+  anthropic.Anthropic.MessageCreateParamsNonStreaming;
+export type MessageInputStreaming =
+  anthropic.Anthropic.MessageCreateParamsStreaming;
 
 /** Check the deployment for a model without sending a prompt. */
 export type VerifyDeployment<Options> = (

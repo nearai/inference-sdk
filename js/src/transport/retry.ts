@@ -52,17 +52,18 @@ export function getRetryDelay(error: unknown) {
   return error instanceof SendError ? error.delay : undefined;
 }
 
-export function retryRequest<T extends { response: Response }>(
+export type RequestResult = { response: Response };
+type RequestAttempt<T> = (attempt: number) => Promise<T>;
+type RequestRetryOptions = {
+  failureDelay?: typeof getRetryDelay;
+  extraStatuses?: readonly number[];
+};
+
+export function retryRequest<T extends RequestResult>(
   maxRetries: number,
   signal: AbortSignal,
-  send: (attempt: number) => Promise<T>,
-  {
-    failureDelay = getRetryDelay,
-    extraStatuses,
-  }: {
-    failureDelay?: (error: unknown) => number | undefined;
-    extraStatuses?: readonly number[];
-  } = {},
+  send: RequestAttempt<T>,
+  { failureDelay = getRetryDelay, extraStatuses }: RequestRetryOptions = {},
 ): Promise<T> {
   return withRetries(maxRetries, signal, send, {
     failureDelay,
@@ -84,7 +85,7 @@ type RetryPolicy<T> = {
 export async function withRetries<T>(
   maxRetries: number,
   signal: AbortSignal,
-  send: (attempt: number) => Promise<T>,
+  send: RequestAttempt<T>,
   { failureDelay, resultDelay }: RetryPolicy<T>,
 ): Promise<T> {
   for (let attempt = 0; ; attempt++) {

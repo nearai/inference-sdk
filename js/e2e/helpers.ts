@@ -38,12 +38,13 @@ export function requiredEnv(name: string): string {
   return value;
 }
 
+type ReceiptLookup<T> = () => Promise<T>;
+type RetryDelay = (milliseconds: number) => Promise<unknown>;
+
 // Only poll for a pending provider signature. The SDK already retries HTTP failures.
 export async function retryReceipt<T>(
-  lookup: () => Promise<T>,
-  waitOrSignal:
-    | ((milliseconds: number) => Promise<unknown>)
-    | AbortSignal = delay,
+  lookup: ReceiptLookup<T>,
+  waitOrSignal: RetryDelay | AbortSignal = delay,
 ): Promise<T> {
   const signal = typeof waitOrSignal === 'function' ? undefined : waitOrSignal;
   const wait =
@@ -70,17 +71,17 @@ export async function retryReceipt<T>(
 
 type Endpoint = 'chat' | 'systemone' | 'responses' | 'messages' | 'embeddings';
 
-export function selectedModels(endpoint: Endpoint): {
+type SelectedModel = {
   id: string;
   amd?: boolean;
   ephemeral?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   endpoint: Endpoint;
-}[] {
-  const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));
-  const selected = models.filter(
-    (model: { endpoint: string }) => model.endpoint === endpoint,
-  );
+};
+
+export function selectedModels(endpoint: Endpoint): SelectedModel[] {
+  const models: SelectedModel[] = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));
+  const selected = models.filter((model) => model.endpoint === endpoint);
   assert.ok(selected.length, `Expected at least one ${endpoint} model`);
   return selected;
 }

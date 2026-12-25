@@ -46,16 +46,19 @@ function retryDelay(
   return backoff(attempt);
 }
 
+type VerificationRequest<T> = (signal: AbortSignal) => Promise<T>;
+type VerificationRetryOptions = {
+  deadline?: VerificationDeadline;
+  rateLimitDelayMs?: number;
+};
+
 // Retry one resource, including its body read. Parsing and verification stay outside.
 export function retryVerification<T>(
-  request: (signal: AbortSignal) => Promise<T>,
+  request: VerificationRequest<T>,
   {
     deadline = verificationDeadline(),
     rateLimitDelayMs,
-  }: {
-    deadline?: VerificationDeadline;
-    rateLimitDelayMs?: number;
-  } = {},
+  }: VerificationRetryOptions = {},
 ): Promise<T> {
   const { expiresAt, signal } = deadline;
   return withRetries(MAX_RETRIES, signal, () => request(signal), {
@@ -67,14 +70,16 @@ export function retryVerification<T>(
   });
 }
 
+type FetchMaterialOptions = {
+  method?: 'POST';
+  body?: string;
+  redirect?: 'error';
+};
+
 export async function fetchMaterial(
   url: string,
   signal: AbortSignal,
-  options: {
-    method?: 'POST';
-    body?: string;
-    redirect?: 'error';
-  } = {},
+  options: FetchMaterialOptions = {},
 ) {
   const response = await fetch(url, {
     cache: 'no-store',

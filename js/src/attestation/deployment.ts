@@ -12,9 +12,11 @@ export function requireHardwarePolicy(policy?: AttestationPolicy) {
   }
 }
 
+type DeploymentCheck<T> = (input: T) => Awaitable<void>;
+
 export async function runDeploymentPolicy<T>(
   input: T,
-  policy: ((input: T) => Awaitable<void>) | undefined,
+  policy: DeploymentCheck<T> | undefined,
 ): Promise<void> {
   if (policy === undefined) return;
   try {

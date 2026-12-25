@@ -24,34 +24,38 @@ export type AttestationClientOptions = CloudApiOptions;
 /** @deprecated Use ModelAttestationCapabilities. */
 export type ModelMetadata = ModelAttestationCapabilities;
 
+type ResolvedGatewayQuery = GatewayAttestationQuery & {
+  includeSpkiFingerprint: boolean;
+};
+
 // Preserve the subclass hooks of the original client only at this entry point.
 export abstract class AttestationClientBase {
-  private readonly cloud: CloudApiConnection;
-  private readonly apiFetch: CloudApiConnection['fetch'];
+  readonly #cloud: CloudApiConnection;
+  readonly #apiFetch: CloudApiConnection['fetch'];
 
   constructor(options: AttestationClientOptions = {}) {
-    this.cloud = resolveCloudApiOptions(options);
-    this.apiFetch = this.cloud.fetch;
-    this.cloud.fetch = (request) => this.requestCloudApi(request);
+    this.#cloud = resolveCloudApiOptions(options);
+    this.#apiFetch = this.#cloud.fetch;
+    this.#cloud.fetch = (request) => this.requestCloudApi(request);
   }
 
   /** @deprecated Use verifyDeployment to check model capabilities automatically. */
   fetchModelMetadata(model: string): Promise<ModelAttestationCapabilities> {
-    return getModelAttestationCapabilities(this.cloud, model);
+    return getModelAttestationCapabilities(this.#cloud, model);
   }
 
   fetchModelAttestations(query: ModelAttestationsQuery) {
-    return getModelAttestations(this.cloud, query);
+    return getModelAttestations(this.#cloud, query);
   }
 
   fetchCompletionSignature(query: CompletionSignatureQuery) {
-    return getCompletionSignature(this.cloud, query);
+    return getCompletionSignature(this.#cloud, query);
   }
 
   protected async fetchGatewayAttestationWithOptions(
-    query: GatewayAttestationQuery & { includeSpkiFingerprint: boolean },
+    query: ResolvedGatewayQuery,
   ) {
-    return getGatewayAttestation(this.cloud, query, (request, capture) =>
+    return getGatewayAttestation(this.#cloud, query, (request, capture) =>
       this.requestGatewayAttestation(request, capture),
     );
   }
@@ -64,7 +68,7 @@ export abstract class AttestationClientBase {
   }
 
   protected async requestCloudApi(request: Request): Promise<Response> {
-    const send = this.apiFetch ?? globalThis.fetch;
+    const send = this.#apiFetch ?? globalThis.fetch;
     return send(request);
   }
 }

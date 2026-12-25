@@ -75,19 +75,16 @@ export async function verifyCapturedResponse(
   return verifyReceipt(binding, { id, requestBody, responseBody, signature });
 }
 
+type SignedExchange = {
+  id: string;
+  requestBody: Uint8Array;
+  responseBody: Uint8Array;
+  signature: CompletionSignature;
+};
+
 export function verifyReceipt(
   binding: ReceiptBinding,
-  {
-    id,
-    requestBody,
-    responseBody,
-    signature,
-  }: {
-    id: string;
-    requestBody: Uint8Array;
-    responseBody: Uint8Array;
-    signature: CompletionSignature;
-  },
+  { id, requestBody, responseBody, signature }: SignedExchange,
 ): VerifiedCompletionResult {
   const { gateway, model } = binding;
   if (signature.signer.signingAlgo !== binding.signingAlgo) {

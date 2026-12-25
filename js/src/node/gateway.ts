@@ -45,9 +45,11 @@ export async function fetchGatewayAttestation(
   return getGatewayAttestation(resolveCloudApiOptions(options), options);
 }
 
+type PinnedFetchFactory = (fingerprint: string) => typeof globalThis.fetch;
+
 export function createGatewayTransport(
   options?: GatewayVerificationOptions,
-  pin: (fingerprint: string) => typeof globalThis.fetch = createPinnedTlsFetch,
+  pin: PinnedFetchFactory = createPinnedTlsFetch,
 ): GatewayTransport {
   const includeSpkiFingerprint = options?.includeSpkiFingerprint ?? true;
   return {
