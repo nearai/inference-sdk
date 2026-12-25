@@ -12,17 +12,20 @@ import (
 )
 
 func TestResponses(t *testing.T) {
+	cases := readCases(t)
 	selected := selectedModels(t, "responses")
 	for _, selectedModel := range selected {
 		model := selectedModel.ID
-		for _, mode := range readCases(t).Receipts {
+		for _, mode := range cases.Receipts {
 			t.Run(mode.ID+"/"+model, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()
 				client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-					MaxRetries:    2,
-					ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
-					OHTTP:         mode.OHTTP, SigningAlgo: mode.Algo,
+					MaxRetries:        2,
+					ClientOptions:     nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
+					OHTTP:             mode.OHTTP,
+					SigningAlgo:       mode.Algo,
+					ModelVerification: selectedModel.modelVerification(cases.AMDKDSURL),
 				})
 				if err != nil {
 					t.Fatal(err)

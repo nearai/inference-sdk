@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isApiError as isGenericApiError } from '../dist/index.js';
 import type { SigningIdentity } from '../dist/node.js';
-import { isApiError } from '../dist/node.js';
+import { createDefaultAmdCpuVerifier, isApiError } from '../dist/node.js';
 
 type ReceiptMode = { id: string } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
@@ -30,6 +30,12 @@ export const cases: {
 } = JSON.parse(
   readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),
 );
+
+export function modelVerification(amd?: boolean) {
+  if (!amd) return undefined;
+  const verifier = createDefaultAmdCpuVerifier({ kdsUrl: cases.amd_kds_url });
+  return { verifiers: { cpu: { amd: verifier } } };
+}
 
 export function sameSigner(
   left: SigningIdentity,

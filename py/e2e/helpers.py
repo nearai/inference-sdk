@@ -25,17 +25,17 @@ CASES = json.loads(
 )
 
 
-def chat_model_verification(entry: dict) -> ModelVerificationOptions | None:
+def model_verification(entry: dict) -> ModelVerificationOptions | None:
     if entry['provider'] != 'near':
         return None
     verifiers = None
     if entry.get('amd'):
         amd = create_default_amd_cpu_verifier(kds_url=CASES['amd_kds_url'])
         verifiers = ModelAttestationVerifiers(cpu=CpuVerifiers(amd=amd))
-    return ModelVerificationOptions(
-        policy=ModelAttestationPolicy(gpu_evidence='required'),
-        verifiers=verifiers,
-    )
+    policy = None
+    if entry['endpoint'] == 'chat':
+        policy = ModelAttestationPolicy(gpu_evidence='required')
+    return ModelVerificationOptions(policy=policy, verifiers=verifiers)
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:

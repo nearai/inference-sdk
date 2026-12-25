@@ -23,6 +23,14 @@ type liveModel struct {
 	Ephemeral, PQ, AMD     bool
 }
 
+func (m liveModel) modelVerification(kdsURL string) nearai.VerificationOptions {
+	var options nearai.VerificationOptions
+	if m.AMD {
+		options.CPU.AMD = nearai.CreateDefaultAMDCPUVerifier(kdsURL)
+	}
+	return options
+}
+
 func sameSigner(left, right nearai.SigningIdentity) bool {
 	return left.SigningAlgo == right.SigningAlgo &&
 		strings.TrimPrefix(strings.ToLower(left.SigningAddress), "0x") == strings.TrimPrefix(strings.ToLower(right.SigningAddress), "0x")
@@ -294,19 +302,16 @@ func integrated(t *testing.T, mode chatMode, kdsURL string) {
 		t.Run(m.ID, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
-			options := nearai.InferenceOptions{
-				MaxRetries:    2,
-				ClientOptions: nearai.ClientOptions{APIKey: key, BaseURL: base},
-				SigningAlgo:   algo,
-				E2EE:          e2ee,
-				E2EEVersion:   version,
-				ModelKeyMode:  mode.ModelKeyMode,
-				OHTTP:         ohttp,
-			}
-			if m.AMD {
-				options.ModelVerification.CPU.AMD = nearai.CreateDefaultAMDCPUVerifier(kdsURL)
-			}
-			client, err := nearai.NewInferenceClient(options)
+			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+				MaxRetries:        2,
+				ClientOptions:     nearai.ClientOptions{APIKey: key, BaseURL: base},
+				SigningAlgo:       algo,
+				E2EE:              e2ee,
+				E2EEVersion:       version,
+				ModelKeyMode:      mode.ModelKeyMode,
+				OHTTP:             ohttp,
+				ModelVerification: m.modelVerification(kdsURL),
+			})
 			if err != nil {
 				t.Fatal(err)
 			}

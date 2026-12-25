@@ -40,7 +40,7 @@ async function main() {
         id, provider, endpoint,
         ...(endpoint === 'chat' && ephemeral === true ? { ephemeral: true } : {}),
         ...(endpoint === 'chat' && provider === 'near' && pq === true ? { pq: true } : {}),
-        ...(endpoint === 'chat' && provider === 'near' && amd === true ? { amd: true } : {}),
+        ...(provider === 'near' && amd === true ? { amd: true } : {}),
       })),
   );
   const catalog = new Map(models.map(model => [model.modelId, model]));

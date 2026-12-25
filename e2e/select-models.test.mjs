@@ -184,8 +184,8 @@ test('the production model configuration preserves required endpoint and provide
   assert.ok(ephemeral.every(m => m.endpoint === 'chat' && m.provider === 'near'));
   assert.ok(result.some(m => m.pq), 'Expected a NEAR Chat model for post-quantum cases');
   const amd = result.filter(m => m.amd);
-  assert.ok(amd.length > 0);
-  assert.ok(amd.every(m => m.endpoint === 'chat' && m.provider === 'near'));
+  assert.deepEqual(amd.map(m => m.endpoint), ['chat', 'responses']);
+  assert.ok(amd.every(m => m.provider === 'near'));
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
   for (const { id, endpoints } of config) {
     assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());

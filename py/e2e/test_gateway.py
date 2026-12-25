@@ -6,8 +6,8 @@ import pytest
 
 from e2e.helpers import (
     CASES,
-    chat_model_verification,
     live_models,
+    model_verification,
     required_env,
     retry_receipt,
     selected_models,
@@ -44,7 +44,6 @@ async def test_chat(mode, entry):
     key_mode = mode.get('model_key_mode')
     # Encrypted ML-DSA requests select ephemeral keys automatically.
     evidence_mode = 'ephemeral' if pq_encrypted else key_mode
-    model_verification = chat_model_verification(entry) if expects_model else None
 
     async with (
         asyncio.timeout(180),
@@ -57,7 +56,7 @@ async def test_chat(mode, entry):
             model_key_mode=key_mode,
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
-            model_verification=model_verification,
+            model_verification=model_verification(entry) if expects_model else None,
         ) as client,
     ):
         preflight = await client.verify(model) if mode['verify_first'] else None
