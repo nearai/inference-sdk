@@ -83,6 +83,7 @@ describe('inference retry', () => {
   test.each([
     'chat/completions',
     'embeddings',
+    'images/generations',
     'responses',
     'messages',
     'systemone',
@@ -123,7 +124,9 @@ describe('inference retry', () => {
           return Response.json(
             endpoint === 'systemone'
               ? decisionResponse
-              : { id: 'timeout-receipt', data: [{ embedding: [1, 2] }] },
+              : endpoint === 'embeddings'
+                ? { id: 'timeout-receipt', data: [{ embedding: [1, 2] }] }
+                : { id: 'timeout-receipt', data: [{ b64_json: 'AQID' }] },
             {
               headers: { 'x-generation-id': 'timeout-receipt' },
             },
@@ -145,6 +148,11 @@ describe('inference retry', () => {
             );
           case 'embeddings':
             return client.embeddings.create({ model, input: 'Hello' }, options);
+          case 'images/generations':
+            return client.images.generate(
+              { model, prompt: 'A sailboat' },
+              options,
+            );
           case 'responses':
             return client.responses.create({ model, input: 'Hello' }, options);
           case 'messages':
@@ -398,6 +406,11 @@ describe('inference retry', () => {
             );
           case 'embeddings':
             return client.embeddings.create({ model, input: 'Hello' }, options);
+          case 'images/generations':
+            return client.images.generate(
+              { model, prompt: 'A sailboat' },
+              options,
+            );
           case 'messages':
             return client.messages.create(
               {

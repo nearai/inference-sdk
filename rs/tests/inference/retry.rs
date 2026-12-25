@@ -59,6 +59,10 @@ async fn inference_retry_send_count() {
                     .create_embedding(json!({"model":"vendor/model","input":"Hello"}))
                     .await
                     .unwrap_err(),
+                ("images/generations", false) => client
+                    .generate_image(fixture::image_request_body())
+                    .await
+                    .unwrap_err(),
                 ("responses", false) => client
                     .create_response(response_request_body(false))
                     .await

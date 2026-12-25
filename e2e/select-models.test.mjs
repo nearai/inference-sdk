@@ -174,12 +174,13 @@ test('the production model configuration preserves required endpoint and provide
   const models = config.map(({ id, provider, endpoints }) => {
     const entry = model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone'));
     if (endpoints.includes('embeddings')) entry.metadata.architecture.outputModalities = ['embedding'];
+    if (endpoints.includes('images')) entry.metadata.architecture.outputModalities = ['image'];
     return entry;
   });
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'systemone:external',
+    'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'images:near', 'systemone:external',
   ]);
   const ephemeral = result.filter(m => m.ephemeral);
   assert.ok(ephemeral.length > 0);

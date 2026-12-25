@@ -1,5 +1,6 @@
 // mod golden_measurements;
 mod embeddings;
+mod images;
 mod integrated;
 mod messages;
 mod responses;
@@ -258,6 +259,13 @@ fn main() -> io::Result<()> {
         trials.push(live_test(
             format!("embeddings/{}", model.id),
             move || async move { embeddings::verify(&model.id).await },
+        ));
+    }
+
+    for model in select_models(&catalog, "images")? {
+        trials.push(live_test(
+            format!("images/{}", model.id),
+            move || async move { images::verify(&model.id).await },
         ));
     }
 

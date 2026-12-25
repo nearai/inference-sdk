@@ -102,6 +102,8 @@ func TestInferenceRetrySendCount(t *testing.T) {
 						Model: "canonical/model",
 						Input: openai.EmbeddingNewParamsInputUnion{OfString: openai.String("hello")},
 					}, opts...)
+				case "images/generations":
+					_, err = client.Images.Generate(ctx, imageParams(), opts...)
 				case "responses":
 					opts = append(opts, openaioption.WithRequestBody("application/json", fixtureJSON(t, responseInput(route.Stream))))
 					if route.Stream {

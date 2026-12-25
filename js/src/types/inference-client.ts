@@ -25,6 +25,9 @@ export type EmbeddingCreateParams = openai.OpenAI.EmbeddingCreateParams;
 type WithReceiptId<T> = T & { id?: string };
 export type CreateEmbeddingResponse =
   WithReceiptId<openai.OpenAI.CreateEmbeddingResponse>;
+export type ImageGenerateParams =
+  openai.OpenAI.ImageGenerateParamsNonStreaming & { model: string };
+export type ImagesResponse = WithReceiptId<openai.OpenAI.ImagesResponse>;
 export type ResponsesCreateParams =
   openai.OpenAI.Responses.ResponseCreateParams;
 export type Response = openai.OpenAI.Responses.Response;
@@ -97,14 +100,14 @@ export type InferenceClientCommonOptions = {
   readonly maxRetries?: number;
   /**
    * How long to reuse a successfully verified Gateway/model session for the
-   * same model across verify(), Chat, Embeddings, Responses, Messages, and System One.
+   * same model across verify() and inference calls.
    * Defaults to 60 minutes. Set `0` to verify every request.
    */
   readonly attestationCacheTimeToLiveMs?: number;
   /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
   readonly responseCacheTimeToLiveMs?: number;
   /**
-   * Encrypt Chat or Embeddings payloads to the verified model key.
+   * Encrypt Chat, Embeddings, or image generation payloads to the verified model key.
    * Defaults to `false`. Only Chat supports v3.
    * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
    * deployments still use model verification and key routing with E2EE off.
@@ -133,7 +136,7 @@ export type InferenceClientCommonOptions = {
 /** OHTTP key attestations are signed with Ed25519 by the Gateway. */
 export type InferenceEncryptionOptions =
   | {
-      /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
+      /** Encapsulate supported inference requests with OHTTP. Defaults to false. */
       readonly ohttp?: false;
       /** Defaults to ed25519. ML-DSA selects Gateway receipts for plaintext or X-Wing model receipts with E2EE v4. */
       readonly signingAlgo?: SigningAlgo;
@@ -241,6 +244,13 @@ export type InferenceEmbeddings = openai.OpenAI.Embeddings['create'] extends {
       ): openai.APIPromise<CreateEmbeddingResponse | WithReceiptId<Encoded>>;
     }
   : never;
+
+export type InferenceImages = {
+  generate(
+    body: ImageGenerateParams,
+    options?: openai.OpenAI.RequestOptions,
+  ): openai.APIPromise<ImagesResponse>;
+};
 export type InferenceResponses = InferenceResource<
   openai.OpenAI.Responses['create']
 >;

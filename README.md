@@ -19,8 +19,8 @@
 
 ## Why NEAR AI Inference SDK?
 
-Use Chat Completions, Embeddings, Responses, Messages, or System One on
-NEAR AI Cloud. Supported Chat and embeddings models offer built-in
+Use Chat Completions, Embeddings, image generation, Responses, Messages, or System One on
+NEAR AI Cloud. Supported Chat, Embeddings, and image generation models offer built-in
 **end-to-end encryption (E2EE)**.
 
 The client verifies deployments before inference and reuses that verification
@@ -42,7 +42,7 @@ See each language guide for runtime requirements and configuration.
 
 1. **Check the deployment.** The Gateway client verifies Gateway evidence and
    model evidence when supported. Required verification failures stop the request.
-2. **Send the request.** Enable E2EE to encrypt Chat or embeddings
+2. **Send the request.** Enable E2EE to encrypt Chat, Embeddings, or image generation
    payloads for the model, or OHTTP to encrypt supported requests to the Gateway.
 3. **Verify the response.** Use the SDK's response verification before using the
    answer. For streaming, consume the entire stream first.

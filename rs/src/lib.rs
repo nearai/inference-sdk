@@ -113,9 +113,9 @@ mod sse;
 pub use inference::{
     AttestationVerificationResult, ByteStream, ChatCompletionsStream, CreateChatCompletionParams,
     CreateEmbeddingParams, CreateMessageParams, CreateResponseParams, DeploymentPolicy,
-    GatewayVerificationOptions, InferenceClient, InferenceClientOptions, InferenceResponse,
-    MessagesStream, ModelVerificationOptions, ResponsesStream, VerifiedCompletionAttestation,
-    VerifiedCompletionResult, VerifyOptions,
+    GatewayVerificationOptions, GenerateImageParams, InferenceClient, InferenceClientOptions,
+    InferenceResponse, MessagesStream, ModelVerificationOptions, ResponsesStream,
+    VerifiedCompletionAttestation, VerifiedCompletionResult, VerifyOptions,
 };
 pub use ohttp::{create_ohttp_client, verify_ohttp_key_config, OhttpClient};
 

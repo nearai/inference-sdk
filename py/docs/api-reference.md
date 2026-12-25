@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -58,6 +58,30 @@ header. Encrypted requests use the ID from the decrypted response. Set
 
 [Embeddings example](../../examples/example-py/gateway/embeddings.py)
 
+## Image generation
+
+`POST /v1/images/generations` · `ImageGenerateParams` → `ImagesResponse`
+
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
+```python
+async with InferenceClient(api_key=api_key, e2ee=True) as client:
+    result = await client.images.generate(
+        model='black-forest-labs/FLUX.2-klein-4B',
+        prompt='A small sailboat on a calm lake',
+    )
+    if result.id:
+        await client.verify_response(result.id)
+```
+
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
+[Image generation example](../../examples/example-py/gateway/image_generation.py)
+
 ## Responses
 
 `POST /v1/responses`
@@ -112,7 +136,7 @@ subclass `SystemOneDecision`.
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`, `'ml-dsa-65'` and `'ml-dsa-87'`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
-| `e2ee`, `e2ee_version` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `e2ee_version=3` for Chat field encryption only. |
+| `e2ee`, `e2ee_version` | E2EE is off by default. Version 4 encrypts the full Chat, Embeddings, or image generation payload. Only Chat supports v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `False` and requires Ed25519. |
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |

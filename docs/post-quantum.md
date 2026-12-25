@@ -23,7 +23,7 @@ in JavaScript, `verify_response(id)` in Python or Rust, or
 - For Chat Completions, Text Completions, Responses and Messages, use the
   completion, response or message ID.
 - For Embeddings, Rerank, Score and Image Generations, use the `Inference-Id`
-  response header even if the body includes an ID. For embeddings,
+  response header even if the body includes an ID. For embeddings and image generation,
   the client exposes this value as the receipt ID on the result.
 
 ## Encrypted model receipts
@@ -180,7 +180,7 @@ API and verification errors as for classical signing algorithms.
 
 ### Other encrypted requests
 
-Use the usual embeddings method and verify the ID from the decrypted result.
+Use the usual embeddings or image generation method and verify the ID from the decrypted result.
 
 To call `/v1/embeddings`, `/v1/rerank`, `/v1/score` or `/v1/images/generations`
 directly, send a JSON POST with the exact model name and omit `stream`.

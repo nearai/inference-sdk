@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -18,7 +18,7 @@ It sets the request's `stream` field to `true`. The returned `ChatCompletionsStr
 `ResponsesStream`, or `MessagesStream` yields one `Result<serde_json::Value, InferenceError>`
 per JSON event. SSE comments, Messages pings, and `[DONE]` are skipped.
 
-`CreateChatCompletionParams`, `CreateEmbeddingParams`, `CreateResponseParams`, and
+`CreateChatCompletionParams`, `CreateEmbeddingParams`, `GenerateImageParams`, `CreateResponseParams`, and
 `CreateMessageParams` are aliases for `serde_json::Value`. The nonstreaming
 methods return a JSON value.
 
@@ -69,6 +69,40 @@ For raw HTTP, pass `client.embedding_request(body)?` to `client.send`
 and read plaintext ML-DSA receipt IDs from `response.headers["inference-id"]`.
 
 [Embeddings example](../../examples/example-rs/src/gateway/embeddings.rs)
+
+## Image generation
+
+`POST /v1/images/generations`
+
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
+```rust
+use nearai_inference_sdk::InferenceClientOptions;
+
+let client = InferenceClient::with_options(InferenceClientOptions {
+    api_key: Some(api_key),
+    e2ee: true,
+    ..Default::default()
+})?;
+
+let images = client.generate_image(serde_json::json!({
+    "model": "black-forest-labs/FLUX.2-klein-4B",
+    "prompt": "A small sailboat on a calm lake"
+})).await?;
+if let Some(id) = images["id"].as_str() {
+    client.verify_response(id).await?;
+}
+```
+
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `images["id"]` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+For raw HTTP, pass `client.image_generation_request(body)?` to `client.send`
+and read plaintext ML-DSA receipt IDs from `response.headers["inference-id"]`.
+
+[Image generation example](../../examples/example-rs/src/gateway/image_generation.rs)
 
 ## Responses
 
@@ -134,7 +168,7 @@ object or array). Use `assets` for images and `system_one_with_headers` for per-
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra inference attempts (default `0`). Override with `client.with_max_retries(n)`. |
 | `signing_algo` | Defaults to `SigningAlgo::Ed25519`. Also accepts `SigningAlgo::Ecdsa`, `SigningAlgo::MlDsa65` and `SigningAlgo::MlDsa87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
-| `e2ee`, `e2ee_version` | E2EE is off by default. v4 encrypts the full payload for Chat and embeddings. Only Chat supports field encryption with `E2eeVersion::V3`. |
+| `e2ee`, `e2ee_version` | E2EE is off by default. v4 encrypts the full payload for Chat, Embeddings, and image generation. Only Chat supports field encryption with `E2eeVersion::V3`. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestation_cache_ttl` | How long verified deployments can be reused. Defaults to one hour. Use `Duration::ZERO` to verify each request. |
 | `response_cache_ttl` | How long a completed response can be verified. Defaults to one hour. Use `Duration::ZERO` to disable retention. |

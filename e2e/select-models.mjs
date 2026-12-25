@@ -33,7 +33,7 @@ async function main() {
     assert.ok(page.models.length > 0, 'Model catalog pagination made no progress');
   }
 
-  const endpoints = ['chat', 'responses', 'messages', 'embeddings', ...(needsSystemOne ? ['systemone'] : [])];
+  const endpoints = ['chat', 'responses', 'messages', 'embeddings', 'images', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
       .map(({ id, provider, ephemeral, pq, amd }) => ({
@@ -65,6 +65,14 @@ async function main() {
       assert.ok(
         metadata.architecture?.outputModalities?.includes('embedding'),
         `Expected embedding output for E2E model: ${id}`,
+      );
+      continue;
+    }
+
+    if (endpoint === 'images') {
+      assert.ok(
+        metadata.architecture?.outputModalities?.includes('image'),
+        `Expected image output for E2E model: ${id}`,
       );
       continue;
     }

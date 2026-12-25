@@ -41,6 +41,7 @@ from .e2ee_v4 import (
     encode_e2ee_v4_request_frame,
 )
 from .embeddings import embedding_receipt_id
+from .images import image_receipt_id
 from .pq_model import _verify_model_binding
 from .retry import InferenceStatusError, dispatch
 
@@ -817,6 +818,8 @@ def _decrypt_response(
 
         if complete is not None and path == '/v1/embeddings':
             lookup = embedding_receipt_id(value)
+        elif complete is not None and path == '/v1/images/generations':
+            lookup = image_receipt_id(value)
         else:
             lookup = stream_id if stream else value.get('id')
         if lookup is not None and (

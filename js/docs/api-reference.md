@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -52,6 +52,29 @@ For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
 header. Encrypted requests use the ID from the decrypted response.
 
 [Embeddings example](../../examples/example-js/gateway/embeddings.ts)
+
+## Image generation
+
+`POST /v1/images/generations` · `ImageGenerateParams` → `ImagesResponse`
+
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
+```ts
+const client = new InferenceClient({ apiKey, e2ee: true });
+const result = await client.images.generate({
+  model: 'black-forest-labs/FLUX.2-klein-4B',
+  prompt: 'A small sailboat on a calm lake',
+});
+if (result.id) await client.verifyResponse(result.id);
+```
+
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
+[Image generation example](../../examples/example-js/gateway/image-generation.ts)
 
 ## Responses
 
@@ -104,19 +127,19 @@ reads only `maxRetries` from the TypeSafe retry policy.
 
 | Option | Use |
 | --- | --- |
-| `maxRetries` | Extra inference attempts (default `0`). Chat, Embeddings, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
+| `maxRetries` | Extra inference attempts (default `0`). Pass `{ maxRetries: n }` as the second argument to `create` or `generate`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | Defaults to `ed25519`. Also accepts `ecdsa`, `ml-dsa-65` and `ml-dsa-87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
-| `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `e2eeVersion: 3` for Chat field encryption only. |
+| `e2ee`, `e2eeVersion` | Off by default. When enabled, v4 encrypts the full Chat, Embeddings, or image generation payload. Only Chat supports v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
-`timeout` applies per attempt. Chat, Embeddings, Responses, and Messages retry timeouts only before
-response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
+`timeout` applies per attempt. Chat, Embeddings, image generation, Responses, and Messages retry
+timeouts only before response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
 
 For a proxy that terminates TLS, or an HTTP endpoint, set
 `gatewayVerification.includeSpkiFingerprint` to `false` in Node.

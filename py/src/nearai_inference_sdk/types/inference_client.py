@@ -29,6 +29,7 @@ ChatCompletion = openai.types.chat.ChatCompletion
 ChatCompletionChunk = openai.types.chat.ChatCompletionChunk
 ChatCompletionsStream = openai.AsyncStream[ChatCompletionChunk]
 EmbeddingCreateParams = openai.types.EmbeddingCreateParams
+ImageGenerateParams = openai.types.ImageGenerateParams
 ResponsesCreateParams = openai.types.responses.ResponseCreateParams
 Response = openai.types.responses.Response
 ResponseStreamEvent = openai.types.responses.ResponseStreamEvent
@@ -91,6 +92,10 @@ class EmbeddingCreate[**P](Protocol):
     async def __call__(
         self, *args: P.args, **kwargs: P.kwargs
     ) -> CreateEmbeddingResponse | Base64EmbeddingResponse: ...
+
+
+class ImagesResponse(openai.types.ImagesResponse):
+    id: str | None = None
 
 
 type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | None]

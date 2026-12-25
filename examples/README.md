@@ -6,6 +6,10 @@ They check the receipt before printing JSON or after the stream ends.
 The embeddings examples use E2EE v4 with ML-DSA-65. Ed25519 and ECDSA
 receipt lookups can return HTTP 404 even when the vectors have an ID.
 
+The image generation examples use E2EE v4 to verify the model receipt.
+With plaintext requests, filling in omitted fields can change the signed
+request bytes and cause `signature.payload_mismatch`.
+
 ## Configuration
 
 The model attestation example fetches public reports for `z-ai/glm-5.3-flash`,
@@ -32,7 +36,7 @@ run from `examples/example-js`, `examples/example-py`, `examples/example-rs`, or
 
 Entry points are under `gateway/` (`src/gateway/` in Rust).
 All languages share the entry-point names
-`chat-completions`, `embeddings`, `systemone`, `messages`, and `responses`. Standalone verification
+`chat-completions`, `embeddings`, `image-generation`, `systemone`, `messages`, and `responses`. Standalone verification
 adds `-bare`; official SDK integrations add `-with-<vendor>-sdk`. Python and Rust source filenames use
 underscores in place of hyphens.
 
@@ -44,12 +48,16 @@ underscores in place of hyphens.
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |
 | Embeddings, native client | `node gateway/embeddings.ts` | `uv run python -m gateway.embeddings` | `cargo run --bin embeddings` | `go run ./gateway/embeddings` |
 | Embeddings, official OpenAI SDK | `node gateway/embeddings-with-openai-sdk.ts` | `uv run python -m gateway.embeddings_with_openai_sdk` | — | `go run ./gateway/embeddings-with-openai-sdk` |
+| Image generation | `node gateway/image-generation.ts` | `uv run python -m gateway.image_generation` | `cargo run --bin image-generation` | `go run ./gateway/image-generation` |
 | Responses, native client | `node gateway/responses.ts` | `uv run python -m gateway.responses` | `cargo run --bin responses` | `go run ./gateway/responses` |
 | Responses, official OpenAI SDK | `node gateway/responses-with-openai-sdk.ts` | `uv run python -m gateway.responses_with_openai_sdk` | — | `go run ./gateway/responses-with-openai-sdk` |
 | Messages, native client | `node gateway/messages.ts` | `uv run python -m gateway.messages` | `cargo run --bin messages` | `go run ./gateway/messages` |
 | Messages, official Anthropic SDK | `node gateway/messages-with-anthropic-sdk.ts` | `uv run python -m gateway.messages_with_anthropic_sdk` | — | `go run ./gateway/messages-with-anthropic-sdk` |
 | System One, native client | `node gateway/systemone.ts` | `uv run python -m gateway.systemone` | `cargo run --bin systemone` | `go run ./gateway/systemone` |
 | System One, official TypeSafe SDK | `node gateway/systemone-with-typesafe-sdk.ts` | `uv run python -m gateway.systemone_with_typesafe_sdk` | — | — |
+
+The image generation example uses E2EE v4 with `black-forest-labs/FLUX.2-klein-4B`.
+It verifies the receipt when the response includes an ID and prints the image count.
 
 For System One, set `NEARAI_MODEL` to your System One model ID.
 

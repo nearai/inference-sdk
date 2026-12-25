@@ -248,6 +248,43 @@ for (const c of JSON.parse(
     }
   });
 
+  test(`image uses the ML-DSA Gateway receipt header (${c.algorithm})`, async () => {
+    const { attestation, clientBinding, verifiers } = gatewayEvidence();
+    jest
+      .spyOn(AttestationClient.prototype, 'fetchGatewayAttestation')
+      .mockResolvedValue({ attestation, clientBinding });
+    const client = new InferenceClient({
+      apiKey: 'test',
+      baseUrl: 'https://example.test/v1',
+      signingAlgo: c.algorithm,
+      gatewayVerification: { verifiers },
+    });
+    const model = 'test-model';
+    const headers = { 'Inference-Id': 'gateway-id' };
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ data: [null] }, { headers }))
+      .mockResolvedValueOnce(
+        Response.json(
+          { id: 'body-id', data: [{ url: 'https://example.test/image.png' }] },
+          { headers },
+        ),
+      );
+    try {
+      const send = () => client.images.generate({ model, prompt: 'boat' });
+      await expect(send()).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      const result = await send();
+      expect(result.id).toBe('gateway-id');
+      await expect(client.verifyResponse('body-id')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
   test(`gateway receipt ${c.algorithm}`, async () => {
     const input = gatewayEvidence();
     const report = input.attestation;

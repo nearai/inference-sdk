@@ -30,6 +30,7 @@ use tokio::sync::Mutex;
 
 pub type CreateChatCompletionParams = Value;
 pub type CreateEmbeddingParams = Value;
+pub type GenerateImageParams = Value;
 pub type CreateResponseParams = Value;
 pub type CreateMessageParams = Value;
 
@@ -302,9 +303,47 @@ pub struct InferenceClient {
     max_retries: u32,
     inner: Arc<Inner>,
 }
+
+#[derive(Clone, Copy)]
+enum ListEndpoint {
+    Embeddings,
+    Images,
+}
+
+impl ListEndpoint {
+    fn from_path(path: &str) -> Option<Self> {
+        match path {
+            "embeddings" => Some(Self::Embeddings),
+            "images/generations" => Some(Self::Images),
+            _ => None,
+        }
+    }
+
+    fn v4_path(self) -> &'static str {
+        match self {
+            Self::Embeddings => "/v1/embeddings",
+            Self::Images => "/v1/images/generations",
+        }
+    }
+
+    fn invalid_response(self) -> ApiError {
+        match self {
+            Self::Embeddings => invalid_embedding_response(),
+            Self::Images => invalid_image_response(),
+        }
+    }
+
+    fn validate(self, value: &Value) -> Result<(), ApiError> {
+        match self {
+            Self::Embeddings => validate_embeddings(value),
+            Self::Images => validate_images(value),
+        }
+    }
+}
+
 struct ResponseCapture {
     inference_id: Option<String>,
-    embeddings: bool,
+    list_endpoint: Option<ListEndpoint>,
     owner: InferenceClient,
     mode: crate::sse::SseMode,
     session: Arc<Session>,
@@ -401,24 +440,23 @@ impl ResponseCapture {
         while let Some(chunk) = source.next().await {
             wire.extend_from_slice(&chunk?);
         }
-        let invalid = if self.embeddings {
-            invalid_embedding_response
-        } else {
-            invalid_response
+        let invalid = || {
+            self.list_endpoint
+                .map_or_else(invalid_response, ListEndpoint::invalid_response)
         };
         let wire = bytes::Bytes::from(wire);
         let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid())?;
         let raw = if let Some(ctx) = self.enc_ctx.as_ref() {
-            decrypt_response_ctx(&mut value, ctx, false)?.filter(|_| self.embeddings)
+            decrypt_response_ctx(&mut value, ctx, false)?.filter(|_| self.list_endpoint.is_some())
         } else {
             Some(wire.clone())
         };
-        if self.embeddings {
+        if let Some(endpoint) = self.list_endpoint {
             // Only the parsed result exposes a plaintext ML-DSA header ID.
             if let (Some(id), Some(obj)) = (&self.inference_id, value.as_object_mut()) {
                 obj.insert("id".into(), Value::String(id.clone()));
             }
-            validate_embeddings(&value)?;
+            endpoint.validate(&value)?;
             if value.get("id").is_none() {
                 return Ok((value, raw));
             }
@@ -640,10 +678,14 @@ impl InferenceClient {
             .find(|route| *route != "/v1/completions" && route.strip_prefix("/v1/") == Some(path))
             .ok_or_else(|| input("path", "expected an E2EE v4 model endpoint"))?;
 
-        let embeddings = path == "embeddings";
-        if embeddings {
+        let list_endpoint = ListEndpoint::from_path(path);
+        if list_endpoint.is_some() {
             if payload["stream"] == true {
-                return Err(input("stream", "embeddings do not support streaming").into());
+                return Err(input(
+                    "stream",
+                    "embeddings and image generation do not support streaming",
+                )
+                .into());
             }
             // The ML-DSA v4 envelope omits the stream flag on non-streaming routes.
             if let Some(fields) = payload.as_object_mut() {
@@ -710,11 +752,11 @@ impl InferenceClient {
             } else {
                 let wire = cloud_api::bounded_body(response, ApiResource::Completion, 64 << 20).await?;
                 let (value, raw, check) = pending.open_json(&wire)?;
-                if embeddings {
-                    validate_embeddings(&value)?;
+                if let Some(endpoint) = list_endpoint {
+                    endpoint.validate(&value)?;
                 }
                 bind_response_id(&mut id, &value)?;
-                (Some((value, embeddings.then_some(raw))), check)
+                (Some((value, list_endpoint.map(|_| raw))), check)
             };
 
             if !id.is_empty() {
@@ -1226,6 +1268,18 @@ impl InferenceClient {
         self.json_request("embeddings", &body)
     }
 
+    /// Create a non-streaming image list. Verify the receipt using the returned ID when present.
+    pub async fn generate_image(&self, body: GenerateImageParams) -> Result<Value, InferenceError> {
+        self.create_json("images/generations", body).await
+    }
+
+    pub fn image_generation_request(
+        &self,
+        body: GenerateImageParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("images/generations", &body)
+    }
+
     pub async fn create_response(
         &self,
         body: CreateResponseParams,
@@ -1268,7 +1322,8 @@ impl InferenceClient {
     }
 
     async fn create_json(&self, path: &str, body: Value) -> Result<Value, InferenceError> {
-        if path != "embeddings" && body.get("stream") == Some(&Value::Bool(true)) {
+        if ListEndpoint::from_path(path).is_none() && body.get("stream") == Some(&Value::Bool(true))
+        {
             return Err(input("stream", "use the streaming creation method").into());
         }
         if let Some(profile) = self.inner.model_profile {
@@ -1434,17 +1489,13 @@ impl InferenceClient {
         }
         actual.set_query(None);
         let path = actual.as_str().strip_prefix(self.base_url());
-        let embeddings = path == Some("embeddings");
+        let list_endpoint = path.and_then(ListEndpoint::from_path);
         let responses = path == Some("responses");
         let messages = path == Some("messages");
-        let header_id = pq
-            && matches!(
-                path,
-                Some("embeddings" | "rerank" | "score" | "images/generations")
-            );
+        let header_id = pq && (list_endpoint.is_some() || matches!(path, Some("rerank" | "score")));
         let gateway_only =
             responses || messages || header_id || (pq && path == Some("completions"));
-        if path != Some("chat/completions") && !gateway_only && !embeddings {
+        if path != Some("chat/completions") && !gateway_only && list_endpoint.is_none() {
             return Err(input(
                 "request.url",
                 "expected configured inference creation endpoint",
@@ -1459,16 +1510,20 @@ impl InferenceClient {
             .into());
         }
         let parsed = decode_request(&request)?;
-        if embeddings {
+        if list_endpoint.is_some() {
             if parsed["stream"] == true {
-                return Err(input("stream", "embeddings do not support streaming").into());
+                return Err(input(
+                    "stream",
+                    "embeddings and image generation do not support streaming",
+                )
+                .into());
             }
             if options.e2ee
                 && (options.e2ee_version != E2eeVersion::V4 || options.uses_ephemeral_model_key())
             {
                 return Err(input(
                     "e2ee",
-                    "embeddings require E2EE v4 with the default model key",
+                    "embeddings and image generation require E2EE v4 with the default model key",
                 )
                 .into());
             }
@@ -1508,8 +1563,8 @@ impl InferenceClient {
                     "E2EE requires model evidence",
                 )
             })?;
-            let prepared = if embeddings {
-                prepare_e2ee_v4_request(request, &model_key, Some("/v1/embeddings"))?
+            let prepared = if let Some(endpoint) = list_endpoint {
+                prepare_e2ee_v4_request(request, &model_key, Some(endpoint.v4_path()))?
             } else {
                 prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?
             };
@@ -1620,11 +1675,10 @@ impl InferenceClient {
         } else {
             crate::sse::SseMode::Chat
         };
-        if embeddings
-            && response.status.is_success()
-            && !response.has_media_type("application/json")
-        {
-            return Err(invalid_embedding_response().into());
+        if let Some(endpoint) = list_endpoint {
+            if response.status.is_success() && !response.has_media_type("application/json") {
+                return Err(endpoint.invalid_response().into());
+            }
         }
         let inference_id = if header_id && response.status.is_success() {
             if response.has_media_type("text/event-stream") {
@@ -1642,7 +1696,7 @@ impl InferenceClient {
         };
         let capture = ResponseCapture {
             inference_id,
-            embeddings,
+            list_endpoint,
             owner: self.clone(),
             mode,
             session,
@@ -1955,6 +2009,34 @@ fn invalid_embedding_response() -> ApiError {
         expected:
             "a non-empty list of numeric vectors or encoded embeddings and an optional non-empty ID"
                 .into(),
+        actual: "missing or invalid".into(),
+    }
+}
+
+fn validate_images(value: &Value) -> Result<(), ApiError> {
+    let data = value["data"]
+        .as_array()
+        .ok_or_else(invalid_image_response)?;
+    let valid = data.iter().all(|item| {
+        ["url", "b64_json"]
+            .iter()
+            .any(|key| item[*key].as_str().is_some_and(|s| !s.trim().is_empty()))
+    });
+    if data.is_empty()
+        || !valid
+        || value
+            .get("id")
+            .is_some_and(|id| id.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(invalid_image_response());
+    }
+    Ok(())
+}
+
+fn invalid_image_response() -> ApiError {
+    ApiError::InvalidResponse {
+        path: "images/generations".into(),
+        expected: "a non-empty image list with a URL or b64_json in every item and an optional non-empty ID".into(),
         actual: "missing or invalid".into(),
     }
 }
@@ -2528,6 +2610,68 @@ mod cache_tests {
             }
             client.clear_response_cache().await;
             let request = client.embedding_request(params.clone()).unwrap();
+            let response = client.send(request).await.unwrap();
+            assert_eq!(response.headers["inference-id"], "header");
+            assert_eq!(response.bytes().await.unwrap(), body.as_bytes());
+            client.clear_response_cache().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn plaintext_ml_dsa_images_expose_header_id_and_keep_signed_bytes() {
+        use serde_json::json;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            base_url: format!("{}/tenant/v1", server.uri()),
+            signing_algo: SigningAlgo::MlDsa65,
+            ..Default::default()
+        })
+        .unwrap();
+        client.inner.state.lock().await.sessions.insert(
+            "model".into(),
+            (Instant::now(), Arc::new(test_session("ab"))),
+        );
+        let params = json!({"model":"model"});
+        let header_required = Mock::given(path("/tenant/v1/images/generations"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"body","data":[{"b64_json":"AA=="}]})),
+            )
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            client
+                .generate_image(params.clone())
+                .await
+                .unwrap_err()
+                .code(),
+            "api.invalid_response"
+        );
+        drop(header_required);
+        for body in [
+            r#"{ "data":[{"b64_json":"AA=="}] }"#,
+            r#"{ "data":[{"b64_json":"AA=="}], "id":"body" }"#,
+        ] {
+            let _mock = Mock::given(path("/tenant/v1/images/generations"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("Inference-Id", "header")
+                        .set_body_raw(body, "application/json"),
+                )
+                .mount_as_scoped(&server)
+                .await;
+            let result = client.generate_image(params.clone()).await.unwrap();
+            assert_eq!(result["id"], "header");
+            {
+                let state = client.inner.state.lock().await;
+                assert!(!state.responses.contains_key("body"));
+                let record = state.responses["header"].state.lock().unwrap();
+                assert_eq!(record.captured.as_ref().unwrap().response, body.as_bytes());
+            }
+            client.clear_response_cache().await;
+            let request = client.image_generation_request(params.clone()).unwrap();
             let response = client.send(request).await.unwrap();
             assert_eq!(response.headers["inference-id"], "header");
             assert_eq!(response.bytes().await.unwrap(), body.as_bytes());

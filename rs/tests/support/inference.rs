@@ -71,6 +71,7 @@ pub(super) struct Fixture {
     pub(super) tampered_ohttp_response: bool,
     pub(super) response_body: Option<Vec<u8>>,
     pub(super) next_embedding_body: Mutex<Option<Vec<u8>>>,
+    pub(super) next_image_body: Mutex<Option<Vec<u8>>>,
     pub(super) response_provider_receipt: bool,
     pub(super) response_tamper: bool,
     pub(super) response_status: Option<u16>,
@@ -378,6 +379,47 @@ impl Respond for Fixture {
                 );
                 ResponseTemplate::new(200).set_body_raw(wire, "application/json")
             }
+            "/v1/images/generations" => {
+                assert_eq!(r.method, "POST");
+                assert_eq!(r.headers["x-no-aliasing"], "true");
+                let public = hex::encode(key(7).verifying_key().as_bytes());
+                assert_eq!(r.headers["x-model-pub-key"], public.as_str());
+                let request: Value = serde_json::from_slice(&r.body).unwrap();
+                let body = self
+                    .next_image_body
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| IMAGE_RESPONSE.as_bytes().to_vec());
+                let (wire, kind) = if let Some(reply) = r.headers.get("x-client-pub-key") {
+                    assert_eq!(r.headers["x-encryption-version"], "4");
+                    assert_eq!(request.as_object().unwrap().len(), 2);
+                    assert_eq!(request["model"], "vendor/model");
+                    let encrypted = encryption::image_response(
+                        request["encrypted_request"].as_str().unwrap(),
+                        reply.to_str().unwrap(),
+                        &body,
+                    );
+                    let id = if self.response_tamper {
+                        "wrong"
+                    } else {
+                        "img-test"
+                    };
+                    (
+                        format!(r#"{{ "id": "{id}", "encrypted_response": "{encrypted}" }}"#)
+                            .into_bytes(),
+                        "provider_tee",
+                    )
+                } else {
+                    assert_eq!(request, image_request_body());
+                    (body, "gateway")
+                };
+                self.receipts.lock().unwrap().insert(
+                    "img-test".into(),
+                    (r.body.clone(), wire.clone(), kind.into()),
+                );
+                ResponseTemplate::new(200).set_body_raw(wire, "application/json")
+            }
             "/v1/responses" => {
                 self.chat.fetch_add(1, Ordering::SeqCst);
                 assert!(self.gateway.load(Ordering::SeqCst) > 0);
@@ -595,7 +637,9 @@ impl Respond for Fixture {
                     );
                 }
                 inner.body = message.content().to_vec();
-                let id = if inner.url.path() == "/v1/messages" {
+                let id = if inner.url.path() == "/v1/images/generations" {
+                    "img-test".into()
+                } else if inner.url.path() == "/v1/messages" {
                     "msg_fixture".into()
                 } else if inner.url.path() == "/v1/responses" {
                     "resp_fixture".into()
@@ -689,6 +733,16 @@ pub(super) async fn setup_with_default_version(
 
 pub(super) fn body() -> Value {
     json!({"model":"vendor/model","messages":[{"role":"user","content":"Hello"}]})
+}
+
+pub(super) const IMAGE_RESPONSE: &str =
+    r#"{ "id": "img-test", "seed": 9007199254740993, "data": [{"b64_json":"AA=="}] }"#;
+
+pub(super) fn image_request_body() -> GenerateImageParams {
+    json!({
+        "model": "vendor/model", "prompt": "A small sailboat on a calm lake",
+        "size": "1024x1024", "seed": 9007199254740993_u64,
+    })
 }
 
 pub(super) fn ohttp_config() -> ohttp::KeyConfig {

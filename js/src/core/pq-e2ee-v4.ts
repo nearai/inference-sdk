@@ -45,6 +45,7 @@ import {
   validateV4OuterEnvelope,
 } from './e2ee-v4';
 import { embeddingReceiptId } from './embedding-response';
+import { imageReceiptId } from './image-response';
 
 import { type PQModelBinding, verifyPQModelBinding } from './pq-model';
 import { dispatch, withRetryDelay } from './retry';
@@ -859,6 +860,7 @@ function decryptPQResponse(
       reader.releaseLock();
     }
     if (path === '/v1/embeddings') embeddingReceiptId(value);
+    if (path === '/v1/images/generations') imageReceiptId(value);
     const lookup = stream ? streamId : value?.id;
     if (
       lookup != null &&
