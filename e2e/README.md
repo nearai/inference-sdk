@@ -106,4 +106,8 @@ CGO_ENABLED=0 go -C go test -tags=e2e ./e2e -run '^TestChat$/^pq_' -count=1
 (cd rs && cargo test --locked --test e2e -- --ignored --test-threads=1 chat/pq_)
 ```
 
+Messages tests use ML-DSA-65 and ML-DSA-87 for NEAR models and retain the
+classical signing modes for external models. Both JSON and streaming cases
+require visible text, an `end_turn` finish and a matching Gateway receipt.
+
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

@@ -26,6 +26,7 @@ export const cases: {
   })[];
   amd_kds_url: string;
   receipts: ReceiptMode[];
+  pq_messages: Omit<PostQuantumMode, 'version'>[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(
   readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),

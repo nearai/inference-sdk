@@ -10,7 +10,7 @@
     "ephemeral": true,
     "pq": true,
     "provider": "near",
-    "endpoints": ["chat"]
+    "endpoints": ["chat", "messages"]
   },
   {
     "id": "Qwen/Qwen3-Embedding-0.6B",

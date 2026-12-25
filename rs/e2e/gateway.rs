@@ -53,6 +53,7 @@ struct LiveCases {
     chat: Vec<ChatMode>,
     amd_kds_url: String,
     receipts: Vec<ReceiptMode>,
+    pq_messages: Vec<ReceiptMode>,
     systemone: Vec<SigningAlgo>,
 }
 
@@ -307,7 +308,13 @@ fn main() -> io::Result<()> {
     }
     for endpoint in ["responses", "messages"] {
         for model in select_models(&catalog, endpoint)? {
-            for mode in &cases.receipts {
+            let modes = if endpoint == "messages" && model.provider == "near" {
+                &cases.pq_messages
+            } else {
+                &cases.receipts
+            };
+
+            for mode in modes {
                 let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
                 let model = model.clone();
                 let kds_url = cases.amd_kds_url.clone();

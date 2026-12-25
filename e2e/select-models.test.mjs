@@ -169,6 +169,12 @@ test('both ML-DSA profiles cover plaintext and encrypted Chat without OHTTP', as
   }
 });
 
+test('Messages covers both ML-DSA profiles without OHTTP', async () => {
+  const { pq_messages: modes } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  assert.deepEqual(modes.map(m => m.signing_algo).sort(), ['ml-dsa-65', 'ml-dsa-87']);
+  assert.ok(modes.every(m => m.ohttp === false));
+});
+
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
   const models = config.map(({ id, provider, endpoints }) => {
@@ -180,7 +186,7 @@ test('the production model configuration preserves required endpoint and provide
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'images:near', 'systemone:external',
+    'responses:near', 'responses:external', 'messages:near', 'messages:external', 'embeddings:near', 'images:near', 'systemone:external',
   ]);
   const ephemeral = result.filter(m => m.ephemeral);
   assert.ok(ephemeral.length > 0);

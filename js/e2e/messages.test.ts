@@ -5,8 +5,9 @@ import { InferenceClient } from '../dist/node.js';
 import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 const models = selectedModels('messages');
-for (const { id: model } of models) {
-  for (const { id, signing_algo: signingAlgo, ohttp } of cases.receipts) {
+for (const { id: model, provider } of models) {
+  const modes = provider === 'near' ? cases.pq_messages : cases.receipts;
+  for (const { id, signing_algo: signingAlgo, ohttp } of modes) {
     test(`messages/${id}/${model}`, {
       timeout: 180_000,
     }, async (t) => {
@@ -23,7 +24,7 @@ for (const { id: model } of models) {
       const request: ant.Anthropic.MessageCreateParamsNonStreaming = {
         model,
         messages: [{ role: 'user', content: 'Reply with the word OK.' }],
-        max_tokens: 128,
+        max_tokens: 256,
       };
 
       for (const stream of [false, true]) {
