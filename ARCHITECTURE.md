@@ -131,10 +131,9 @@ flowchart TB
     R -->|request and response bytes| V
     A["AttestationVerificationResult"]:::data -->|verified attestations| V
     V -.->|gateway signature| VG("verifyGatewayResponse"):::fn
-    V --> Result["VerifiedCompletionResult"]:::data
     V -.->|model signature| VM("verifyModelResponse"):::fn
-    VG ~~~ Result
-    VM ~~~ Result
+    VG --> Result["VerifiedCompletionResult"]:::data
+    VM --> Result
 
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
     classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
