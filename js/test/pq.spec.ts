@@ -436,10 +436,64 @@ for (const v of JSON.parse(
     }
   });
 
+  const envelope = readFileSync(
+    resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
+  ).toString('hex');
+  const snpReport = (nonce: string | null, proof = envelope) => ({
+    model_name: v.model,
+    key_mode: 'ephemeral',
+    request_nonce: nonce,
+    signing_algo: v.algorithm,
+    signing_address: v.receipt.signing_address,
+    signing_public_key: v.signing_key,
+    encryption_public_key: v.public_key,
+    info: { tcb_info: { app_compose: '{}' } },
+    intel_quote: proof === envelope ? '' : 'aa',
+    event_log: [],
+    dstack_attestation: proof,
+  });
+
+  test.each(['only', 'first', 'last'] as const)(
+    `signing address mismatch takes priority for ${v.algorithm} (%s)`,
+    async (order) => {
+      const collateral = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new TypeError('offline'));
+      const fetch = jest.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : input);
+        const report = snpReport(url.searchParams.get('nonce'));
+        const mismatch = { ...report, signing_address: '00'.repeat(64) };
+        const reports = [mismatch];
+        if (order === 'first') reports.push(report);
+        if (order === 'last') reports.unshift(report);
+        return Response.json({ model_attestations: reports });
+      });
+
+      try {
+        await expect(
+          exchange(
+            {
+              algorithm: v.algorithm,
+              baseUrl: 'https://example.test',
+              apiKey: '',
+              fetch,
+            },
+            '/v1/chat/completions',
+            { model: v.model },
+          ),
+        ).rejects.toMatchObject({
+          failure: { code: 'binding.model_public_key_mismatch' },
+          retryable: false,
+        });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(collateral).toHaveBeenCalledTimes(order === 'only' ? 0 : 1);
+      } finally {
+        collateral.mockRestore();
+      }
+    },
+  );
+
   test(`SNP model policy for ${v.algorithm}`, async () => {
-    const envelope = readFileSync(
-      resolve(__dirname, '../../test-fixtures/turin-with-chain.scale'),
-    ).toString('hex');
     const tdxQuote = jest.fn(async () => {
       throw new Error('unexpected Intel verification');
     });
@@ -451,21 +505,7 @@ for (const v of JSON.parse(
       const fetch = jest.fn(async (input: RequestInfo | URL) => {
         const url = new URL(input instanceof Request ? input.url : input);
         return Response.json({
-          model_attestations: [
-            {
-              model_name: v.model,
-              key_mode: 'ephemeral',
-              request_nonce: url.searchParams.get('nonce'),
-              signing_algo: v.algorithm,
-              signing_address: v.receipt.signing_address,
-              signing_public_key: v.signing_key,
-              encryption_public_key: v.public_key,
-              info: { tcb_info: { app_compose: '{}' } },
-              intel_quote: proof === envelope ? '' : 'aa',
-              event_log: [],
-              dstack_attestation: proof,
-            },
-          ],
+          model_attestations: [snpReport(url.searchParams.get('nonce'), proof)],
         });
       });
       const request = exchange(
@@ -549,12 +589,8 @@ for (const v of JSON.parse(
       const url = new URL(input instanceof Request ? input.url : input);
       const nonce = url.searchParams.get('nonce') ?? '';
       challenges.add(nonce);
-      return Response.json({
-        model_attestations: [
-          hexToBytes(v.signing_key),
-          rejected,
-          alternate,
-        ].map((key) => ({
+      const reports = [hexToBytes(v.signing_key), rejected, alternate].map(
+        (key) => ({
           model_name: 'm',
           key_mode: 'ephemeral',
           signing_algo: v.algorithm,
@@ -562,8 +598,10 @@ for (const v of JSON.parse(
           signing_public_key: bytesToHex(key),
           encryption_public_key: v.public_key,
           request_nonce: nonce,
-        })),
-      });
+        }),
+      );
+      reports.unshift({ ...reports[0], signing_address: '00'.repeat(64) });
+      return Response.json({ model_attestations: reports });
     };
     let override: typeof fetch | undefined;
     const request = (owner: object) =>

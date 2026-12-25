@@ -1020,6 +1020,7 @@ async def test_replica_recovery(case, monkeypatch):
             }
             for key in (signing, rejected, alternate)
         ]
+        reports.insert(0, dict(reports[0], signing_address='00' * 64))
         return httpx.Response(200, json={'model_attestations': reports})
 
     async def verify(report, challenge):
@@ -1112,6 +1113,62 @@ async def test_replica_recovery(case, monkeypatch):
     assert pins == [first, first, second]
 
 
+def _pq_snp_report(case, nonce):
+    envelope = CASES.with_name('turin-with-chain.scale').read_bytes().hex()
+    return {
+        'model_name': case['model'],
+        'key_mode': 'ephemeral',
+        'request_nonce': nonce,
+        'signing_algo': case['algorithm'],
+        'signing_address': case['receipt']['signing_address'],
+        'signing_public_key': case['signing_key'],
+        'encryption_public_key': case['public_key'],
+        'info': {'tcb_info': {'app_compose': '{}'}},
+        'intel_quote': '',
+        'event_log': [],
+        'dstack_attestation': envelope,
+    }
+
+
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+@pytest.mark.parametrize('order', ['only', 'first', 'last'])
+async def test_signing_address_mismatch_takes_priority(case, order, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    collateral = AsyncMock(side_effect=httpx.ConnectError('offline'))
+    monkeypatch.setattr(httpx.AsyncClient, 'get', collateral)
+    requests = []
+
+    async def respond(request):
+        requests.append(request.method)
+        report = _pq_snp_report(case, request.url.params['nonce'])
+        mismatch = dict(report, signing_address='00' * 64)
+        reports = [mismatch]
+        if order == 'first':
+            reports.append(report)
+        if order == 'last':
+            reports.insert(0, report)
+        return httpx.Response(200, json={'model_attestations': reports})
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
+    ) as client:
+        with pytest.raises(VerificationError) as caught:
+            await _exchange(
+                client,
+                '/v1/chat/completions',
+                {'model': case['model']},
+                algorithm=case['algorithm'],
+            )
+
+    assert caught.value.failure.code == 'binding.model_public_key_mismatch'
+    assert not caught.value.retryable
+    assert requests == ['GET']
+    assert collateral.await_count == (0 if order == 'only' else 1)
+
+
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
 )
@@ -1125,20 +1182,7 @@ async def test_pq_snp_model_policy(case):
     def unexpected_tdx(_quote):
         pytest.fail('SNP evidence must not use the Intel verifier')
 
-    envelope = CASES.with_name('turin-with-chain.scale').read_bytes().hex()
-    report = {
-        'model_name': case['model'],
-        'key_mode': 'ephemeral',
-        'request_nonce': '11' * 32,
-        'signing_algo': case['algorithm'],
-        'signing_address': case['receipt']['signing_address'],
-        'signing_public_key': case['signing_key'],
-        'encryption_public_key': case['public_key'],
-        'info': {'tcb_info': {'app_compose': '{}'}},
-        'intel_quote': '',
-        'event_log': [],
-        'dstack_attestation': envelope,
-    }
+    report = _pq_snp_report(case, '11' * 32)
     policy = ModelAttestationPolicy(accepted_tcb_statuses=())
     verifiers = ModelAttestationVerifiers(cpu=CpuVerifiers(intel=unexpected_tdx))
 
@@ -1147,7 +1191,7 @@ async def test_pq_snp_model_policy(case):
         await _authenticate(report, report['request_nonce'], policy, verifiers)
     assert exc.value.failure.code == 'policy.tcb_status_not_allowed'
 
-    report.update(dstack_attestation=envelope[:8], intel_quote='aa')
+    report.update(dstack_attestation=report['dstack_attestation'][:8], intel_quote='aa')
     with pytest.raises(VerificationError) as exc:
         await _authenticate(report, report['request_nonce'], policy, verifiers)
     assert exc.value.failure.code == 'quote.verification_failed'

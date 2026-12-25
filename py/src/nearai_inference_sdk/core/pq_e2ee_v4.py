@@ -107,7 +107,7 @@ async def _select(entry, verify_quote, policy, verifiers):
         if (encryption, signing) in entry.retired:
             return None
         if report.get('signing_address') != sha512(signing).hexdigest():
-            return None
+            raise ValueError('Signing address does not match the signing key')
         if verify_quote is not None:
             verified = None
             data = await verify_quote(deepcopy(report), entry.nonce)
