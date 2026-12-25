@@ -12,6 +12,11 @@
     "endpoints": ["chat"]
   },
   {
+    "id": "black-forest-labs/FLUX.2-klein-4B",
+    "provider": "near",
+    "endpoints": ["images"]
+  },
+  {
     "id": "openai/gpt-6.1-sol",
     "provider": "external",
     "endpoints": ["chat", "responses"]

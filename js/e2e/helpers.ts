@@ -80,13 +80,13 @@ export async function retryReceipt<T>(
 }
 
 export function selectedModels(
-  endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
+  endpoint: 'chat' | 'systemone' | 'responses' | 'messages' | 'images',
 ): {
   id: string;
   ephemeral?: boolean;
   pq?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
-  endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
+  endpoint: 'chat' | 'systemone' | 'responses' | 'messages' | 'images';
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));
   const selected = models.filter(

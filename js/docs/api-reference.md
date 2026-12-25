@@ -37,7 +37,12 @@ verified model key. With `stream: true`, take the ID from a completion chunk.
 
 `POST /v1/images/generations` · `ImageGenerateParams` → `ImagesResponse`
 
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
 ```ts
+const client = new InferenceClient({ apiKey, e2ee: true });
 const result = await client.images.generate({
   model: 'black-forest-labs/FLUX.2-klein-4B',
   prompt: 'A small sailboat on a calm lake',
@@ -45,9 +50,10 @@ const result = await client.images.generate({
 if (result.id) await client.verifyResponse(result.id);
 ```
 
-Image generation returns all images in `result.data` at once. Use E2EE v4 to encrypt the request.
-When present, `result.id` is the receipt ID. For plaintext ML-DSA requests, the
-client takes it from the `Inference-Id` header. Other requests use the response body.
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
 [Image generation example](../../examples/example-js/gateway/image-generation.ts)
 
 ## Responses

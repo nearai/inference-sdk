@@ -171,13 +171,15 @@ test('both ML-DSA profiles cover plaintext and encrypted Chat without OHTTP', as
 
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
-  const models = config.map(({ id, provider, endpoints }) =>
-    model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone')),
-  );
+  const models = config.map(({ id, provider, endpoints }) => {
+    const entry = model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone'));
+    if (endpoints.includes('images')) entry.metadata.architecture.outputModalities = ['image'];
+    return entry;
+  });
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'systemone:external',
+    'responses:near', 'responses:external', 'messages:external', 'images:near', 'systemone:external',
   ]);
   const ephemeral = result.filter(m => m.ephemeral);
   assert.ok(ephemeral.length > 0);

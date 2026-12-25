@@ -52,24 +52,34 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 
 `POST /v1/images/generations`
 
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
 ```go
+client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+    E2EE:          true,
+})
+if err != nil { return err }
+defer client.Close()
+
 result, err := client.Images.Generate(ctx, nearai.ImageGenerateParams{
     Model:  "black-forest-labs/FLUX.2-klein-4B",
     Prompt: "A small sailboat on a calm lake",
 })
 if err != nil { return err }
+if result.ID != "" {
+    if _, err := client.VerifyResponse(ctx, result.ID); err != nil { return err }
+}
 fmt.Println(len(result.Data))
 ```
 
-Specify a model and use a non-streaming request. Each item in `result.Data`
-must have a non-blank `url` or `b64_json`.
-The client rejects invalid data with `api.invalid_response` before storing a receipt.
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `result.ID` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+`result.RawJSON()` preserves the original JSON body.
 
-When `result.ID` is non-empty, pass it to `client.VerifyResponse(ctx, result.ID)`.
-Plaintext ML-DSA uses the required `Inference-Id` header. Other responses use
-the optional JSON `id` after decryption, if applicable. `result.RawJSON()`
-preserves the JSON body even when its ID differs from the header.
-For E2EE, use v4 and leave `ModelKeyMode` unset. ML-DSA selects ephemeral keys automatically.
 [Image generation and verification example](../../examples/example-go/gateway/image-generation/main.go)
 
 ## Responses

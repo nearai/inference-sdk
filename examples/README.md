@@ -5,6 +5,10 @@ request/response bytes against the response receipt. JSON answers are printed
 after verification. SSE text is printed as it arrives, then the receipt is verified
 after the stream finishes; verification failures exit with an error.
 
+The image generation examples use E2EE v4 to verify the model receipt.
+With plaintext requests, filling in omitted fields can change the signed
+request bytes and cause `signature.payload_mismatch`.
+
 ## Configuration
 
 The model attestation example fetches public reports for `z-ai/glm-5.3-flash`,

@@ -37,24 +37,24 @@ verified model key. With `stream=True`, take the ID from a completion chunk.
 
 `POST /v1/images/generations` · `ImageGenerateParams` → `ImagesResponse`
 
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
 ```python
-result = await client.images.generate(
-    model='black-forest-labs/FLUX.2-klein-4B',
-    prompt='A small sailboat on a calm lake',
-)
-if result.id:
-    await client.verify_response(result.id)
+async with InferenceClient(api_key=api_key, e2ee=True) as client:
+    result = await client.images.generate(
+        model='black-forest-labs/FLUX.2-klein-4B',
+        prompt='A small sailboat on a calm lake',
+    )
+    if result.id:
+        await client.verify_response(result.id)
 ```
 
-Specify a model and use a non-streaming request. Each item in `result.data`
-contains a nonblank `url` or `b64_json`. Use E2EE v4 for encrypted requests.
-With Ed25519 or ECDSA, leave `model_key_mode` unset.
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
 
-`result.id` is the receipt ID. Plaintext ML-DSA uses the required `Inference-Id`
-header, even when the body includes a different ID. Other profiles use the
-optional response ID, read after decryption when E2EE is enabled. If it is
-absent, the images are available without a receipt. Raw HTTP responses retain
-their original body ID.
 [Image generation example](../../examples/example-py/gateway/image_generation.py)
 
 ## Responses

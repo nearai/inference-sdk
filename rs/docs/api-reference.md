@@ -40,7 +40,19 @@ Chat supports optional E2EE to a verified model key. For streaming, call
 
 `POST /v1/images/generations`
 
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
 ```rust
+use nearai_inference_sdk::InferenceClientOptions;
+
+let client = InferenceClient::with_options(InferenceClientOptions {
+    api_key: Some(api_key),
+    e2ee: true,
+    ..Default::default()
+})?;
+
 let images = client.generate_image(serde_json::json!({
     "model": "black-forest-labs/FLUX.2-klein-4B",
     "prompt": "A small sailboat on a calm lake"
@@ -50,17 +62,12 @@ if let Some(id) = images["id"].as_str() {
 }
 ```
 
-Supply `model` and `prompt`. Each item in the non-empty `data` array must
-include a nonblank `url` or `b64_json`. Streaming is unsupported.
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `images["id"]` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+For raw HTTP, pass `client.image_generation_request(body)?` to `client.send`
+and read plaintext ML-DSA receipt IDs from `response.headers["inference-id"]`.
 
-For encryption, use E2EE v4 and leave `model_key_mode` unset. The result
-may omit `id` when there is no receipt. For plaintext ML-DSA requests, the
-client sets `id` from the required `Inference-Id` header, even if the body
-has a different ID. For encrypted requests, use the decrypted ID.
-
-For raw HTTP, pass `client.image_generation_request(body)?` to `client.send`.
-The response preserves the original JSON bytes after any decryption.
-For plaintext ML-DSA, read the receipt ID from `response.headers["inference-id"]`.
 [Image generation example](../../examples/example-rs/src/gateway/image_generation.rs)
 
 ## Responses
