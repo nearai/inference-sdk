@@ -1,20 +1,16 @@
 [
   {
-    "id": "z-ai/glm-5.3-flash",
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "provider": "near",
-    "endpoints": ["chat", "responses"]
+    "endpoints": ["chat", "responses"],
+    "amd": true
   },
   {
     "id": "Qwen/Qwen3.8-27B",
     "provider": "near",
     "endpoints": ["chat"],
-    "ephemeral": true
-  },
-  {
-    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
-    "provider": "near",
-    "endpoints": ["chat"],
-    "amd": true
+    "ephemeral": true,
+    "pq": true
   },
   {
     "id": "Qwen/Qwen3-Embedding-0.6B",

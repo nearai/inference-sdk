@@ -9,7 +9,7 @@ import nacl.signing
 from eth_account import Account
 from eth_account.messages import encode_defunct
 
-from ..types.attestation_common import SigningIdentity
+from ..types.attestation_common import SigningIdentity, is_pq
 from ..types.chat import CompletionSignature, CompletionSignatureKind
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
 from ..utils.common import hex_to_bytes
@@ -22,10 +22,24 @@ def verify_model_response(
     response_body: bytes,
     signature: CompletionSignature,
     attestation: VerifiedModelAttestation,
+    *,
+    endpoint_path: str | None = None,
+    request_nonce: bytes | None = None,
 ) -> None:
     """Verify a provider TEE signature over exact request and response bytes."""
 
     _require_kind(signature, 'provider_tee')
+    if is_pq(attestation.signer.signing_algo):
+        from .pq import verify_model_receipt
+
+        return verify_model_receipt(
+            request_body,
+            response_body,
+            signature,
+            attestation,
+            endpoint_path=endpoint_path,
+            request_nonce=request_nonce,
+        )
     model = _model_from_request(request_body)
     expected = _model_signature_text(model, request_body, response_body)
     _verify_signature_text_and_bytes(signature, expected)
@@ -37,10 +51,18 @@ def verify_gateway_response(
     response_body: bytes,
     signature: CompletionSignature,
     attestation: VerifiedGatewayAttestation,
+    *,
+    response_id: str | None = None,
 ) -> None:
     """Verify a Gateway signature over exact client-visible request/response bytes."""
 
     _require_kind(signature, 'gateway')
+    if is_pq(attestation.signer.signing_algo):
+        from .pq import verify_gateway_receipt
+
+        return verify_gateway_receipt(
+            attestation.report, response_id, request_body, response_body, signature
+        )
     expected = _gateway_signature_text(request_body, response_body)
     _verify_signature_text_and_bytes(signature, expected)
     _verify_signature_matches_attestation(signature, attestation.signer)
@@ -118,6 +140,8 @@ def _verify_signature_matches_attestation(
 def _verify_signature_bytes(signature: CompletionSignature) -> None:
     signer = signature.signer
     signed_text = signature.signed_text
+    if is_pq(signer.signing_algo):
+        raise verification_failure('signature.signer_mismatch')
     if signer.signing_algo == 'ecdsa':
         signature_bytes = _parse_signature_hex(signature.signature, 'signature')
         signing_address = _parse_signature_hex(

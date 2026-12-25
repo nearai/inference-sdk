@@ -45,9 +45,11 @@ The Gateway report request uses a fresh nonce and omits `Authorization`,
 verifies the Intel TDX quote and pins the Gateway's attested TLS key before
 checking model capabilities.
 
-For models with `provider_type == "vllm"` and `attestation_supported == true`,
-the SDK requires at least one report and a matching signing key. Every
-report must pass by default. Other models use Gateway-only verification.
+With Ed25519 or ECDSA, models with `provider_type == "vllm"` and
+`attestation_supported == true` require at least one report and a matching
+signing key. Messages can use a report for the requested algorithm without a
+public key because it never pins a model route. Every report must pass by
+default. Other models use Gateway-only verification.
 Golden Measurements, model policies and `model_key_mode: Some(ModelKeyMode::Ephemeral)`
 require model evidence. A client with E2EE enabled also requires model evidence.
 Standalone checks return the selected `model_key` whenever a model is verified.
@@ -69,8 +71,9 @@ println!("{}", reply["choices"][0]["message"]["content"]);
 ```
 
 To require a model signature, check for `ProviderTee` before using the
-answer. The SDK checks the key selected for that request and returns every
-verified report sharing its signing address and algorithm.
+answer. For classical signatures, the client checks the key selected for that
+request and returns every verified report sharing its signing address and
+algorithm. Encrypted ML-DSA returns the selected model report.
 
 For [standalone inference](../../examples/example-rs/src/bin/chat-completions-standalone.rs),
 verify the deployment separately and pass a fresh `ResponseReceipt` for
@@ -140,9 +143,14 @@ A valid Responses receipt can authenticate `response.incomplete` or
 
 ### Embeddings and System One
 
-An [embedding](../../examples/example-rs/src/bin/embeddings.rs) can
-succeed without a receipt ID. If your application requires a signature,
-reject that result explicitly.
+With Ed25519 or ECDSA, an [embedding](../../examples/example-rs/src/bin/embeddings.rs)
+can succeed without an ID. Even if an ID is present, the service may have
+no signature for it. If your application requires a signature, use the
+vectors only after verification succeeds.
+
+For plaintext ML-DSA Embeddings, use `client.send` to read the `Inference-Id`
+response header, or obtain it from `receipt.id()?` on a standalone call.
+The JSON body retains its original ID.
 
 ```rust
 let vectors = client.create_embedding(json!({
@@ -217,6 +225,67 @@ when using E2EE. Re-encoding decoded JSON can change those bytes.
   TLS presents its own public key. Setting `gateway_verification.include_spki_fingerprint`
   to `false` allows an unbound connection. In that case your application must
   trust the intervening transport with credentials and any plaintext it sees.
+
+## ML-DSA and X-Wing
+
+Choose `SigningAlgo::MlDsa65` or `SigningAlgo::MlDsa87` for a supported
+model. Plaintext requests verify only the Gateway. They reject a required
+model policy or Golden Measurements. With `e2ee: true`, the client selects
+an ephemeral X-Wing encryption key paired with the ML-DSA signing key.
+
+```rust
+let client = InferenceClient::with_options(InferenceClientOptions {
+    api_key: Some(api_key.clone()),
+    signing_algo: SigningAlgo::MlDsa65,
+    e2ee: true,
+    ..Default::default()
+})?;
+let reply = client.create_chat_completion(request.clone()).await?;
+client.verify_response(reply["id"].as_str().ok_or("missing ID")?).await?;
+```
+
+For standalone encryption, select the key mode during deployment
+verification. The request takes its algorithm and mode from `model_key`.
+
+```rust
+let deployment = verify_deployment(model, VerifyDeploymentOptions {
+    signing_algo: SigningAlgo::MlDsa65,
+    model_key_mode: Some(ModelKeyMode::Ephemeral),
+    ..Default::default()
+}).await?;
+let GatewayTlsBinding::Attested { spki_fingerprint } = &deployment.gateway.tls_binding else {
+    return Err("missing Gateway TLS binding".into());
+};
+let mut connection = CloudApiOptions::new(api_key);
+connection.http_client = Some(create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?);
+let receipt = ResponseReceipt::new();
+let reply = create_chat_completion(request, ChatCompletionOptions {
+    connection: connection.clone(),
+    e2ee: true,
+    model_key: deployment.model_key,
+    receipt: Some(&receipt),
+    ..Default::default()
+}).await?;
+verify_response(&receipt, VerifyResponseOptions {
+    signature: SignatureSource::Online(&connection),
+    gateway: &deployment.gateway,
+    models: &deployment.models,
+}).await?;
+```
+
+The client checks Golden Measurements on the selected model when enabled.
+If the service rejects the key, the call ends. The next call selects another
+verified pair or refreshes the evidence and repeats the Golden check.
+With TLS pinning disabled, encrypted ML-DSA verifies the Gateway on every
+attempt while model evidence keeps its original expiry. A pin mismatch
+fails the current call and invalidates the cached connection.
+
+For encrypted ML-DSA, online receipt verification makes at most three
+signature requests per check. It never resends inference. For manual
+verification, retain `prepared.response_context()` before consuming the
+response. Pass `(&signature, path, &nonce)` to `verify_model_response`.
+For plaintext ML-DSA, pass `(&signature, id)` to `verify_gateway_response`.
+[Supported endpoints and ID sources](api-reference.md#ml-dsa-65-and-ml-dsa-87)
 
 ## Deployment policies
 

@@ -302,6 +302,7 @@ fn plural_selection_preserves_shared_signer_reports_and_excludes_other_keys() {
         });
         let other_algo = support::verified_model_attestation(SigningIdentity {
             signing_algo: match signing_algo {
+                SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
                 SigningAlgo::Ed25519 => SigningAlgo::Ecdsa,
                 SigningAlgo::Ecdsa => SigningAlgo::Ed25519,
             },

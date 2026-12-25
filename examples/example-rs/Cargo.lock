@@ -2104,6 +2104,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ml-dsa"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "add6b9d92e496f16f4526d68ff29da1483aba4b119baeab8bed3b9e3544a6f3d"
+dependencies = [
+ "crypto-common 0.2.2",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "shake",
+ "signature 3.0.0",
+]
+
+[[package]]
 name = "ml-kem"
 version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2211,10 +2225,12 @@ dependencies = [
  "futures-util",
  "hex",
  "hkdf 0.12.4",
+ "hpke",
  "httpdate",
  "hyper",
  "jsonwebtoken",
  "k256",
+ "ml-dsa",
  "multer",
  "ohttp",
  "p384",

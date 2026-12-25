@@ -27,6 +27,8 @@ class PreparedE2eeRequest:
 
     request: httpx.Request
     decrypt_response: Callable[[httpx.Response], Awaitable[httpx.Response]]
+    endpoint_path: E2eeV4EndpointPath | None = None
+    request_nonce: bytes | None = None
 
 
 #: Deprecated: use ``ModelKey``.

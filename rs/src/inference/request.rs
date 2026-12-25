@@ -15,7 +15,19 @@ impl Operation {
         options: &SendOptions,
     ) -> Result<Self, ApiError> {
         endpoint.validate(options)?;
+        if options.is_pq() && request.url().query().is_some() {
+            return Err(input("request.url", "unexpected query"));
+        }
         let decoded = decode_request(&request)?;
+        if options.is_pq()
+            && endpoint.non_streaming()
+            && (decoded["stream"] == true || (options.e2ee && decoded.get("stream").is_some()))
+        {
+            return Err(input(
+                "stream",
+                "unsupported for non-streaming ML-DSA endpoints",
+            ));
+        }
         if endpoint == Endpoint::Embeddings {
             embeddings::validate_input(&decoded)?;
         }
@@ -60,6 +72,9 @@ impl Operation {
         let headers = request.headers_mut();
         remove_e2ee_headers(headers);
         headers.insert(NO_ALIASING_HEADER, HeaderValue::from_static("true"));
+        if let Some(profile) = options.signing_algo.and_then(SigningAlgo::pq_profile) {
+            headers.insert("x-signing-algo", HeaderValue::from_static(profile.name()));
+        }
         if let Some(key) = model_key {
             headers.insert(
                 "x-model-pub-key",

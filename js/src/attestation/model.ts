@@ -1,6 +1,12 @@
+import { sha512 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
-import { type ClassicalSigningAlgo, classicalKeys } from '../algorithms';
+import {
+  type ClassicalSigningAlgo,
+  classicalKeys,
+  isPqAlgorithm,
+} from '../algorithms';
 import { legacyDeployment } from '../compat/verifiers';
 import { verifyNvidiaPayload } from '../hardware/nvidia';
 import type { SigningIdentity } from '../types/attestation-common';
@@ -24,6 +30,7 @@ import { verifyNativeTdx } from './cpu';
 import { requireHardwarePolicy, runDeploymentPolicy } from './deployment';
 import { verifyDstack } from './dstack';
 import { verifyComposeManagerAttestation } from './manager';
+import { verifyPQModelBinding } from './pq-model';
 import { type DefaultVerifiers, resolveModelChecks } from './verifiers';
 
 type DstackModelAttestation = Omit<
@@ -68,7 +75,7 @@ export async function verifyModel(
   const runtimeMeasurements = await hardware.verifyDeployment(
     attestation.appCompose,
   );
-  const signingPublicKey = await bindModel(
+  const binding = await bindModel(
     attestation,
     clientBinding,
     signer,
@@ -103,7 +110,7 @@ export async function verifyModel(
     deployment,
     gpuEvidence,
     report: attestation,
-    ...(signingPublicKey === undefined ? {} : { signingPublicKey }),
+    ...binding,
   };
 }
 
@@ -115,6 +122,32 @@ async function bindModel(
 ) {
   const { nonce } = clientBinding;
   verifyReportDataClaim(attestation.reportedQuoteData, reportData);
+  const { signingAlgo } = signer;
+  if (isPqAlgorithm(signingAlgo)) {
+    const { ephemeralModel: model, ephemeralSigningAlgo } = clientBinding;
+    const { signingPublicKey, encryptionPublicKey } = attestation;
+    if (
+      !model ||
+      attestation.modelName !== model ||
+      ephemeralSigningAlgo !== signingAlgo ||
+      attestation.keyMode !== 'ephemeral' ||
+      !signingPublicKey ||
+      !encryptionPublicKey
+    )
+      throw modelKeyBindingMismatch();
+    const signing = hexToBuffer(signingPublicKey);
+    if (bytesToHex(sha512(signing)) !== signer.signingAddress)
+      throw modelKeyBindingMismatch();
+    const modelKeyId = verifyPQModelBinding({
+      algorithm: signingAlgo,
+      model,
+      signing,
+      encryption: hexToBuffer(encryptionPublicKey),
+      nonce: hexToBuffer(nonce),
+      reportData,
+    });
+    return { signingPublicKey, modelKeyId };
+  }
   const signingPublicKey = verifySigningPublicKey(attestation, signer);
   if (clientBinding.ephemeralModel !== undefined) {
     if (
@@ -130,7 +163,7 @@ async function bindModel(
       nonce,
       signingPublicKey,
       clientBinding.ephemeralModel,
-      signer.signingAlgo,
+      signingAlgo,
     );
   } else {
     if (attestation.keyMode !== undefined) throw modelKeyBindingMismatch();
@@ -140,7 +173,7 @@ async function bindModel(
       signingAddress: signer.signingAddress,
     });
   }
-  return signingPublicKey;
+  return signingPublicKey === undefined ? {} : { signingPublicKey };
 }
 
 function modelKeyBindingMismatch(): VerificationError {

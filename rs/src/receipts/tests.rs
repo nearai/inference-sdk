@@ -40,6 +40,8 @@ async fn client_receipt_keeps_its_session_until_lookup_reaches_a_terminal_result
     record.finish(Ok(CapturedResponse {
         response: Bytes::from_static(b"response"),
         binding: ReceiptBinding {
+            signing_algo: None,
+            context: None,
             request: vec![1],
             session: Some(session),
             model_key: None,
@@ -91,8 +93,11 @@ async fn active_stream_has_no_expiry_and_idle_cache_releases_finished_records() 
 async fn transport_failure_after_done_withholds_the_terminal_event_and_fails_the_receipt() {
     let receipt = ResponseReceipt::new();
     let capture = ResponseCapture {
+        header_id: None,
         receipts: Receipts::standalone(Some(&receipt)).unwrap(),
         binding: ReceiptBinding {
+            signing_algo: None,
+            context: None,
             request: vec![],
             session: None,
             model_key: None,

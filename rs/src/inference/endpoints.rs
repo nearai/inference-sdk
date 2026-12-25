@@ -4,6 +4,10 @@ use crate::transport::{retry::retryable_status, sse::SseMode};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Endpoint {
     Chat,
+    Text,
+    Rerank,
+    Score,
+    Images,
     Embeddings,
     Responses,
     Messages,
@@ -14,6 +18,10 @@ impl Endpoint {
     fn path(self) -> &'static str {
         match self {
             Self::Chat => "chat/completions",
+            Self::Text => "completions",
+            Self::Rerank => "rerank",
+            Self::Score => "score",
+            Self::Images => "images/generations",
             Self::Embeddings => "embeddings",
             Self::Responses => "responses",
             Self::Messages => "messages",
@@ -37,6 +45,10 @@ impl Endpoint {
         let path = url.as_str().strip_prefix(base);
         [
             Self::Chat,
+            Self::Text,
+            Self::Rerank,
+            Self::Score,
+            Self::Images,
             Self::Embeddings,
             Self::Responses,
             Self::Messages,
@@ -53,7 +65,19 @@ impl Endpoint {
     }
 
     pub(super) fn validate(self, options: &SendOptions) -> Result<(), ApiError> {
+        if options.is_pq() {
+            return match self {
+                Self::SystemOne => Err(input("systemone", "requires Ed25519 or ECDSA")),
+                Self::Responses | Self::Messages | Self::Text if options.e2ee => {
+                    Err(input("e2ee", "unsupported ML-DSA encryption endpoint"))
+                }
+                _ => Ok(()),
+            };
+        }
         match self {
+            Self::Text | Self::Rerank | Self::Score | Self::Images => {
+                Err(input("request.url", "endpoint requires ML-DSA"))
+            }
             Self::Embeddings => embeddings::validate_options(options),
             Self::Responses | Self::Messages if options.e2ee => Err(input(
                 "e2ee",
@@ -70,31 +94,69 @@ impl Endpoint {
         match self {
             Self::Chat => Ok("/v1/chat/completions"),
             Self::Embeddings => Ok("/v1/embeddings"),
+            Self::Rerank => Ok("/v1/rerank"),
+            Self::Score => Ok("/v1/score"),
+            Self::Images => Ok("/v1/images/generations"),
             _ => Err(input("e2ee", "unsupported endpoint")),
         }
     }
 
     pub(super) fn pin_model_key(self) -> bool {
-        match self {
-            Self::Chat | Self::Embeddings | Self::Responses | Self::SystemOne => true,
-            Self::Messages => false,
+        !matches!(self, Self::Messages | Self::Text)
+    }
+
+    pub(super) fn non_streaming(self) -> bool {
+        matches!(
+            self,
+            Self::Embeddings | Self::Rerank | Self::Score | Self::Images
+        )
+    }
+
+    pub(super) fn header_receipt_id(
+        self,
+        options: &SendOptions,
+        response: &InferenceResponse,
+    ) -> Result<Option<String>, ApiError> {
+        if !response.status.is_success()
+            || !options.is_pq()
+            || options.e2ee
+            || !self.non_streaming()
+        {
+            return Ok(None);
         }
+        if response.has_media_type("text/event-stream") {
+            return Err(invalid_response());
+        }
+        let id = response
+            .headers
+            .get("inference-id")
+            .and_then(|v| v.to_str().ok())
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(invalid_response)?;
+        Ok(Some(id.to_owned()))
     }
 
     pub(super) fn signer_policy(self, options: &SendOptions) -> SignerPolicy {
+        if options.is_pq() {
+            return if options.e2ee {
+                SignerPolicy::ModelOnly
+            } else {
+                SignerPolicy::GatewayOnly
+            };
+        }
         match self {
             Self::Chat if options.uses_ephemeral_model_key() => SignerPolicy::ModelOnly,
             Self::Chat | Self::Embeddings | Self::SystemOne => SignerPolicy::GatewayOrModel,
-            Self::Responses | Self::Messages => SignerPolicy::GatewayOnly,
+            _ => SignerPolicy::GatewayOnly,
         }
     }
 
     pub(crate) fn sse_mode(self) -> Result<SseMode, ApiError> {
         match self {
-            Self::Chat => Ok(SseMode::Chat),
+            Self::Chat | Self::Text => Ok(SseMode::Chat),
             Self::Responses => Ok(SseMode::Responses),
             Self::Messages => Ok(SseMode::Messages),
-            Self::Embeddings | Self::SystemOne => Err(self.invalid_response()),
+            _ => Err(self.invalid_response()),
         }
     }
 
@@ -105,9 +167,17 @@ impl Endpoint {
         }
     }
 
-    pub(crate) fn receipt_id(self, value: &Value) -> Result<Option<&str>, ApiError> {
+    pub(crate) fn receipt_id<'a>(
+        self,
+        value: &'a Value,
+        header_id: Option<&'a str>,
+    ) -> Result<Option<&'a str>, ApiError> {
         if self == Self::Embeddings {
-            return embeddings::receipt_id(value);
+            // Validate the list even when the Gateway supplies the lookup ID.
+            return Ok(header_id.or(embeddings::receipt_id(value)?));
+        }
+        if header_id.is_some() {
+            return Ok(header_id);
         }
         value
             .get("id")

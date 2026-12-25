@@ -9,7 +9,10 @@ type ReceiptMode = { id: string } & (
 );
 export const cases: {
   golden_measurements: { base_url: string; model: string };
-  chat: (ReceiptMode & {
+  chat: ((
+    | ReceiptMode
+    | { id: string; signing_algo: 'ml-dsa-65' | 'ml-dsa-87'; ohttp: false }
+  ) & {
     e2ee: boolean;
     version?: 3 | 4;
     model_key_mode?: 'ephemeral';
@@ -75,6 +78,7 @@ type SelectedModel = {
   id: string;
   amd?: boolean;
   ephemeral?: boolean;
+  pq?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
   endpoint: Endpoint;
 };

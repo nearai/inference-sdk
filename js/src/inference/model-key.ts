@@ -1,7 +1,12 @@
 import { Buffer } from 'buffer';
 import ed2curve from 'ed2curve';
-import { classicalKeys } from '../algorithms';
-import type { SigningAlgo } from '../types/attestation-common';
+import {
+  type ClassicalSigningAlgo,
+  classicalKeys,
+  isPqAlgorithm,
+  type PqSigningAlgo,
+} from '../algorithms';
+
 import { hexToBuffer } from '../utils/common';
 import { invalidInput, VerificationError } from '../utils/errors';
 
@@ -10,8 +15,22 @@ export const ECDSA_PUBLIC_KEY_BYTES = 65;
 const ECDSA_RAW_PUBLIC_KEY_BYTES = classicalKeys.ecdsa.publicKeyBytes;
 
 /** Model public key and signing algorithm used for routing, encryption, and signature verification. */
-export type ModelKey = {
-  readonly signingAlgo: SigningAlgo;
+export type ModelKey = ClassicalModelKey | PqModelKey;
+
+export type PqModelKey = {
+  readonly signingAlgo: PqSigningAlgo;
+  readonly publicKey: string;
+  readonly encryptionPublicKey: string;
+  readonly modelKeyId?: string;
+  readonly keyMode?: 'ephemeral';
+};
+
+export function isPqModelKey(key: ModelKey): key is PqModelKey {
+  return isPqAlgorithm(key.signingAlgo);
+}
+
+export type ClassicalModelKey = {
+  readonly signingAlgo: ClassicalSigningAlgo;
   /** Verified keys carry their scope. Hand-supplied keys may omit it. */
   readonly keyMode?: 'standard' | 'ephemeral';
   /** Hexadecimal model public key, obtained from verified attestation evidence. */
@@ -19,6 +38,7 @@ export type ModelKey = {
 };
 
 export function resolveKeyMode(key?: ModelKey, requested?: 'ephemeral') {
+  if (key && isPqModelKey(key)) return 'ephemeral';
   if (key?.keyMode === 'standard' && requested)
     throw invalidInput({
       field: 'modelKeyMode',
@@ -28,7 +48,7 @@ export function resolveKeyMode(key?: ModelKey, requested?: 'ephemeral') {
   return key?.keyMode === 'ephemeral' ? key.keyMode : requested;
 }
 
-export function canonicalPublicKeyBytes(key: ModelKey): Uint8Array {
+export function canonicalPublicKeyBytes(key: ClassicalModelKey): Uint8Array {
   if (key.signingAlgo === 'ecdsa') {
     return toEcdsaPublicKey(key.publicKey);
   }
@@ -38,7 +58,7 @@ export function canonicalPublicKeyBytes(key: ModelKey): Uint8Array {
 }
 
 /** Routing uses X || Y without the SEC1 format byte for ECDSA. */
-export function modelKeyPin(key: ModelKey): string {
+export function modelKeyPin(key: ClassicalModelKey): string {
   const bytes = canonicalPublicKeyBytes(key);
   const raw = key.signingAlgo === 'ecdsa' ? bytes.subarray(1) : bytes;
   return Buffer.from(raw).toString('hex');

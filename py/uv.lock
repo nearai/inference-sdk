@@ -3,10 +3,10 @@ revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
-    "python_full_version >= '3.13' and python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
-    "python_full_version < '3.13' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.15' and platform_python_implementation == 'PyPy'",
+    "python_full_version >= '3.13' and python_full_version < '3.15' and platform_python_implementation != 'PyPy'",
     "python_full_version >= '3.13' and python_full_version < '3.15' and platform_python_implementation == 'PyPy'",
+    "python_full_version < '3.13' and platform_python_implementation != 'PyPy'",
     "python_full_version < '3.13' and platform_python_implementation == 'PyPy'",
 ]
 
@@ -1444,6 +1444,11 @@ dependencies = [
     { name = "wasmtime" },
 ]
 
+[package.optional-dependencies]
+pq = [
+    { name = "cryptography" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "pytest" },
@@ -1457,6 +1462,7 @@ requires-dist = [
     { name = "anthropic", specifier = ">=2.23.0,<3" },
     { name = "certifi", specifier = ">=2026.10.19" },
     { name = "cryptography", specifier = ">=44.0.0" },
+    { name = "cryptography", marker = "extra == 'pq'", specifier = ">=50.0.2" },
     { name = "dcap-qvl", specifier = ">=0.7.1" },
     { name = "eth-account", specifier = ">=0.10.0" },
     { name = "eth-utils", specifier = ">=2.0.0" },
@@ -1476,6 +1482,7 @@ requires-dist = [
     { name = "typing-extensions", specifier = ">=4.13" },
     { name = "wasmtime", specifier = ">=51.0.0" },
 ]
+provides-extras = ["pq"]
 
 [package.metadata.requires-dev]
 dev = [

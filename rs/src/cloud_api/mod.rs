@@ -57,7 +57,7 @@ impl CloudApiOptions {
         }
     }
 
-    fn connect(&self) -> Result<CloudApiClient, ApiError> {
+    pub(crate) fn connect(&self) -> Result<CloudApiClient, ApiError> {
         let mut client = CloudApiClient::with_base_url(self.api_key.clone(), &self.base_url)?
             .with_headers(self.headers.clone())
             .with_retries(self.max_retries);
@@ -158,6 +158,7 @@ async fn get_cloud_api_response(
     extra_header: Option<(&str, &str)>,
     capture_peer_spki_fingerprint: bool,
     authenticate: bool,
+    signing_algo: Option<crate::SigningAlgo>,
 ) -> Result<CloudApiResponse, ApiError> {
     let headers = build_cloud_api_headers(client, authenticate, extra_header)?;
     let http_client = if capture_peer_spki_fingerprint {
@@ -174,6 +175,9 @@ async fn get_cloud_api_response(
             resource,
             capture_peer_spki_fingerprint,
             &mut attempt,
+            signing_algo
+                .and_then(crate::SigningAlgo::pq_profile)
+                .is_some(),
         )
         .await;
         match attempt.delay {
@@ -191,6 +195,7 @@ async fn read_response(
     resource: ApiResource,
     capture_peer: bool,
     attempt: &mut crate::transport::retry::Attempt,
+    bounded: bool,
 ) -> Result<CloudApiResponse, ApiError> {
     let response = request
         .send()
@@ -213,19 +218,31 @@ async fn read_response(
     let peer_spki_fingerprint = capture_peer
         .then(|| peer_spki_fingerprint(&response))
         .flatten();
-    let bytes = response.bytes().await.map_err(|err| {
+    let allow_retry = response
+        .headers()
+        .get("x-should-retry")
+        .is_none_or(|v| v != "false");
+    let mut response = response;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
         attempt.transport(err, resource);
         ApiError::Transport {
             resource,
             reason: ApiTransportReason::ResponseBody,
         }
-    })?;
+    })? {
+        if bounded && bytes.len() + chunk.len() > 8 << 20 {
+            return Err(ApiError::BodyTooLarge { resource });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
     let body = std::str::from_utf8(&bytes)
         .map_err(|_| ApiError::InvalidJson { resource })?
         .trim_start_matches('\u{feff}')
         .to_owned();
     Ok(CloudApiResponse {
         body,
+        allow_retry,
         peer_spki_fingerprint,
     })
 }
@@ -277,6 +294,7 @@ fn peer_spki_fingerprint(response: &reqwest::Response) -> Option<String> {
 }
 
 pub(crate) struct CloudApiResponse {
+    allow_retry: bool,
     pub body: String,
     pub peer_spki_fingerprint: Option<String>,
 }

@@ -67,12 +67,13 @@ for _, report := range evidence.Models {
 }
 ```
 
-The SDK verifies the Gateway first, then checks the model's capabilities over
+For Ed25519 and ECDSA the SDK verifies the Gateway first, then checks model capabilities over
 the verified connection. When the model advertises NEAR attestation, the SDK
 requires verified reports. Explicit deployment checks and endpoints that pin
 a model also require a usable signing key. Messages can use a verified
 report without a public key when the signing algorithm matches. The client
-rechecks such reports on the next call. By default every report must pass. With ephemeral keys, failed replicas can be excluded if at least
+rechecks such reports on the next call. By default every report must pass.
+With ephemeral keys, failed replicas can be excluded if at least
 one eligible verified replica remains.
 
 Gateway-only verification is possible when a model lacks NEAR attestation.
@@ -84,7 +85,7 @@ fails the deployment check and blocks client inference.
 ### Golden Measurements
 
 Enable [Golden Measurements](../../GOLDEN_MEASUREMENTS.md) to compare the
-Gateway and every verified model deployment with the signed catalog before
+Gateway and the returned model deployments with the signed catalog before
 each client inference attempt, including when the client reuses evidence.
 For standalone deployment checks, set
 `VerifyDeploymentOptions.GoldenMeasurements` to enable Golden.
@@ -105,6 +106,78 @@ refreshes the model's reports and the online catalog.
 For reports you already verified, use
 `nearai.VerifyGoldenMeasurements(ctx, gateway, models, verifier)`.
 [Golden example](../../examples/example-go/cmd/verify-golden-measurements/main.go)
+
+## Post-quantum signatures and encryption
+
+Choose `nearai.MLDSA65` or `nearai.MLDSA87` explicitly. The client defaults
+to Ed25519 and never falls back when the requested algorithm is unavailable.
+
+```go
+client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+    SigningAlgo:   nearai.MLDSA65,
+    E2EE:          true,
+})
+if err != nil {
+    return err
+}
+defer client.Close()
+```
+
+| ML-DSA mode | Endpoints | Receipt lookup ID | Signer |
+| --- | --- | --- | --- |
+| Plaintext | Chat, Text Completions, Responses, Messages | Response or stream ID | Gateway |
+| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` header | Gateway |
+| E2EE v4 | Chat, Embeddings, Rerank, Score, Image Generations | Decrypted ID | Selected model |
+
+Use the HTTP adapter for Text Completions, Rerank, Score and Image Generations.
+Only Chat supports encrypted streaming. ML-DSA excludes OHTTP, E2EE v3
+and System One. Plaintext verifies only the Gateway, so a model policy
+or Golden Measurements prevents the call. Encrypted inference selects an
+ephemeral X-Wing key and requires the corresponding ML-DSA model signature.
+`VerifyDeployment` returns one model report. The client checks Golden for
+the selected report on every attempt, including after key rotation.
+Disabling TLS binding forces fresh Gateway verification for each encrypted
+ML-DSA call, even when the model reports are cached.
+
+For standalone plaintext calls, specify `SigningAlgo` in the request options.
+For encrypted calls, select the ephemeral key during deployment verification
+and pass it to the request with `E2EE: true`. Use the
+[standalone transport setup](./api-reference.md#standalone-inference) to
+pin `connection` to the verified Gateway before sending the prompt.
+
+```go
+deployment, err := nearai.VerifyDeployment(ctx, model, nearai.VerifyDeploymentOptions{
+    ClientOptions: connection,
+    SigningAlgo:   nearai.MLDSA65,
+    ModelKeyMode:  "ephemeral",
+})
+if err != nil {
+    return err
+}
+pinned, err := nearai.NewPinnedTransport(nil, deployment.Gateway.SPKIFingerprint)
+if err != nil {
+    return err
+}
+defer pinned.CloseIdleConnections()
+connection.HTTPClient = &http.Client{Transport: pinned}
+receipt := nearai.NewResponseReceipt()
+_, err = nearai.NewChatCompletion(ctx, params, nearai.ChatCompletionOptions{
+    ClientOptions: connection,
+    ModelKey:      deployment.ModelKey,
+    E2EE:          true,
+    Receipt:       receipt,
+})
+if err != nil {
+    return err
+}
+_, err = nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
+    ClientOptions: connection,
+    Gateway:       deployment.Gateway,
+    Models:        deployment.Models,
+})
+return err
+```
 
 ## Streaming
 
@@ -157,7 +230,12 @@ calling `client.VerifyResponse(ctx, id)`.
 
 ## Verify embeddings
 
-Embeddings support E2EE v4 with the default model key, OHTTP or both.
+For plaintext ML-DSA, use `receipt.ID()` on a standalone request. With the
+client, pass `option.WithResponseInto(&response)` where `response` is a
+`*http.Response` and verify `response.Header.Get("Inference-Id")`. For
+encrypted ML-DSA, read the decrypted ID from the result.
+
+With Ed25519, Embeddings support E2EE v4 with the default model key, OHTTP or both.
 Go decodes base64 vectors into floating-point values and preserves the
 original response in `RawJSON()`. Use `encoding/json` to extract the optional
 receipt ID from the native OpenAI result.
@@ -300,9 +378,10 @@ The key carries its verified mode. Ephemeral requests require E2EE v4 and a mode
 If the service rejects an ephemeral key, the client tries another verified
 key or refreshes the reports on the next attempt. When the service sets
 `x-should-retry: false`, the change applies to the next caller request.
-An ordinary rate limit
-keeps the same key. Standalone inference always retries with the supplied
-key. To select a new key, run another deployment check.
+An explicit PQ key rejection retires the key for the next call without
+replaying the prompt. An ordinary rate limit keeps the same key.
+Standalone requests keep their supplied key across permitted retries.
+To select a new key, run another deployment check.
 
 OHTTP encapsulates supported inference requests to the Gateway and requires
 Ed25519. Authorization and configured forwarded headers can remain visible to
@@ -403,6 +482,10 @@ inference and signature lookups each take their own retry budget. Use
 inference request. The OpenAI and Anthropic
 `option.WithMaxRetries(n)` settings also work on their corresponding native
 resource calls.
+
+Encrypted ML-DSA verification makes up to three signature lookup attempts
+in total. This budget is independent of `MaxRetries`. An explicit
+`x-should-retry: false` stops the lookup early.
 
 Cloud requests can retry transient network errors and HTTP 408, 409, 429
 and 5xx. Model metadata, reports and signature lookups also retry 425.

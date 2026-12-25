@@ -14,6 +14,7 @@ import {
 import {
   buildE2eeV4RequestAad,
   buildE2eeV4ResponseAad,
+  createClassicalFrameOpener,
   createE2eeV4SseTransform,
   decryptE2eeV4Payload,
   deriveE2eeV4ResponseKey,
@@ -420,7 +421,9 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
         controller.close();
       },
     });
-    const transform = createE2eeV4SseTransform(streamContext);
+    const transform = createE2eeV4SseTransform(
+      createClassicalFrameOpener(streamContext),
+    );
     return new Response(body.pipeThrough(transform)).text();
   }
 

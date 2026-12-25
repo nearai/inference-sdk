@@ -1,9 +1,9 @@
 import * as v from 'valibot';
-import { classicalAlgorithms } from './algorithms';
+import { classicalAlgorithms, pqAlgorithms } from './algorithms';
 import type { ComposeManagerAction } from './types/compose-manager';
 
 /** Values accepted at external HTTP, adapter, and signed-byte boundaries. */
-const SigningAlgoValues = classicalAlgorithms;
+const SigningAlgoValues = [...classicalAlgorithms, ...pqAlgorithms] as const;
 const CompletionSignatureKindValues = ['provider_tee', 'gateway'] as const;
 const TcbStatusValues = [
   'UpToDate',
@@ -302,10 +302,12 @@ export const CloudApiModelAttestationSchema = objectSchema({
   key_mode: v.optional(v.string()),
   nvidia_payload: OptionalCloudApiStringSchema,
   signing_public_key: OptionalCloudApiStringSchema,
+  encryption_public_key: OptionalCloudApiStringSchema,
   compose_manager_attestation: OptionalComposeManagerAttestationSchema,
 });
 
 export const CloudApiGatewayAttestationSchema = objectSchema({
+  signing_public_key: OptionalCloudApiStringSchema,
   ...CloudApiAttestationEntries,
   report_data: v.string(),
 });
@@ -359,12 +361,18 @@ export const CloudApiUnavailableSignatureResponseSchema = v.pipe(
   }),
   // Do not classify a response that contains completion-signature fields as
   // unavailable. The signature schema gets first chance to decode it.
-  v.check((value) => {
-    const record = value as Record<string, unknown>;
-    return CompletionSignatureFieldNames.every(
-      (field) => record[field] === undefined,
-    );
-  }),
+  v.check((value) => withoutSignatureFields(value)),
+);
+
+function withoutSignatureFields(value: Record<string, unknown>) {
+  return CompletionSignatureFieldNames.every(
+    (field) => value[field] === undefined,
+  );
+}
+
+export const PendingModelSignatureSchema = v.pipe(
+  looseObjectSchema({ status: v.literal('unavailable') }),
+  v.check((value) => withoutSignatureFields(value)),
 );
 
 export const CloudApiCompletionSignatureResponseSchema = objectSchema({

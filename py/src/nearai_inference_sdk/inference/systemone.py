@@ -49,6 +49,8 @@ async def _capture(
     validate_decision: bool = False,
 ) -> tuple[httpx.Response, Callable[[], None]]:
     generation = client.receipts.generation
+    if client._pq:
+        raise _invalid_input('System One requires a classical signing algorithm')
     if client._e2ee or client._ohttp:
         raise _invalid_input('System One requires e2ee=False and ohttp=False')
     request_headers.pop('api-key', None)

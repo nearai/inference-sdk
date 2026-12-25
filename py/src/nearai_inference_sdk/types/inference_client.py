@@ -10,7 +10,7 @@ import anthropic as ant
 import openai.types.chat
 import openai.types.responses
 
-from ..inference.model_key import ModelKey
+from ..inference.model_key import RoutingKey
 from .chat import CompletionSignature
 from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
@@ -83,7 +83,7 @@ class DeploymentEvidence:
 @dataclass(frozen=True, kw_only=True)
 class AttestationVerificationResult(DeploymentEvidence):
     golden_measurements: GoldenMeasurementsResult | None = None
-    model_key: ModelKey | None = None
+    model_key: RoutingKey | None = None
     ohttp_key_config: bytes | None = None
 
 

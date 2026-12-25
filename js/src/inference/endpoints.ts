@@ -1,13 +1,15 @@
+import { isPqAlgorithm } from '../algorithms';
 import type { SignerPolicy } from '../receipts/verify';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
 import { invalidInput } from '../utils/errors';
-import { parseEmbeddings } from './embeddings';
-import type { Operation, RequestContext } from './protocol';
+import { parseEmbeddings, parseJsonResult } from './embeddings';
+import type { Operation, RequestConfig, RequestContext } from './protocol';
 import { parseChat, parseMessages, parseResponses } from './request';
 import { parseSystemOne } from './systemone';
 
 export type Endpoint = {
   path: string;
+  classicalOnly?: boolean;
   pinModelKey: boolean;
   encryptedPath?: E2eeV4EndpointPath;
   signerPolicy: SignerPolicy;
@@ -43,16 +45,44 @@ const endpoints: Endpoint[] = [
   },
   {
     path: 'systemone',
+    classicalOnly: true,
     pinModelKey: true,
     signerPolicy: 'gatewayOrModel',
     parse: parseSystemOne,
   },
 ];
 
-export function createRouter(baseUrl: string) {
+// PQ also accepts these POST routes through the raw HTTP entry point.
+const pqRoutes: Endpoint[] = [
+  {
+    path: 'completions',
+    pinModelKey: false,
+    signerPolicy: 'gatewayOnly',
+    parse: parseChat,
+  },
+  ...(['rerank', 'score', 'images/generations'] as const).map(
+    (path): Endpoint => ({
+      path,
+      encryptedPath: `/v1/${path}`,
+      pinModelKey: true,
+      signerPolicy: 'gatewayOrModel',
+      parse: parseJsonResult,
+    }),
+  ),
+];
+
+export function createRouter({
+  cloud: { baseUrl },
+  signingAlgo,
+  e2ee,
+}: RequestConfig) {
+  const pq = isPqAlgorithm(signingAlgo);
+  const supported = pq
+    ? [...endpoints.filter((endpoint) => !endpoint.classicalOnly), ...pqRoutes]
+    : endpoints;
   const { origin } = new URL(baseUrl);
   const routes = new Map(
-    endpoints.map((endpoint) => [
+    supported.map((endpoint) => [
       new URL(endpoint.path, baseUrl).pathname,
       endpoint,
     ]),
@@ -60,8 +90,16 @@ export function createRouter(baseUrl: string) {
   return (request: Request): Endpoint => {
     const url = new URL(request.url);
     const endpoint = routes.get(url.pathname);
-    if (request.method === 'POST' && url.origin === origin && endpoint)
+    if (
+      request.method === 'POST' &&
+      url.origin === origin &&
+      endpoint &&
+      !(pq && url.search)
+    ) {
+      if (pq && !e2ee)
+        return { ...endpoint, signerPolicy: 'gatewayOnly', pinModelKey: false };
       return endpoint;
+    }
     throw invalidInput({
       field: 'request',
       reason: 'unsupported_value',

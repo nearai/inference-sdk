@@ -1,19 +1,21 @@
+import { isPqAlgorithm } from '../algorithms';
+import { legacyDeployment } from '../compat/verifiers';
 import type {
   VerifiedGatewayAttestation,
   VerifyGatewayAttestationParams,
 } from '../types/verification';
-import { type DefaultVerifiers, resolveCpuChecks } from './verifiers';
 import { VerificationError } from '../utils/errors';
 import {
-  verifyReportDataClaim,
-  verifySigner,
   verifyPeerSpkiFingerprint,
   verifyReportDataBinding,
   verifyReportDataBindingWithTlsFingerprint,
+  verifyReportDataClaim,
+  verifySigner,
 } from './bindings';
 import { verifyNativeTdx } from './cpu';
-import { legacyDeployment } from '../compat/verifiers';
 import { requireHardwarePolicy, runDeploymentPolicy } from './deployment';
+import { verifyGatewayBinding } from './pq-gateway';
+import { type DefaultVerifiers, resolveCpuChecks } from './verifiers';
 
 /** Verify Gateway evidence using the report-data layout returned by Cloud API. */
 export async function verifyGatewayAttestation(
@@ -33,7 +35,13 @@ export async function verifyGateway(
   const cpu = await verifyNativeTdx(attestation, checks);
   verifyReportDataClaim(attestation.reportedQuoteData, cpu.reportData);
   let tlsBinding: VerifiedGatewayAttestation['tlsBinding'];
-  if (attestation.spkiFingerprint !== undefined) {
+  if (isPqAlgorithm(signer.signingAlgo)) {
+    tlsBinding = verifyGatewayBinding(
+      attestation,
+      clientBinding,
+      cpu.reportData,
+    );
+  } else if (attestation.spkiFingerprint !== undefined) {
     const peerSpkiFingerprint = clientBinding.spkiFingerprint;
     if (peerSpkiFingerprint === undefined) {
       throw new VerificationError({

@@ -1,4 +1,5 @@
 import type { ModelKey } from '../inference/model-key';
+import type { ModelResponseContext } from './verification';
 
 /** Supported E2EE protocol versions. */
 export type E2eeVersion = 3 | 4;
@@ -29,7 +30,7 @@ export type PrepareE2eeV4RequestParams = {
 };
 
 /** One encrypted request and the matching response decryption operation. */
-export type PreparedE2eeRequest = {
+export type PreparedE2eeRequest = Partial<ModelResponseContext> & {
   readonly request: Request;
   /** Decrypt JSON or SSE; unsuccessful HTTP responses pass through unchanged. */
   readonly decryptResponse: (response: Response) => Promise<Response>;

@@ -1,12 +1,16 @@
 package nearai
 
-import "errors"
+import (
+	"errors"
+	"strings"
+)
 
 // Event ownership varies by protocol. Item IDs are never response IDs.
 type streamIdentity struct {
-	endpoint inferenceEndpoint
-	id       string
-	terminal bool
+	endpoint    inferenceEndpoint
+	id          string
+	terminal    bool
+	encryptedPQ bool
 }
 
 func (s *streamIdentity) observe(fields sseFields) error {
@@ -65,6 +69,14 @@ func (s *streamIdentity) track(obj map[string]any, event string, hasEvent bool) 
 		}
 	}
 	id, _ := obj["id"].(string)
+	if s.encryptedPQ {
+		if _, ok := obj["id"].(string); ok && strings.TrimSpace(id) == "" {
+			return nil
+		}
+		if !validPQLookupID(id) {
+			return invalidCiphertext()
+		}
+	}
 	if id == "" || s.id != "" && s.id != id {
 		return failure("api.invalid_response", nil)
 	}

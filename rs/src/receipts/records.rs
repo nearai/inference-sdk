@@ -1,8 +1,7 @@
 use super::verify::{CapturedResponse, ReceiptBinding};
 use crate::{
-    fetch_completion_signature, utils::errors::input, ApiError, CloudApiOptions,
-    CompletionSignature, CompletionSignatureQuery, InferenceError, VerifiedCompletionResult,
-    VerifiedGatewayAttestation, VerifiedModelAttestation,
+    utils::errors::input, ApiError, CloudApiOptions, CompletionSignature, InferenceError,
+    VerifiedCompletionResult, VerifiedGatewayAttestation, VerifiedModelAttestation,
 };
 use bytes::Bytes;
 use futures_util::{
@@ -63,7 +62,7 @@ pub struct VerifyResponseOptions<'a> {
 /// the stream first if the same task is responsible for consuming it.
 /// Online verification fetches a fresh signature on each call. For offline
 /// verification, supply a signature collected earlier with
-/// [`ResponseReceipt::id`] and [`fetch_completion_signature`].
+/// [`ResponseReceipt::id`] and [`crate::fetch_completion_signature`].
 pub async fn verify_response(
     receipt: &ResponseReceipt,
     options: VerifyResponseOptions<'_>,
@@ -76,14 +75,9 @@ pub async fn verify_response(
     };
     let signature = match options.signature {
         SignatureSource::Online(connection) => {
-            fetch_completion_signature(
-                connection,
-                CompletionSignatureQuery {
-                    completion_id: &record.id,
-                    signing_algo: Some(options.gateway.evidence.signer.signing_algo),
-                },
-            )
-            .await?
+            captured
+                .lookup(&connection.connect()?, &record.id, options.gateway)
+                .await?
         }
         SignatureSource::Offline(signature) => signature.clone(),
     };

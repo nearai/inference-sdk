@@ -74,7 +74,7 @@ class Sessions[Options: VerifyDeploymentOptions]:
         self.ttl = ttl
         self.cached: dict[str, tuple[float, Session]] = {}
         self.pending: dict[str, asyncio.Task[Session]] = {}
-        self.connections = GatewayConnections()
+        self.connections = GatewayConnections(self._invalidate_pin)
 
     async def aclose(self):
         self.cloud.close()
@@ -125,7 +125,20 @@ class Sessions[Options: VerifyDeploymentOptions]:
             key: entry for key, entry in self.cached.items() if entry[0] > now
         }
         if not force_refresh and model in self.cached:
-            return self.cached[model][1], True
+            session = self.cached[model][1]
+            if (
+                session.selected
+                and session.selected.model_key_id
+                and not self.gateway_checks.include_spki_fingerprint
+            ):
+                # An unpinned connection cannot reuse the previous Gateway identity.
+                identity, _ = await gateway.authenticate_gateway(
+                    self.cloud, self.options, self.gateway_checks
+                )
+                session = replace(
+                    session, evidence=replace(session.evidence, gateway=identity)
+                )
+            return session, True
 
         task = self.pending.get(model)
         if task is None or task.done():
@@ -136,9 +149,16 @@ class Sessions[Options: VerifyDeploymentOptions]:
         # Cancellation of one waiter must not cancel the shared attestation.
         return await asyncio.shield(task), False
 
+    def _invalidate_pin(self, pin: str) -> None:
+        self.cached = {
+            name: entry
+            for name, entry in self.cached.items()
+            if entry[1].evidence.gateway.tls_binding.spki_fingerprint != pin
+        }
+
     def reject_key(self, model: str, current: Session) -> None:
         entry = self.cached.get(model)
-        if entry is None or entry[1] is not current:
+        if entry is None or entry[1].selected is not current.selected:
             return
         next_session = current.next_candidate()
         if next_session is None:

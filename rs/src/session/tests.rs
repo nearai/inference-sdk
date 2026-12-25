@@ -109,6 +109,7 @@ fn ephemeral_selection_pins_encryption_and_receipt_signer() {
 pub(crate) fn empty_session() -> Session {
     Session {
         retired_keys: Vec::new(),
+        pin_failed: Arc::default(),
         gateway: golden::gateway("gateway"),
         models: Vec::new(),
         selected_index: None,

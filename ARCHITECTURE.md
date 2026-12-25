@@ -143,8 +143,8 @@ flowchart TB
 ## Routing and signatures
 
 A routing pin asks the Gateway to use a replica with the specified model
-key. The endpoint determines whose signature the SDK accepts. Responses
-can pin a model key and still require a Gateway signature.
+key. With Ed25519 and ECDSA, the endpoint determines whose signature the
+SDK accepts. Responses can pin a model key and still require a Gateway signature.
 
 | Endpoint | Supports a model key pin | Model E2EE | Accepted signer |
 | --- | --- | --- | --- |
@@ -158,6 +158,11 @@ A model signature requires a matching verified report. Chat with an
 ephemeral key requires v4 and a signature from the selected model.
 If the service rejects the key, a client can select another verified key
 on retry. Standalone calls keep the key you supplied.
+
+With [ML-DSA](./docs/post-quantum.md), the Gateway signs plaintext requests.
+For E2EE v4, the client pins the selected replica’s signing and encryption
+keys together. Only that replica can sign the encrypted exchange. A rejected
+key is replaced on the next call.
 
 ## Online and offline verification
 

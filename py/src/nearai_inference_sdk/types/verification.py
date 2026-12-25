@@ -169,6 +169,7 @@ class VerifiedModelAttestation(VerifiedAttestationEvidence):
     report: ModelAttestation
     gpu_evidence: Literal['not_provided', 'verified']
     signing_public_key: str | None = None
+    model_key_id: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

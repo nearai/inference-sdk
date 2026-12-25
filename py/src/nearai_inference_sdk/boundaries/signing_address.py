@@ -19,8 +19,8 @@ def validate_signing_address(
             'api.invalid_input', {'field': field, 'reason': 'invalid_hex'}
         ) from error
     if algorithm is None:
-        valid_lengths = (20, 32)
-        expected = 'a 20- or 32-byte hexadecimal signing address'
+        valid_lengths = (20, 32, 64)
+        expected = 'a 20-, 32- or 64-byte hexadecimal signing address'
     else:
         expected_length = signing_address_size(algorithm)
         valid_lengths = (expected_length,)

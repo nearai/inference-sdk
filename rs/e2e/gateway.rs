@@ -26,6 +26,16 @@ struct ChatMode {
     verify_first: bool,
 }
 
+impl ChatMode {
+    fn is_pq(&self) -> bool {
+        use nearai_inference_sdk::SigningAlgo;
+        matches!(
+            self.receipt.signing_algo,
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87
+        )
+    }
+}
+
 #[derive(Deserialize)]
 struct GoldenMeasurementsCase {
     base_url: String,
@@ -50,6 +60,8 @@ struct LiveModel {
     endpoint: String,
     #[serde(default)]
     amd: bool,
+    #[serde(default)]
+    pq: bool,
     #[serde(default)]
     ephemeral: bool,
 }
@@ -236,6 +248,7 @@ fn main() -> io::Result<()> {
             .iter()
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
             .filter(|m| mode.model_key_mode.is_none() || m.ephemeral)
+            .filter(|m| !mode.is_pq() || (m.provider == "near" && m.pq))
             .collect();
         if selected.is_empty() && mode.model_key_mode.is_none() {
             return Err(io::Error::other(format!(

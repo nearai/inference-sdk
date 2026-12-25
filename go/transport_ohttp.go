@@ -226,6 +226,9 @@ func (t *ohttpTransport) readRequest(req *http.Request) ([]byte, error) {
 			return nil, e
 		}
 	}
+	if SigningAlgo(req.Header.Get("X-Signing-Algo")).isMLDSA() {
+		return nil, invalidOption("SigningAlgo", "unsupported_value")
+	}
 	return encodeBHTTPRequest(req, body)
 }
 

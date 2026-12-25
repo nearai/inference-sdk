@@ -32,6 +32,34 @@ evidence.
 `signingAlgo` defaults to `'ed25519'`. Set it to `'ecdsa'` to use ECDSA for
 attestation, E2EE and signatures.
 
+### Post-quantum signatures and encryption
+
+Select `'ml-dsa-65'` or `'ml-dsa-87'` for Gateway signatures. Add `e2ee: true`
+to encrypt the request with X-Wing and verify the selected model’s signature.
+
+```ts
+const client = new InferenceClient({ apiKey, signingAlgo: 'ml-dsa-65', e2ee: true });
+const result = await client.chat.completions.create({ model, messages });
+await client.verifyResponse(result.id);
+```
+
+For standalone calls, request an ephemeral key during deployment verification.
+The key carries the algorithm and key mode into the request.
+
+```ts
+const { gateway, models, modelKey } = await verifyDeployment(model, {
+  signingAlgo: 'ml-dsa-65',
+  modelKeyMode: 'ephemeral',
+});
+const receipt = createResponseReceipt();
+const completion = await createChatCompletion({ model, messages }, {
+  apiKey, modelKey, e2ee: true, receipt,
+});
+await verifyResponse(receipt, { apiKey, gateway, models });
+```
+
+[Supported endpoints, receipt IDs and key rotation](../../docs/post-quantum.md)
+
 ### Use OHTTP
 
 Set `ohttp: true` with Ed25519 to encrypt Chat, Embeddings, Responses or
@@ -120,7 +148,8 @@ returned by `verifyGatewayAttestation` or `verifyModelAttestation`.
 ## Embeddings
 
 To verify a single batch, pass a fresh receipt to `createEmbedding`.
-Call `verifyResponse` only if the response includes an `id`.
+By default, a response needs a body `id` for verification. For plaintext
+ML-DSA, the SDK uses the `Inference-Id` header instead.
 
 ```ts
 import {
@@ -289,15 +318,15 @@ Each GPU challenge still requires a fresh verdict.
 
 E2EE v4 encrypts the request and response payloads for Chat and Embeddings.
 The model ID and Chat stream flag remain visible for routing. Embeddings
-use the default model key.
+use the default model key with Ed25519 and ECDSA, and an ephemeral key with ML-DSA.
 
 For v4 Chat, `modelKeyMode: 'ephemeral'` requires a model signature.
 During deployment verification the SDK selects a verified replica at random.
 Replicas that fail attestation can be excluded if an eligible replica remains.
 Golden Measurements checks every retained report.
 
-If the service rejects the key, the client tries another verified key or
-refreshes the reports on the next attempt. An ordinary rate limit keeps the
+With Ed25519 or ECDSA, a rejected key makes the client try another verified key or
+refresh the reports on the next attempt. An ordinary rate limit keeps the
 same key. Standalone retries always use the supplied key. Run a new deployment
 check to select a replacement.
 
@@ -445,6 +474,10 @@ Protect the original client bindings and trusted NVIDIA public keys.
 Use a bearer credential from the original workspace. HTTP 404 can mean
 the signature is pending, unknown or inaccessible. Retry `verifyResponse`
 with the same ID or receipt to repeat only the lookup.
+
+Encrypted ML-DSA receipts have a separate budget of three lookups per
+verification. A rejected ML-DSA key ends the call. The next call selects
+a new key.
 
 `maxRetries` defaults to zero extra attempts per Cloud request.
 Cloud requests can retry transient network errors and HTTP 408, 409, 429

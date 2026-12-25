@@ -43,8 +43,12 @@ who signed the response.
    (OHTTP) to encrypt supported requests to the Gateway.
 3. **Verify the response.** After reading the full response or stream, check
    the receipt. The [accepted signer](./ARCHITECTURE.md#routing-and-signatures)
-   depends on the endpoint. The result identifies the attested model
-   (`provider_tee`) or Gateway (`gateway`).
+   depends on the endpoint, signing algorithm and encryption mode. The result
+   identifies the attested model (`provider_tee`) or Gateway (`gateway`).
+
+The default signing algorithm is Ed25519. For [post-quantum inference](./docs/post-quantum.md),
+select ML-DSA-65 or ML-DSA-87. Add E2EE v4 to encrypt requests for the
+model with X-Wing and verify its signature.
 
 `InferenceClient` caches verified deployments and lets you verify responses
 by ID. Standalone functions send inference requests directly. To verify a

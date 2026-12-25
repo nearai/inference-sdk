@@ -42,9 +42,18 @@ pub(crate) enum ResponseKey {
     Ecdsa(k256::SecretKey),
 }
 
-pub(crate) struct ResponseContext {
-    pub(crate) key: ResponseKey,
-    pub(crate) v4: Option<v4::V4DecryptContext>,
+pub(crate) enum ResponseContext {
+    V3(ResponseKey),
+    V4(Box<dyn v4::ResponseCipher + Send + Sync>),
+}
+
+impl ResponseContext {
+    pub(crate) fn v4(&self) -> Option<&dyn v4::ResponseCipher> {
+        match self {
+            Self::V3(_) => None,
+            Self::V4(cipher) => Some(cipher.as_ref()),
+        }
+    }
 }
 
 pub(crate) fn derive_hkdf_sha256(
@@ -59,10 +68,11 @@ pub(crate) fn derive_hkdf_sha256(
     Ok(key)
 }
 
-fn nonce_len(algo: SigningAlgo) -> usize {
+fn nonce_len(algo: SigningAlgo) -> Result<usize, VerificationError> {
     match algo {
-        SigningAlgo::Ecdsa => 12,
-        SigningAlgo::Ed25519 => 24,
+        SigningAlgo::Ecdsa => Ok(12),
+        SigningAlgo::Ed25519 => Ok(24),
+        _ => Err(invalid()),
     }
 }
 
@@ -73,7 +83,7 @@ pub(crate) fn encrypt_symmetric(
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), VerificationError> {
-    let nonce_len = nonce_len(algo);
+    let nonce_len = nonce_len(algo)?;
     let nonce_vec = match nonce {
         Some(n) => {
             if n.len() != nonce_len {
@@ -88,6 +98,7 @@ pub(crate) fn encrypt_symmetric(
         }
     };
     let ct = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => XChaCha20Poly1305::new(key.into())
             .encrypt(
                 nonce_vec.as_slice().into(),
@@ -118,11 +129,12 @@ pub(crate) fn decrypt_symmetric(
     aad: &[u8],
 ) -> Result<Vec<u8>, VerificationError> {
     let failed = || protocol("e2ee.decryption_failed", "symmetric authentication failed");
-    let expected_nonce_len = nonce_len(algo);
+    let expected_nonce_len = nonce_len(algo)?;
     if nonce.len() != expected_nonce_len || ciphertext_with_tag.len() < 16 {
         return Err(failed());
     }
     match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => Err(invalid()),
         SigningAlgo::Ed25519 => XChaCha20Poly1305::new(key.into())
             .decrypt(
                 nonce.into(),
@@ -149,6 +161,7 @@ fn derive(shared: &[u8], algo: SigningAlgo) -> Result<[u8; 32], VerificationErro
         return Err(invalid());
     }
     let label: &[u8] = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => b"ed25519_encryption",
         SigningAlgo::Ecdsa => b"ecdsa_encryption",
     };
@@ -156,8 +169,9 @@ fn derive(shared: &[u8], algo: SigningAlgo) -> Result<[u8; 32], VerificationErro
 }
 
 impl ResponseKey {
-    pub(crate) fn generate(algo: SigningAlgo) -> (Self, String) {
-        match algo {
+    pub(crate) fn generate(algo: SigningAlgo) -> Result<(Self, String), VerificationError> {
+        Ok(match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
             SigningAlgo::Ed25519 => {
                 let mut seed = [0; 32];
                 OsRng.fill_bytes(&mut seed);
@@ -175,7 +189,7 @@ impl ResponseKey {
                 let public = hex::encode(&secret.public_key().to_sec1_point(false).as_bytes()[1..]);
                 (Self::Ecdsa(secret), public)
             }
-        }
+        })
     }
     fn decrypt(&self, value: &str) -> Result<String, VerificationError> {
         self.decrypt_with_aad(value, &[])
@@ -260,6 +274,7 @@ fn canonical_reply_key(
     reply_public: &str,
 ) -> Result<(u8, Vec<u8>), VerificationError> {
     let suite = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => 1,
         SigningAlgo::Ed25519 => 2,
     };
@@ -304,6 +319,7 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
 ) -> Result<(String, [u8; 32]), VerificationError> {
     let public = decode_hex(&model.public_key).map_err(|_| invalid())?;
     let (mut data, key, shared_bytes) = match model.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => {
             let encoded: [u8; 32] = public.try_into().map_err(|_| invalid())?;
             let point = curve25519_dalek::edwards::CompressedEdwardsY(encoded)

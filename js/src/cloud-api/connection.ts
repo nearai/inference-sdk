@@ -1,5 +1,6 @@
-import { parseJsonBytes } from '../utils/common';
+import { isPqAlgorithm } from '../algorithms';
 import { isNetworkFailure } from '../transport/backoff';
+import { limitResponseBody } from '../transport/body';
 import {
   BACKOFF,
   type RequestResult,
@@ -8,6 +9,7 @@ import {
   shouldRetryResponse,
 } from '../transport/retry';
 import type { CloudApiOptions } from '../types/cloud-api';
+import { parseJsonBytes } from '../utils/common';
 import {
   ApiError,
   type ApiResource,
@@ -24,6 +26,7 @@ export const DEFAULT_NEAR_AI_CLOUD_BASE_URL = 'https://cloud-api.near.ai/v1';
 type GetCloudApiJsonParams = {
   readonly url: URL;
   readonly resource: ApiResource;
+  readonly limit?: number;
   readonly extraHeaders?: HeadersInit;
 };
 type CreateCloudApiRequestParams = {
@@ -149,7 +152,7 @@ export async function getCloudApiJson(
     fetch: send = globalThis.fetch,
     maxRetries,
   }: CloudApiConnection,
-  { url, resource, extraHeaders = {} }: GetCloudApiJsonParams,
+  { url, resource, limit, extraHeaders = {} }: GetCloudApiJsonParams,
 ): Promise<unknown> {
   const request = createCloudApiRequest(config, {
     url,
@@ -160,6 +163,7 @@ export async function getCloudApiJson(
     resource,
     maxRetries,
     async () => ({ response: await send(request) }),
+    limit,
   );
   return data;
 }
@@ -172,13 +176,14 @@ export async function requestCloudApiJson<T extends RequestResult>(
   resource: ApiResource,
   maxRetries: number,
   send: CloudApiSend<T>,
+  limit?: number,
 ) {
   const extraStatuses =
     resource === 'completion_signature' ? [425, 404] : [425];
   const { result, body, response } = await retryRequest(
     maxRetries,
     request.signal,
-    () => readAttempt(send, resource),
+    () => readAttempt(send, resource, limit),
     { extraStatuses, failureDelay: networkDelay },
   );
   if (!response.ok) {
@@ -205,9 +210,14 @@ function networkDelay(error: unknown) {
     return BACKOFF;
 }
 
+export function metadataLimit(signingAlgo?: string) {
+  return isPqAlgorithm(signingAlgo) ? 8 << 20 : undefined;
+}
+
 async function readAttempt<T extends RequestResult>(
   send: CloudApiSend<T>,
   resource: ApiResource,
+  limit?: number,
 ) {
   let reason: 'request' | 'response_body' = 'request';
   try {
@@ -215,11 +225,11 @@ async function readAttempt<T extends RequestResult>(
     const { response } = result;
     reason = 'response_body';
     const body = response.ok
-      ? await response.arrayBuffer()
+      ? await limitResponseBody(response, limit).arrayBuffer()
       : new ArrayBuffer(0);
     return { result, response, body };
   } catch (cause) {
-    if (isVerificationError(cause)) throw cause;
+    if (cause instanceof ApiError || isVerificationError(cause)) throw cause;
     throw new ApiError(
       {
         code: 'api.transport_failed',

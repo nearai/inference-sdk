@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	secpecdsa "github.com/decred/dcrd/dcrec/secp256k1/v4/ecdsa"
@@ -15,7 +16,15 @@ import (
 
 func hashText(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
-func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+// ModelResponseContext contains the original route and 16-byte nonce
+// retained when sealing an encrypted request.
+type ModelResponseContext struct {
+	EndpointPath string
+	RequestNonce []byte
+}
+
+// VerifyModelResponse requires the original request context for ML-DSA receipts.
+func VerifyModelResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation, original ...ModelResponseContext) error {
 	if signature.Kind != "provider_tee" {
 		return signatureKindMismatch("provider_tee", signature.Kind)
 	}
@@ -36,12 +45,22 @@ func VerifyModelResponse(request, response []byte, signature CompletionSignature
 			Cause:   err,
 		}
 	}
+	if attestation.Signer.SigningAlgo.isMLDSA() {
+		return verifyPQModelReceipt(model, body, request, response, signature, attestation, original)
+	}
 	return verifyResponse(signature, model+":"+hashText(request)+":"+hashText(response), attestation.Signer)
 }
 
-func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+// VerifyGatewayResponse requires the original lookup ID for ML-DSA receipts.
+func VerifyGatewayResponse(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation, responseID ...string) error {
 	if signature.Kind != "gateway" {
 		return signatureKindMismatch("gateway", signature.Kind)
+	}
+	if attestation.Signer.SigningAlgo.isMLDSA() {
+		if len(responseID) != 1 || strings.TrimSpace(responseID[0]) == "" {
+			return detail("input.invalid", "field", "responseID")
+		}
+		return verifyGatewayReceipt(responseID[0], request, response, signature, attestation)
 	}
 	return verifyResponse(signature, hashText(request)+":"+hashText(response), attestation.Signer)
 }

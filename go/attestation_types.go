@@ -10,6 +10,8 @@ type SigningAlgo string
 const (
 	Ed25519 SigningAlgo = "ed25519"
 	ECDSA   SigningAlgo = "ecdsa"
+	MLDSA65 SigningAlgo = "ml-dsa-65"
+	MLDSA87 SigningAlgo = "ml-dsa-87"
 )
 
 func (a SigningAlgo) addressSize() int {
@@ -18,6 +20,8 @@ func (a SigningAlgo) addressSize() int {
 		return 32
 	case ECDSA:
 		return 20
+	case MLDSA65, MLDSA87:
+		return 64
 	default:
 		return 0
 	}
@@ -38,6 +42,7 @@ type Attestation struct {
 	AppCompose                string
 	ReportedQuoteData         string
 	SigningPublicKey          string
+	EncryptionPublicKey       string
 	NvidiaPayload             *string
 	SPKIFingerprint           string
 	ModelName                 string
@@ -180,11 +185,13 @@ type VerifiedAttestation struct {
 	Signer SigningIdentity
 	// TCBStatus and AdvisoryIDs are Intel verifier results. For AMD SEV-SNP
 	// they are mapped to "UpToDate" and an empty advisory list.
-	TCBStatus             string
-	AdvisoryIDs           []string
-	Deployment            MeasuredDeployment
-	GPUEvidence           string
-	SigningPublicKey      string
+	TCBStatus        string
+	AdvisoryIDs      []string
+	Deployment       MeasuredDeployment
+	GPUEvidence      string
+	SigningPublicKey string
+	// ModelKeyID binds the model name and both public keys for X-Wing routing.
+	ModelKeyID            string
 	SPKIFingerprint       string
 	ModelName, InstanceID string
 }

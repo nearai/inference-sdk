@@ -187,6 +187,11 @@ func readResponseBounded(res *http.Response, limit int64) ([]byte, error) {
 }
 
 func (c *cloudAPI) get(ctx context.Context, resource, path string, q url.Values) ([]byte, string, error) {
+	return c.getWithPolicy(ctx, retryPolicy{resource: resource}, path, q)
+}
+
+func (c *cloudAPI) getWithPolicy(ctx context.Context, policy retryPolicy, path string, q url.Values) ([]byte, string, error) {
+	resource := policy.resource
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint(path, q), nil)
 	if err != nil {
 		return nil, "", failure("api.invalid_input", err)
@@ -200,8 +205,11 @@ func (c *cloudAPI) get(ctx context.Context, resource, path string, q url.Values)
 	case "model_attestation":
 		req.Header.Set(NoAliasingHeader, "true")
 	}
-	policy := retryPolicy{resource: resource}
-	res, data, err := policy.buffered(c.http, req, requestRetries(ctx, c.maxRetries), 16<<20)
+	retries, limit := requestRetries(ctx, c.maxRetries), int64(16<<20)
+	if policy.pqModelReceipt {
+		retries, limit = 2, 8<<20
+	}
+	res, data, err := policy.buffered(c.http, req, retries, limit)
 	if err != nil {
 		var sdk *Error
 		if errors.As(err, &sdk) {
@@ -213,6 +221,9 @@ func (c *cloudAPI) get(ctx context.Context, resource, path string, q url.Values)
 		}
 		return nil, "", &Error{Code: "api.transport_failed", Retryable: true, Cause: err,
 			Details: map[string]any{"resource": resource, "reason": reason}}
+	}
+	if policy.pqModelReceipt && policy.retryable(res) {
+		return nil, "", failure("api.completion_signature_unavailable", nil)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, "", &Error{

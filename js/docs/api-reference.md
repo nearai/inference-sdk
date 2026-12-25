@@ -57,7 +57,8 @@ const completion = await createChatCompletion(body, { apiKey });
 ```
 
 All five functions accept `baseUrl`, `apiKey`, `headers`, `maxRetries`,
-`fetch` and a per-request `receipt`.
+`fetch` and a per-request `receipt`. Use `signingAlgo` to select the
+Gateway signer for plaintext requests.
 
 | Function | Options | Additional fields |
 | --- | --- | --- |
@@ -68,7 +69,8 @@ All five functions accept `baseUrl`, `apiKey`, `headers`, `maxRetries`,
 | `systemOne` | `SystemOneOptions` | `modelKey` |
 
 Pass the `ModelKey` from `verifyDeployment` as `modelKey` to pin routing
-across retries, even with E2EE off. Omit it for Gateway-only deployments.
+across retries. Classical keys can also pin plaintext requests.
+Omit the key for Gateway-only deployments.
 Encrypted Chat and Embeddings require a trusted model key.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
@@ -123,8 +125,8 @@ const vector = result.data[0].embedding;
 ```
 
 Each `embedding` is a numeric vector by default. Set `encoding_format: 'base64'`
-for strings. A response without an `id` has no verifiable receipt.
-Embeddings support OHTTP and E2EE v4 with the default model key.
+for strings. For plaintext ML-DSA, use `.withResponse()` and read the
+`Inference-Id` header from `response.headers`. Other modes use the body `id`.
 [Embeddings example](../../examples/example-js/embeddings.ts) ·
 [OpenAI SDK example](../../examples/example-js/embeddings-with-openai-sdk.ts)
 
@@ -182,7 +184,7 @@ reads only `maxRetries` from the TypeSafe retry policy.
 | `maxRetries` | Extra attempts per Cloud API request. Defaults to `0`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
-| `signingAlgo` | `ed25519` by default, or `ecdsa`. |
+| `signingAlgo` | `ed25519` by default, `ecdsa`, [`ml-dsa-65` or `ml-dsa-87`](./verification-guide.md#post-quantum-signatures-and-encryption). |
 | `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full Chat or Embeddings payload. Only Chat supports v3 field encryption (`e2eeVersion: 3`). |
 | `modelKeyMode` | Leave unset for the default model key. For E2EE v4 Chat, `'ephemeral'` selects a verified replica key and requires a model-signed receipt. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
@@ -279,7 +281,9 @@ Supply that transport as `fetch` for model and signature lookups.
 returned `clientBinding`. Signature lookup requires a bearer credential
 with access to the completion. Pass the matching verified `attestation`,
 `signature`, `requestBody` and `responseBody` to the response verifier.
-For E2EE, use the encrypted bytes.
+For E2EE, use the encrypted bytes. For ML-DSA, pass `responseId` to
+`verifyGatewayResponse` or the prepared request’s `endpointPath` and
+`requestNonce` to `verifyModelResponse`.
 [Manual verification](./verification-guide.md#verify-gateway-requests-manually) · [Verification types](../src/types/verification.ts)
 
 Use `createDefaultIntelCpuVerifier` for `verifiers.cpu.intel`,
@@ -354,7 +358,7 @@ These helpers parse unverified evidence locally.
 Both E2EE helpers return a `PreparedE2eeRequest` with the encrypted `request`
 and its matching `decryptResponse` function for JSON or SSE.
 
-- `prepareE2eeChatRequest({ request, modelKey })` encrypts the full Chat payload by default. Set `version: 3` for field encryption.
+- `prepareE2eeChatRequest({ request, modelKey })` encrypts the full Chat payload by default. Set `version: 3` for classical field encryption.
 - `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 
 ### Gateway transport

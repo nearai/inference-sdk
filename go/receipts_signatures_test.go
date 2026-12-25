@@ -65,9 +65,11 @@ func (vectors *signatureVectors) checkSignature(t *testing.T, sig CompletionSign
 	request, response := []byte(vectors.Request), []byte(vectors.Response)
 
 	evidence := VerifiedAttestation{Signer: sig.Signer}
-	verify := VerifyGatewayResponse
-	if kind == "provider_tee" {
-		verify = VerifyModelResponse
+	verify := func(request, response []byte, signature CompletionSignature, attestation VerifiedAttestation) error {
+		if kind == "provider_tee" {
+			return VerifyModelResponse(request, response, signature, attestation)
+		}
+		return VerifyGatewayResponse(request, response, signature, attestation)
 	}
 	if e := verify(request, response, sig, evidence); e != nil {
 		t.Fatal(e)

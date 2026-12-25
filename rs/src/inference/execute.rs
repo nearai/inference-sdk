@@ -77,6 +77,7 @@ impl Inference {
             enc_ctx,
         } = self.send_with_retries(operation, generation).await?;
         let capture = ResponseCapture {
+            header_id: endpoint.header_receipt_id(&self.options, &response)?,
             receipts: self.receipts.clone(),
             endpoint,
             binding,
@@ -87,8 +88,11 @@ impl Inference {
             if endpoint == Endpoint::Embeddings {
                 embeddings::validate_response(&response)?;
             }
-            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4.as_ref()) {
-                let expected = if v4_ctx.outer_stream {
+            if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4()) {
+                if v4_ctx.is_pq() {
+                    response.body = crate::pq::e2ee_v4::bounded_response(response.body);
+                }
+                let expected = if v4_ctx.streaming() {
                     "text/event-stream"
                 } else {
                     "application/json"
@@ -129,7 +133,7 @@ impl Inference {
                 Route::Standalone {
                     transport,
                     model_key,
-                } => (transport, model_key.clone(), None),
+                } => (transport.as_ref(), model_key.clone(), None),
             };
             let model_key = model_key.filter(|_| operation.endpoint.pin_model_key());
             let (request, enc_ctx) = operation.prepare(&self.options, model_key.as_ref())?;
@@ -142,14 +146,27 @@ impl Inference {
             } else {
                 Vec::new()
             };
+            if let Some((_, session)) = managed {
+                session.check_pin()?;
+            }
             let mut attempt = Attempt::default();
             let mut result = transport
                 .send_attempt(request, operation.endpoint.resource(), &mut attempt)
                 .await;
+            if let Some((_, session)) = managed {
+                session.check_pin()?;
+            }
             if let Ok(response) = &mut result {
                 attempt.status(response.status, &response.headers);
-                if let Some((sessions, session)) = managed {
-                    if self.options.uses_ephemeral_model_key() && rejected_key(response).await {
+                if self.options.uses_ephemeral_model_key()
+                    && (managed.is_some() || self.options.is_pq())
+                    && rejected_key(response, self.options.is_pq()).await?
+                {
+                    if self.options.is_pq() {
+                        // ML-DSA retirements require a new caller-initiated request.
+                        attempt.delay = None;
+                    }
+                    if let Some((sessions, session)) = managed {
                         sessions.reject_key(&operation.model, session).await;
                     }
                 }
@@ -166,6 +183,11 @@ impl Inference {
                         generation,
                         binding: ReceiptBinding {
                             request: request_body,
+                            signing_algo: self.options.signing_algo,
+                            context: enc_ctx
+                                .as_ref()
+                                .and_then(ResponseContext::v4)
+                                .map(|v4| v4.response_context()),
                             session: managed.map(|(_, session)| session.clone()),
                             model_key,
                             policy: operation.endpoint.signer_policy(&self.options),
@@ -210,26 +232,33 @@ impl Transport {
 }
 
 // An interrupted error body can still permit an HTTP retry. It cannot retire a key.
-async fn rejected_key(response: &mut InferenceResponse) -> bool {
+async fn rejected_key(response: &mut InferenceResponse, pq: bool) -> Result<bool, InferenceError> {
     if !matches!(response.status.as_u16(), 409 | 429 | 503) {
-        return false;
+        return Ok(false);
     }
     let mut body = Vec::new();
     while let Some(part) = response.body.next().await {
         match part {
+            Ok(bytes) if pq && body.len() + bytes.len() > 64 << 10 => {
+                return Err(ApiError::BodyTooLarge {
+                    resource: ApiResource::Completion,
+                }
+                .into());
+            }
             Ok(bytes) => body.extend_from_slice(&bytes),
             Err(error) => {
                 response.body = Box::pin(futures_util::stream::once(async { Err(error) }));
-                return false;
+                return Ok(false);
             }
         }
     }
-    let rejected = matches!(
-        replica_error_code(&body).as_deref(),
-        Some("stale_model_key" | "ephemeral_replica_unavailable")
-    );
+    let rejected = match replica_error_code(&body).as_deref() {
+        Some("stale_model_key") => !pq || response.status == StatusCode::CONFLICT,
+        Some("ephemeral_replica_unavailable") => !pq || response.status != StatusCode::CONFLICT,
+        _ => false,
+    };
     response.body = Box::pin(futures_util::stream::once(async move { Ok(body.into()) }));
-    rejected
+    Ok(rejected)
 }
 
 pub(super) fn replica_error_code(body: &[u8]) -> Option<String> {

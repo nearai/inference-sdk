@@ -10,6 +10,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 pub(crate) struct ResponseCapture {
+    pub(crate) header_id: Option<String>,
     pub(crate) receipts: Receipts,
     pub(crate) endpoint: Endpoint,
     pub(crate) binding: ReceiptBinding,
@@ -53,7 +54,7 @@ impl ResponseCapture {
             let mut receipt = StreamReceipt::default();
             let mut decoder = SseDecoder::default();
             let mut events = SseStream::new(self.endpoint.sse_mode()?);
-            let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4.is_some());
+            let is_v4 = self.enc_ctx.as_ref().is_some_and(|c| c.v4().is_some());
             let mut terminal = None;
             loop {
                 let chunk = source.next().await.transpose().inspect_err(|e| receipt.fail(e))?;
@@ -116,7 +117,10 @@ impl ResponseCapture {
                 Some(wire.clone()),
             ),
         };
-        if let Some(id) = self.endpoint.receipt_id(&value)? {
+        let id = self
+            .endpoint
+            .receipt_id(&value, self.header_id.as_deref())?;
+        if let Some(id) = id {
             self.receipts
                 .register(id, self.generation, self.binding, wire)?;
         }

@@ -120,7 +120,9 @@ describe('Messages API', () => {
       includeModelPublicKey: false,
     });
     jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
-    const client = new InferenceClient(verifyDeploymentOptions(fixture.gateway));
+    const client = new InferenceClient(
+      verifyDeploymentOptions(fixture.gateway),
+    );
     await client.messages.create({ model, messages: [], max_tokens: 1 });
     expect(fixture.requests).toHaveLength(1);
     expect(fixture.gateway.state.modelAttestationRequests).toBe(1);

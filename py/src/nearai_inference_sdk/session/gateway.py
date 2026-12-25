@@ -17,9 +17,10 @@ from ..attestation.deployment import (
 from ..attestation.gateway import verify_gateway_attestation
 from ..attestation.ohttp import verify_ohttp_key_config
 from ..cloud_api.connection import CloudApiConnection
-from ..inference.model_key import ModelKey
+from ..inference.model_key import ModelKey, PqModelKey, RoutingKey
 from ..inference.options import VerifyDeploymentOptions
 from ..transport.ohttp import create_ohttp_client
+from ..types.attestation_common import is_pq
 from ..types.chat import CompletionSignature
 from ..types.inference_client import (
     DeploymentEvidence,
@@ -57,11 +58,23 @@ class Session:
             raise error
 
     @property
-    def model_key(self) -> ModelKey | None:
+    def model_key(self) -> RoutingKey | None:
         if self.selected is None or self.selected.signing_public_key is None:
             return None
+        algorithm = self.selected.signer.signing_algo
+        if is_pq(algorithm):
+            assert (
+                self.selected.report.encryption_public_key
+                and self.selected.model_key_id
+            )
+            return PqModelKey(
+                signing_algo=algorithm,
+                public_key=self.selected.signing_public_key,
+                encryption_public_key=self.selected.report.encryption_public_key,
+                model_key_id=self.selected.model_key_id,
+            )
         return ModelKey(
-            signing_algo=self.selected.signer.signing_algo,
+            signing_algo=algorithm,
             public_key=self.selected.signing_public_key,
             key_mode='ephemeral' if self.ephemeral else 'standard',
         )
@@ -72,10 +85,15 @@ class Session:
         selected, alternatives = select_candidate(
             self.alternatives, ephemeral=self.ephemeral
         )
-        return replace(self, selected=selected, alternatives=alternatives)
+        evidence = self.evidence
+        if selected.model_key_id:
+            evidence = replace(evidence, models=(selected,))
+        return replace(
+            self, evidence=evidence, selected=selected, alternatives=alternatives
+        )
 
 
-async def _authenticate(
+async def authenticate_gateway(
     cloud: CloudApiConnection,
     options: VerifyDeploymentOptions,
     checks: GatewayVerificationOptions,
@@ -112,7 +130,7 @@ async def establish_session(
     model_checks: ModelVerificationOptions,
     connect: Callable[[str | None], Awaitable[httpx.AsyncClient]],
 ) -> Session:
-    gateway, pin = await _authenticate(cloud, options, gateway_checks)
+    gateway, pin = await authenticate_gateway(cloud, options, gateway_checks)
     models: list[VerifiedModelAttestation] = []
     try:
         ohttp_key = None
@@ -132,13 +150,18 @@ async def establish_session(
                 forwarded_headers=tuple(options.headers or ()),
             )
         signature = partial(
-            pinned.fetch_completion_signature, signing_algo=options.signing_algo
+            pinned.fetch_completion_signature,
+            signing_algo=options.signing_algo,
+            pq_model=is_pq(options.signing_algo)
+            and options.model_key_mode == 'ephemeral',
         )
         await collect_verified_models(pinned, model, options, model_checks, models)
         evidence = DeploymentEvidence(
             gateway=gateway, models=tuple(models), verified_at=int(time() * 1000)
         )
         selected, alternatives = route_for(evidence.models, options)
+        if selected is not None and selected.model_key_id:
+            evidence = replace(evidence, models=(selected,))
         return Session(
             inference,
             signature,

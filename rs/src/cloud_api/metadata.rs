@@ -38,7 +38,7 @@ impl CloudApiClient {
             .pop_if_empty()
             .push(model);
         let resource = ApiResource::ModelMetadata;
-        let response = get_cloud_api_response(self, url, resource, None, false, true).await?;
+        let response = get_cloud_api_response(self, url, resource, None, false, true, None).await?;
         // Only named capabilities can select Gateway-only routing.
         let document: serde_json::Value =
             decode_wire_response(&response.body, resource, "model metadata")?;

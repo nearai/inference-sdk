@@ -15,6 +15,10 @@ type ModelKey struct {
 	// KeyMode is "standard" or "ephemeral" for keys returned by VerifyDeployment.
 	// Leave it empty on a manual key to specify the mode at preparation time.
 	KeyMode string
+	// X-Wing uses a separate encryption key. ModelKeyID is the verified
+	// routing pin for this key pair and model name.
+	EncryptionPublicKey string
+	ModelKeyID          string
 }
 
 func (key ModelKey) resolveMode(explicit ...string) (string, error) {
@@ -22,6 +26,16 @@ func (key ModelKey) resolveMode(explicit ...string) (string, error) {
 		return "", invalidOption("ModelKeyMode", "unsupported_value")
 	}
 	mode := key.KeyMode
+	if key.SigningAlgo.isMLDSA() {
+		if mode == "" {
+			mode = "ephemeral"
+		}
+		if mode != "ephemeral" || key.EncryptionPublicKey == "" {
+			return "", invalidOption("ModelKey", "unsupported_value")
+		}
+	} else if key.EncryptionPublicKey != "" || key.ModelKeyID != "" {
+		return "", invalidOption("ModelKey", "unsupported_value")
+	}
 	if len(explicit) == 1 && explicit[0] != "" {
 		if explicit[0] != "ephemeral" || mode != "" && mode != explicit[0] {
 			return "", invalidOption("ModelKeyMode", "unsupported_value")
@@ -39,6 +53,9 @@ func (key ModelKey) resolveMode(explicit ...string) (string, error) {
 }
 
 func canonicalModelKey(key ModelKey) (ModelKey, error) {
+	if key.SigningAlgo.isMLDSA() {
+		return key, nil
+	}
 	public, err := canonicalPublicKeyBytes(key.SigningAlgo, key.PublicKey)
 	if err != nil {
 		return ModelKey{}, err

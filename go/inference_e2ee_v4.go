@@ -354,7 +354,7 @@ type v4Stream struct {
 }
 
 func (s *v4Stream) finish() error {
-	if !s.request.v4OuterStream || !s.endSeen || !s.doneSeen {
+	if !s.request.v4OuterStream || !s.endSeen || !s.doneSeen || s.request.pq != nil && s.chunkSeq == 0 {
 		return failure("e2ee.decryption_failed", nil)
 	}
 	return nil
@@ -365,7 +365,7 @@ func (s *v4Stream) decrypt(record []byte) ([]byte, error) {
 		return nil, failure("e2ee.decryption_failed", nil)
 	}
 	fields := parseSSEFields(record)
-	if fields.event == "error" {
+	if fields.event == "error" || s.request.pq != nil && !fields.complete {
 		return nil, failure("e2ee.decryption_failed", nil)
 	}
 	// Drop unauthenticated keep-alive comments without forwarding them.
@@ -386,6 +386,11 @@ func (s *v4Stream) decrypt(record []byte) ([]byte, error) {
 	if err != nil {
 		return nil, failure("e2ee.decryption_failed", err)
 	}
+	if s.request.pq != nil {
+		if id, ok := body["id"].(string); ok && strings.TrimSpace(id) == "" {
+			delete(body, "id")
+		}
+	}
 	frame, err := parseV4Envelope(body)
 	if err != nil {
 		return nil, err
@@ -395,15 +400,21 @@ func (s *v4Stream) decrypt(record []byte) ([]byte, error) {
 	}
 	p := s.request
 	final := frame.kind != e2eeV4FrameKindStreamEvent
-	payload, salt, err := decryptV4Payload(
-		frame.ciphertext, p.key.algo, p.key.public, p.v4Shared, p.v4Nonce,
-		p.v4Endpoint, true, frame.kind, s.chunkSeq, final, s.pinnedSalt,
-	)
+	var payload *v4Payload
+	if p.pq != nil {
+		payload, err = p.pq.open(frame, s.chunkSeq)
+	} else {
+		var salt [16]byte
+		payload, salt, err = decryptV4Payload(
+			frame.ciphertext, p.key.algo, p.key.public, p.v4Shared, p.v4Nonce,
+			p.v4Endpoint, true, frame.kind, s.chunkSeq, final, s.pinnedSalt,
+		)
+		if s.pinnedSalt == nil {
+			s.pinnedSalt = &salt
+		}
+	}
 	if err != nil {
 		return nil, err
-	}
-	if s.pinnedSalt == nil {
-		s.pinnedSalt = &salt
 	}
 	if final {
 		return nil, s.terminal(frame, payload.fields)

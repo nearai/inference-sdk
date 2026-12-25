@@ -87,6 +87,8 @@ pub async fn verify_deployment(
 #[derive(Clone, Default)]
 pub struct ChatCompletionOptions<'a> {
     pub connection: CloudApiOptions,
+    /// Select ML-DSA for plaintext Gateway receipts. Encrypted calls infer it from the key.
+    pub signing_algo: Option<SigningAlgo>,
     /// Optional routing pin. Required for E2EE.
     pub model_key: Option<ModelKey>,
     pub e2ee: bool,
@@ -98,10 +100,12 @@ pub struct ChatCompletionOptions<'a> {
     pub receipt: Option<&'a ResponseReceipt>,
 }
 
-/// Embeddings support E2EE v4 with the default model key.
+/// Embeddings support v4 with a standard classical key or an ephemeral ML-DSA key pair.
 #[derive(Clone, Default)]
 pub struct EmbeddingOptions<'a> {
     pub connection: CloudApiOptions,
+    /// Select ML-DSA for plaintext Gateway receipts. Encrypted calls infer it from the key.
+    pub signing_algo: Option<SigningAlgo>,
     pub model_key: Option<ModelKey>,
     pub e2ee: bool,
     pub ohttp_client: Option<OhttpClient>,
@@ -113,6 +117,8 @@ pub struct EmbeddingOptions<'a> {
 #[derive(Clone, Default)]
 pub struct ResponseOptions<'a> {
     pub connection: CloudApiOptions,
+    /// Select ML-DSA for plaintext Gateway receipts. Encrypted calls infer it from the key.
+    pub signing_algo: Option<SigningAlgo>,
     pub model_key: Option<ModelKey>,
     pub ohttp_client: Option<OhttpClient>,
     pub request: RequestOptions,
@@ -123,6 +129,8 @@ pub struct ResponseOptions<'a> {
 #[derive(Clone, Default)]
 pub struct MessageOptions<'a> {
     pub connection: CloudApiOptions,
+    /// Select ML-DSA for plaintext Gateway receipts. Encrypted calls infer it from the key.
+    pub signing_algo: Option<SigningAlgo>,
     pub ohttp_client: Option<OhttpClient>,
     pub request: RequestOptions,
     pub receipt: Option<&'a ResponseReceipt>,
@@ -167,6 +175,7 @@ impl_request_options!(SystemOneOptions);
 impl ChatCompletionOptions<'_> {
     fn scope(self) -> Result<Inference, InferenceError> {
         RoutingOptions {
+            signing_algo: self.signing_algo,
             model_key: self.model_key,
             ohttp_client: self.ohttp_client,
             e2ee: self.e2ee,
@@ -180,6 +189,7 @@ impl ChatCompletionOptions<'_> {
 impl EmbeddingOptions<'_> {
     fn scope(self) -> Result<Inference, InferenceError> {
         RoutingOptions {
+            signing_algo: self.signing_algo,
             model_key: self.model_key,
             ohttp_client: self.ohttp_client,
             e2ee: self.e2ee,
@@ -193,6 +203,7 @@ impl EmbeddingOptions<'_> {
 impl ResponseOptions<'_> {
     fn scope(self) -> Result<Inference, InferenceError> {
         RoutingOptions {
+            signing_algo: self.signing_algo,
             model_key: self.model_key,
             ohttp_client: self.ohttp_client,
             ..Default::default()
@@ -204,6 +215,7 @@ impl ResponseOptions<'_> {
 impl MessageOptions<'_> {
     fn scope(self) -> Result<Inference, InferenceError> {
         RoutingOptions {
+            signing_algo: self.signing_algo,
             ohttp_client: self.ohttp_client,
             ..Default::default()
         }
@@ -223,6 +235,7 @@ impl SystemOneOptions<'_> {
 
 #[derive(Default)]
 struct RoutingOptions {
+    signing_algo: Option<SigningAlgo>,
     model_key: Option<ModelKey>,
     ohttp_client: Option<OhttpClient>,
     e2ee: bool,
@@ -239,6 +252,24 @@ impl RoutingOptions {
     ) -> Result<Inference, InferenceError> {
         let base_url = crate::cloud_api::parse_base_url(&connection.base_url)?.to_string();
         let mut model_key = self.model_key;
+        let signing_algo = model_key
+            .as_ref()
+            .map(|key| key.signing_algo)
+            .or(self.signing_algo);
+        if self.signing_algo.is_some() && signing_algo != self.signing_algo {
+            return Err(input("signing_algo", "conflicts with selected model key").into());
+        }
+        if signing_algo.and_then(SigningAlgo::pq_profile).is_some()
+            && (self.e2ee_version != E2eeVersion::V4
+                || self.ohttp_client.is_some()
+                || self.model_key_mode == Some(ModelKeyMode::Standard))
+        {
+            return Err(input(
+                "signing_algo",
+                "ML-DSA requires the Gateway without OHTTP or v3",
+            )
+            .into());
+        }
         let model_key_mode = if let Some(key) = &mut model_key {
             key.key_mode = key.resolve_mode(self.model_key_mode)?;
             key.key_mode
@@ -261,6 +292,7 @@ impl RoutingOptions {
             receipts: Receipts::standalone(receipt)?,
             options: Arc::new(SendOptions {
                 base_url,
+                signing_algo,
                 headers: connection.headers,
                 max_retries: connection.max_retries,
                 e2ee: self.e2ee,
@@ -268,7 +300,7 @@ impl RoutingOptions {
                 model_key_mode,
                 ohttp: matches!(transport, Transport::Ohttp(_)),
                 route: Route::Standalone {
-                    transport,
+                    transport: Box::new(transport),
                     model_key,
                 },
             }),

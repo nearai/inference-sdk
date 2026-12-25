@@ -122,6 +122,13 @@ pub enum ApiError {
 }
 
 impl ApiError {
+    pub(crate) fn model_receipt_unavailable() -> Self {
+        Self::CompletionSignatureUnavailable {
+            provider_error_code: "receipt_unavailable".into(),
+            provider_message: "Model receipt unavailable".into(),
+        }
+    }
+
     /// Stable machine-readable error code shared with the TypeScript SDK.
     pub const fn code(&self) -> &'static str {
         match self {

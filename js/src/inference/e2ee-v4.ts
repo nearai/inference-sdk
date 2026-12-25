@@ -27,7 +27,7 @@ import {
   encodeE2eeV4RequestFrame,
   encodeE2eeV4ResponseFrame,
 } from './e2ee-v4-frames';
-import type { ModelKey } from './model-key';
+import type { ClassicalModelKey as ModelKey } from './model-key';
 
 export const E2EE_V4_REQUEST_DOMAIN = 'nearai-e2ee-request-v4';
 export const E2EE_V4_RESPONSE_KEY_DOMAIN = 'nearai-e2ee-response-key-v4';
@@ -48,7 +48,7 @@ export type E2eeV4FrameKind =
 const AUTH_TAG_BYTES = 16;
 const SHARED_SECRET_BYTES = 32;
 
-const STREAM_ENDPOINTS = new Set<string>([
+export const STREAM_ENDPOINTS = new Set<string>([
   '/v1/chat/completions',
   '/v1/completions',
 ]);
@@ -70,7 +70,7 @@ function validOuterMetadata(key: string, value: unknown): boolean {
   }
 }
 
-function validateV4OuterEnvelope(
+export function validateV4OuterEnvelope(
   obj: JsonObject,
   allowedCiphertextKeys: readonly string[],
   isSse: boolean,
@@ -511,62 +511,10 @@ export type E2eeV4ResponseContext = {
   readonly endpointPath: string;
 };
 
-export type DecryptE2eeV4ResponseParams = E2eeV4ResponseContext & {
-  readonly body: JsonObject;
-};
-
-export type DecryptedE2eeV4ResponseRaw = {
-  readonly payload: JsonObject;
-  readonly rawText: string;
-};
-
-/**
- * Decrypt a non-streaming E2EE v4 JSON response, returning both the validated
- * object and the exact authenticated UTF-8 JSON text so callers can preserve
- * large JSON numbers losslessly.
- */
-export function decryptE2eeV4ResponseRaw({
-  body,
-  replyKey,
-  requestSharedSecret,
-  requestNonce,
-  endpointPath,
-}: DecryptE2eeV4ResponseParams): DecryptedE2eeV4ResponseRaw {
-  validateV4OuterEnvelope(body, ['encrypted_response'], false);
-  const ciphertext = body.encrypted_response;
-  if (typeof ciphertext !== 'string' || ciphertext.length === 0) {
-    throw decryptionFailed('encrypted_response');
-  }
-  const { payload, rawText } = decryptE2eeV4Payload({
-    ciphertext,
-    replyKey,
-    requestSharedSecret,
-    requestNonce,
-    endpointPath,
-    outerStream: false,
-    frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
-    chunkSeq: 0,
-    isFinal: true,
-    field: 'encrypted_response',
-  });
-  if (body.id !== undefined && body.id !== null) {
-    if (typeof payload.id !== 'string' || payload.id !== body.id) {
-      throw decryptionFailed('id');
-    }
-  }
-  return { payload, rawText };
-}
-
-/**
- * Decrypt a non-streaming E2EE v4 JSON response.
- *
- * Returns exclusively the authenticated inner JSON payload without merging any
- * untrusted outer envelope fields.
- */
-export function decryptE2eeV4Response(
-  params: DecryptE2eeV4ResponseParams,
-): JsonObject {
-  return decryptE2eeV4ResponseRaw(params).payload;
+export function createClassicalFrameOpener(
+  context: E2eeV4ResponseContext,
+): OpenV4Frame {
+  return (frame) => decryptE2eeV4Payload({ ...context, ...frame });
 }
 
 function formatSseDataRecord(rawText: string): string {
@@ -576,8 +524,6 @@ function formatSseDataRecord(rawText: string): string {
   const lines = rawText.split(/\r\n|\r|\n/);
   return `${lines.map((line) => `data: ${line}`).join('\n')}\n\n`;
 }
-
-export type CreateE2eeV4SseTransformParams = E2eeV4ResponseContext;
 
 const streamFrames = {
   encrypted_event: E2EE_V4_FRAME_KIND_STREAM_EVENT,
@@ -641,6 +587,8 @@ function parseStreamEnvelope(data: string) {
   }
   const obj = asJsonObject(parsed);
   if (!obj) throw decryptionFailed('sse_chunk');
+  // Blank placeholders do not identify a stream. Only the decrypted event can do that.
+  if (typeof obj.id === 'string' && !obj.id.trim()) delete obj.id;
   validateV4OuterEnvelope(obj, streamFields, true);
   const fields = streamFields.filter((field) => Object.hasOwn(obj, field));
   if (fields.length !== 1) throw decryptionFailed('sse_chunk');
@@ -648,18 +596,44 @@ function parseStreamEnvelope(data: string) {
   return { field, ciphertext: obj[field], id: obj.id };
 }
 
+export type V4Frame = Omit<
+  DecryptE2eeV4PayloadParams,
+  keyof E2eeV4ResponseContext
+>;
+export type OpenV4Frame = (
+  frame: V4Frame,
+) => DecryptedE2eeV4Payload | Promise<DecryptedE2eeV4Payload>;
+
+export async function openV4Response(open: OpenV4Frame, body: JsonObject) {
+  validateV4OuterEnvelope(body, ['encrypted_response'], false);
+  const ciphertext = body.encrypted_response;
+  if (typeof ciphertext !== 'string' || !ciphertext)
+    throw decryptionFailed('encrypted_response');
+  const result = await open({
+    ciphertext,
+    outerStream: false,
+    frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
+    chunkSeq: 0,
+    isFinal: true,
+    field: 'encrypted_response',
+  });
+  if (body.id != null && result.payload.id !== body.id)
+    throw decryptionFailed('id');
+  return result;
+}
+
 class V4StreamDecoder {
-  readonly #context: E2eeV4ResponseContext;
+  readonly #open: OpenV4Frame;
   #phase: 'events' | 'ended' | 'done' = 'events';
   #chunkSeq = 0;
   #responseSalt?: Uint8Array;
   #streamId?: string;
 
-  constructor(context: E2eeV4ResponseContext) {
-    this.#context = context;
+  constructor(open: OpenV4Frame) {
+    this.#open = open;
   }
 
-  processRecord(record: string) {
+  async processRecord(record: string) {
     if (this.#phase === 'done') {
       if (record.trim() === '') return;
       throw decryptionFailed('sse_trailing_data');
@@ -677,16 +651,15 @@ class V4StreamDecoder {
 
     const { field, ciphertext, id } = parseStreamEnvelope(data);
     if (this.#phase === 'ended') throw decryptionFailed('encrypted_end');
-    const frame = this.#decryptFrame(field, ciphertext);
+    const frame = await this.#decryptFrame(field, ciphertext);
     if (field === 'encrypted_event') return this.#acceptEvent(frame, id);
     this.#acceptTerminal(frame, field, id);
   }
 
-  #decryptFrame(field: StreamField, ciphertext: unknown) {
+  async #decryptFrame(field: StreamField, ciphertext: unknown) {
     if (typeof ciphertext !== 'string' || !ciphertext)
       throw decryptionFailed(field);
-    const frame = decryptE2eeV4Payload({
-      ...this.#context,
+    const params: V4Frame = {
       ciphertext,
       outerStream: true,
       frameKind: streamFrames[field],
@@ -694,7 +667,8 @@ class V4StreamDecoder {
       isFinal: field !== 'encrypted_event',
       field,
       expectedResponseSalt: this.#responseSalt,
-    });
+    };
+    const frame = await this.#open(params);
     this.#responseSalt ??= frame.responseSalt;
     return frame;
   }
@@ -738,33 +712,25 @@ class V4StreamDecoder {
 }
 
 /** Buffer incomplete UTF-8 and SSE records before decoding each v4 frame. */
-export function createE2eeV4SseTransform({
-  replyKey,
-  requestSharedSecret,
-  requestNonce,
-  endpointPath,
-}: CreateE2eeV4SseTransformParams): TransformStream<Uint8Array, Uint8Array> {
-  const stream = new V4StreamDecoder({
-    replyKey,
-    requestSharedSecret,
-    requestNonce,
-    endpointPath,
-  });
+export function createE2eeV4SseTransform(
+  open: OpenV4Frame,
+): TransformStream<Uint8Array, Uint8Array> {
+  const stream = new V4StreamDecoder(open);
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const encoder = new TextEncoder();
   let pending: Uint8Array | undefined;
   let text = '';
   let streamError: Error | undefined;
 
-  function emit(
+  async function emit(
     controller: TransformStreamDefaultController<Uint8Array>,
     record: string,
   ) {
-    const rendered = stream.processRecord(record);
+    const rendered = await stream.processRecord(record);
     if (rendered !== undefined) controller.enqueue(encoder.encode(rendered));
   }
 
-  function consume(
+  async function consume(
     controller: TransformStreamDefaultController<Uint8Array>,
     chunk: Uint8Array,
   ) {
@@ -775,7 +741,7 @@ export function createE2eeV4SseTransform({
       const { records, pendingStart } = sseRecordRanges(bytes);
       for (const { end } of records) {
         text += decoder.decode(bytes.subarray(decoded, end), { stream: true });
-        emit(controller, text);
+        await emit(controller, text);
         text = '';
         decoded = end;
       }
@@ -790,10 +756,10 @@ export function createE2eeV4SseTransform({
 
   const transform = new TransformStream<Uint8Array, Uint8Array>({
     transform: (chunk, controller) => consume(controller, chunk),
-    flush(controller) {
+    async flush(controller) {
       try {
         text += decoder.decode();
-        if (text) emit(controller, text);
+        if (text) await emit(controller, text);
         controller.enqueue(encoder.encode(stream.finish()));
       } catch (cause) {
         streamError = asSseError(cause);

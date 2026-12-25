@@ -6,8 +6,9 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Unpack
 
-from ..cloud_api.signature import fetch_completion_signature
-from ..inference.model_key import ModelKey
+from ..cloud_api.connection import CloudApiConnection
+from ..inference.model_key import PqModelKey, RoutingKey
+from ..types.attestation_common import SigningAlgo, is_pq
 from ..types.chat import CompletionSignature
 from ..types.cloud_api import CloudApiOptions
 from ..types.inference_client import VerifiedCompletionResult
@@ -19,6 +20,7 @@ from ..utils.errors import (
     VerificationFailure,
     api_failure,
     error_from_failure,
+    verification_failure,
 )
 from .verify import Binding, verify_signature
 
@@ -27,7 +29,10 @@ from .verify import Binding, verify_signature
 class _Capture:
     request_body: bytes
     response_body: asyncio.Future[bytes]
-    model_key: ModelKey | None
+    model_key: RoutingKey | None
+    signing_algo: SigningAlgo | None
+    endpoint_path: str | None
+    request_nonce: bytes | None
     ephemeral: bool
     requires_gateway_signature: bool
 
@@ -78,9 +83,16 @@ async def verify_response(
     response_id = receipt.id
     reports = tuple(models)
     response = await asyncio.shield(record.response_body)
+    algorithm = gateway.signer.signing_algo
+    if (
+        record.signing_algo is not None or is_pq(algorithm)
+    ) and record.signing_algo != algorithm:
+        raise verification_failure('signature.signer_mismatch')
     if signature is None:
-        signature = await fetch_completion_signature(
-            response_id, signing_algo=gateway.signer.signing_algo, **options
+        signature = await CloudApiConnection(**options).fetch_completion_signature(
+            response_id,
+            signing_algo=algorithm,
+            pq_model=isinstance(record.model_key, PqModelKey),
         )
     return verify_signature(
         Binding(
@@ -88,6 +100,8 @@ async def verify_response(
             models=reports,
             model_key=record.model_key,
             ephemeral=record.ephemeral,
+            endpoint_path=record.endpoint_path,
+            request_nonce=record.request_nonce,
             requires_gateway_signature=record.requires_gateway_signature,
         ),
         response_id,

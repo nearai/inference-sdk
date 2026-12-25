@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 )
@@ -63,7 +64,7 @@ func (x *exchange) receiveJSON(res *http.Response) (*http.Response, error) {
 			return nil, err
 		}
 	}
-	id, err := x.input.responseID(res.Header, visible)
+	id, err := x.responseID(res.Header, visible)
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +81,8 @@ func (x *exchange) receiveJSON(res *http.Response) (*http.Response, error) {
 	return res, nil
 }
 
-func (r *inferenceRequest) responseID(headers http.Header, body []byte) (string, error) {
+func (x *exchange) responseID(headers http.Header, body []byte) (string, error) {
+	r := x.input
 	if r.endpoint == systemOneEndpoint {
 		id := headers.Get("X-Generation-Id")
 		if r.validateDecision != nil {
@@ -92,11 +94,23 @@ func (r *inferenceRequest) responseID(headers http.Header, body []byte) (string,
 	if err != nil {
 		return "", failure("api.invalid_response", err)
 	}
+	pq := x.client.options.SigningAlgo.isMLDSA()
 	if r.endpoint == embeddingsEndpoint {
-		return embeddingReceiptID(obj)
+		if data, ok := obj["data"].([]any); !ok || len(data) == 0 {
+			return "", invalidEmbeddingResponse()
+		}
+		if !pq {
+			return embeddingReceiptID(obj)
+		}
 	}
 	id, _ := obj["id"].(string)
-	if id == "" {
+	if pq && r.endpoint.headerReceipt && x.encryption == nil {
+		id = headers.Get("Inference-Id")
+	}
+	if x.encryption != nil && x.encryption.pq != nil && !validPQLookupID(id) {
+		return "", invalidCiphertext()
+	}
+	if id == "" || pq && strings.TrimSpace(id) == "" {
 		return "", failure("api.invalid_response", nil)
 	}
 	return id, nil
@@ -105,7 +119,7 @@ func (r *inferenceRequest) responseID(headers http.Header, body []byte) (string,
 func (x *exchange) captureStream(source io.ReadCloser) io.ReadCloser {
 	receipt := x.streamReceipt()
 	capture := &captureReader{ReadCloser: source, enabled: receipt != nil}
-	identity := streamIdentity{endpoint: x.input.endpoint}
+	identity := streamIdentity{endpoint: x.input.endpoint, encryptedPQ: x.encryption != nil && x.encryption.pq != nil}
 	ctx := x.input.original.Context()
 	events := &sseReader{
 		source:     capture,
@@ -158,11 +172,14 @@ type streamReceipt struct {
 }
 
 func (x *exchange) newResponseRecord() *responseRecord {
-	capture := &responseCapture{request: x.body}
+	capture := &responseCapture{request: x.body, algo: x.client.options.SigningAlgo}
+	if x.encryption != nil && x.encryption.pq != nil {
+		capture.original = x.encryption.ResponseContext()
+	}
 	if x.session == nil {
 		capture.modelKey = x.modelKey
 		capture.modelKeyMode = x.client.options.ModelKeyMode
-		capture.requireGatewaySigner = x.input.endpoint.requireGatewaySigner
+		capture.requireGatewaySigner = x.input.endpoint.requireGatewaySigner || capture.algo.isMLDSA() && x.encryption == nil
 	}
 	return &responseRecord{responseCapture: capture, binding: x.bindReceipt()}
 }

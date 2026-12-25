@@ -79,7 +79,7 @@ pub trait DeploymentPolicy: Send + Sync {
 }
 #[derive(Clone)]
 pub struct InferenceClientOptions {
-    /// Require model attestation and check every verified deployment before inference. Disabled by default.
+    /// Check the Gateway and all classical model reports or the selected ML-DSA model.
     pub golden_measurements: Option<Arc<dyn GoldenMeasurementsVerifier>>,
     pub api_key: Option<String>,
     pub base_url: String,
@@ -100,7 +100,10 @@ pub struct InferenceClientOptions {
     pub deployment_policy: Option<Arc<dyn DeploymentPolicy>>,
 }
 impl InferenceClientOptions {
-    pub(crate) fn resolve(self) -> Result<Self, InferenceError> {
+    pub(crate) fn resolve(mut self) -> Result<Self, InferenceError> {
+        if self.e2ee && self.signing_algo.pq_profile().is_some() {
+            self.model_key_mode.get_or_insert(ModelKeyMode::Ephemeral);
+        }
         validate_key_mode(self.e2ee, self.e2ee_version, self.model_key_mode)?;
         self.resolve_for_deployment()
     }
@@ -115,6 +118,24 @@ impl InferenceClientOptions {
                 Some(self.signing_algo.to_string()),
             )
             .into());
+        }
+        if self.signing_algo.pq_profile().is_some() {
+            if self.e2ee_version != E2eeVersion::V4
+                || self.model_key_mode == Some(ModelKeyMode::Standard)
+            {
+                return Err(input(
+                    "signing_algo",
+                    "ML-DSA supports only ephemeral v4 model keys",
+                )
+                .into());
+            }
+            if !self.uses_ephemeral_model_key() && self.requires_model() {
+                return Err(protocol(
+                    "policy.model_attestation_required",
+                    "plaintext ML-DSA verifies the Gateway only",
+                )
+                .into());
+            }
         }
         self.resolve_verifiers();
         apply_auth(&mut self.headers, self.api_key.as_deref())?;

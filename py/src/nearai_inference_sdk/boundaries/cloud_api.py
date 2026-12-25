@@ -128,6 +128,7 @@ def _map_model_attestation(
         reported_quote_data=raw.report_data,
         nvidia_payload=raw.nvidia_payload,
         signing_public_key=raw.signing_public_key,
+        encryption_public_key=raw.encryption_public_key,
         reported_model_name=raw.model_name,
         key_mode=raw.key_mode,
         compose_manager_attestation=(
@@ -152,6 +153,7 @@ def _map_gateway_attestation(
     ohttp_attestation: OhttpAttestation | None = None,
 ) -> GatewayAttestation:
     return GatewayAttestation(
+        signing_public_key=raw.signing_public_key,
         nonce=_validate_api_nonce(raw.request_nonce, f'{label}.request_nonce'),
         signer=_api_signer(raw.signing_algo, raw.signing_address, label),
         intel_quote=raw.intel_quote,
@@ -184,11 +186,23 @@ def _map_ohttp_attestation(raw: OhttpAttestationSchema) -> OhttpAttestation:
     )
 
 
+def receipt_unavailable() -> ApiError:
+    return api_failure(
+        'api.completion_signature_unavailable',
+        {
+            'providerErrorCode': 'receipt_unavailable',
+            'providerMessage': 'Model receipt unavailable',
+        },
+    )
+
+
 def decode_completion_signature(value: object) -> CompletionSignature:
-    if isinstance(value, dict) and not (SIGNATURE_RESPONSE_FIELDS & set(value)):
+    if isinstance(value, dict) and SIGNATURE_RESPONSE_FIELDS.isdisjoint(value):
         try:
             unavailable = CloudUnavailableSignatureSchema.model_validate(value)
         except ValidationError as error:
+            if value.get('status') == 'unavailable':
+                raise receipt_unavailable() from None
             _raise_invalid_wire_response(error, root='signature')
         raise api_failure(
             'api.completion_signature_unavailable',

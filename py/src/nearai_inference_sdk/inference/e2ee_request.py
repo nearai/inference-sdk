@@ -36,7 +36,7 @@ from .e2ee_v4 import (
     decrypt_e2ee_v4_sse,
     encrypt_e2ee_v4_request,
 )
-from .model_key import ModelKey, model_key_pin, resolve_key_mode
+from .model_key import ModelKey, PqModelKey, RoutingKey, model_key_pin, resolve_key_mode
 
 
 async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
@@ -67,7 +67,7 @@ async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
 
 async def prepare_e2ee_chat_request(
     request: httpx.Request,
-    model_key: ModelKey,
+    model_key: RoutingKey,
     *,
     version: E2eeVersion = 4,
     key_mode: Literal['ephemeral'] | None = None,
@@ -114,13 +114,21 @@ async def prepare_e2ee_chat_request(
 
 def prepare_decoded_request(
     request: httpx.Request,
-    model_key: ModelKey,
+    model_key: RoutingKey,
     body: dict[str, Any],
     version: E2eeVersion,
     *,
     endpoint_path: E2eeV4EndpointPath = '/v1/chat/completions',
     key_mode: Literal['ephemeral'] | None = None,
 ) -> PreparedE2eeRequest:
+    if isinstance(model_key, PqModelKey):
+        if version != 4:
+            raise api_failure(
+                'api.invalid_input', {'field': 'version', 'reason': 'unsupported_value'}
+            )
+        from .pq_e2ee_v4 import prepare_pq_request
+
+        return prepare_pq_request(request, model_key, body, endpoint_path)
     if version == 4:
         return _prepare_v4_body(request, model_key, body, endpoint_path, key_mode)
     if endpoint_path != '/v1/chat/completions' or key_mode is not None:
@@ -161,12 +169,12 @@ def prepare_decoded_request(
 
 async def prepare_e2ee_v4_request(
     request: httpx.Request,
-    model_key: ModelKey,
+    model_key: RoutingKey,
     *,
     endpoint_path: E2eeV4EndpointPath | None = None,
     key_mode: Literal['ephemeral'] | None = None,
 ) -> PreparedE2eeRequest:
-    """Prepare v4 JSON; ephemeral mode is limited to Gateway Chat Completions."""
+    """Prepare an encrypted v4 JSON request for an already selected key."""
 
     if request.method != 'POST':
         raise api_failure(
@@ -182,13 +190,19 @@ async def prepare_e2ee_v4_request(
     resolved_path = _resolve_v4_endpoint_path(
         endpoint_path if endpoint_path is not None else request.url.path
     )
-    if key_mode is not None and resolved_path != '/v1/chat/completions':
+    if (
+        isinstance(model_key, ModelKey)
+        and key_mode is not None
+        and resolved_path != '/v1/chat/completions'
+    ):
         raise api_failure(
             'api.invalid_input',
             {'field': 'endpoint_path', 'reason': 'unsupported_value'},
         )
     body = await decode_inference_request(request)
-    return _prepare_v4_body(request, model_key, body, resolved_path, key_mode)
+    return prepare_decoded_request(
+        request, model_key, body, 4, endpoint_path=resolved_path, key_mode=key_mode
+    )
 
 
 def _encryption_headers(

@@ -17,6 +17,7 @@ from ..cloud_api.metadata import (
     supports_near_model_attestation,
 )
 from ..inference.options import ClientOptions, VerifyDeploymentOptions
+from ..types.attestation_common import is_pq
 from ..types.inference_client import ModelVerificationOptions
 from ..types.verification import VerifiedModelAttestation
 from ..utils.errors import ApiError, VerificationError, verification_failure
@@ -33,17 +34,24 @@ async def collect_verified_models(
     hardware, deployment_policies = split_model_policy(
         checks.policy, client.deployment_policy if client else None
     )
-    capabilities = await get_model_attestation_capabilities(cloud, model)
-    if not supports_near_model_attestation(capabilities):
-        needs_policy = (
-            hardware is not None
-            or legacy_deployment(checks.verifiers) is not None
-            or deployment_policies
-        )
+    needs_policy = (
+        hardware is not None
+        or legacy_deployment(checks.verifiers) is not None
+        or deployment_policies
+        or options.golden_measurements is not False
+    )
+    if is_pq(options.signing_algo):
+        if options.model_key_mode is None:
+            if needs_policy:
+                raise verification_failure('policy.model_attestation_required')
+            return
+    elif not supports_near_model_attestation(
+        await get_model_attestation_capabilities(cloud, model)
+    ):
         needs_key = options.model_key_mode == 'ephemeral' or (
             client is not None and client.e2ee
         )
-        if needs_key or options.golden_measurements is not False or needs_policy:
+        if needs_key or needs_policy:
             raise verification_failure('policy.model_attestation_required')
         return
 
@@ -90,7 +98,8 @@ def select_candidate(
         tuple(
             item
             for item in candidates
-            if item.signing_public_key != selected.signing_public_key
+            if (item.model_key_id or item.signing_public_key)
+            != (selected.model_key_id or selected.signing_public_key)
         )
         if ephemeral
         else ()

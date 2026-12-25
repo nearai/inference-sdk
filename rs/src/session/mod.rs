@@ -47,18 +47,29 @@ impl Sessions {
     ) -> Result<(Arc<Session>, bool), InferenceError> {
         crate::cloud_api::validate_model_id(model)?;
         let options = &self.options;
+        let renew_gateway = options.signing_algo.pq_profile().is_some()
+            && options.uses_ephemeral_model_key()
+            && !options.gateway_verification.include_spki_fingerprint;
+        let started = Instant::now();
+        let mut joined = false;
         let future = {
             let mut state = self.state.lock().await;
-            state
-                .cached
-                .retain(|_, (time, _)| time.elapsed() < options.attestation_cache_ttl);
+            state.cached.retain(|_, (time, session)| {
+                time.elapsed() < options.attestation_cache_ttl && session.check_pin().is_ok()
+            });
             if !verify_options.force_refresh {
                 if let Some((_, session)) = state.cached.get(model) {
-                    return Ok((session.clone(), true));
+                    let session = Arc::clone(session);
+                    drop(state);
+                    if renew_gateway {
+                        return Ok((gateway::renew_gateway(options, &session).await?, true));
+                    }
+                    return Ok((session, true));
                 }
             }
             state.pending.retain(|_, f| f.upgrade().is_some());
             if let Some(future) = state.pending.get(model).and_then(WeakShared::upgrade) {
+                joined = true;
                 future
             } else {
                 let owned = model.to_owned();
@@ -85,11 +96,16 @@ impl Sessions {
                 if !session.missing_route() && !options.attestation_cache_ttl.is_zero() {
                     state
                         .cached
-                        .insert(model.to_owned(), (Instant::now(), session.clone()));
+                        .insert(model.to_owned(), (started, session.clone()));
                 }
             }
         }
-        result.map(|s| (s, false))
+        drop(state);
+        let session = result?;
+        if renew_gateway && joined {
+            return Ok((gateway::renew_gateway(options, &session).await?, false));
+        }
+        Ok((session, false))
     }
 
     pub(crate) async fn reject_key(&self, model: &str, session: &Arc<Session>) {
@@ -97,12 +113,20 @@ impl Sessions {
         let Some((_, cached)) = state.cached.get_mut(model) else {
             return;
         };
-        if !Arc::ptr_eq(cached, session) {
+        // A refreshed Gateway may share exactly the same verified model challenge.
+        if !cached
+            .selected_model()
+            .zip(session.selected_model())
+            .is_some_and(|(a, b)| Arc::ptr_eq(&a.report, &b.report))
+        {
             return;
         }
-        let mut next = (**session).clone();
-        if let Some(key) = session.model_key() {
-            next.retired_keys.push(key.public_key);
+        let mut next = (**cached).clone();
+        if let Some(key) = session
+            .selected_model()
+            .and_then(VerifiedModelAttestation::routing_pin)
+        {
+            next.retired_keys.push(key.clone());
         }
         next.selected_index =
             select_model_index(&next.models, &self.options, &next.retired_keys, |count| {

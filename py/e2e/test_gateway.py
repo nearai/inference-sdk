@@ -21,6 +21,8 @@ from nearai_inference_sdk import (
     VerifiedCompletionResult,
 )
 
+PQ_ALGORITHMS = ('ml-dsa-65', 'ml-dsa-87')
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -30,12 +32,18 @@ from nearai_inference_sdk import (
         for entry in live_models('chat')
         for mode in CASES['chat']
         if not mode['e2ee'] or entry['provider'] == 'near'
+        if mode['signing_algo'] not in PQ_ALGORITHMS
+        or (entry['provider'] == 'near' and entry.get('pq'))
         if mode.get('model_key_mode') != 'ephemeral' or entry.get('ephemeral')
     ],
 )
 async def test_chat(mode, entry):
     model, provider = entry['id'], entry['provider']
+    pq = mode['signing_algo'] in PQ_ALGORITHMS
+    pq_encrypted = pq and mode['e2ee']
+    expects_model = provider == 'near' and (not pq or pq_encrypted)
     key_mode = mode.get('model_key_mode')
+    ephemeral = pq_encrypted or key_mode == 'ephemeral'
     async with (
         asyncio.timeout(180),
         InferenceClient(
@@ -47,7 +55,9 @@ async def test_chat(mode, entry):
             model_key_mode=key_mode,
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
-            model_verification=chat_model_verification(provider),
+            model_verification=chat_model_verification(provider)
+            if expects_model
+            else None,
         ) as client,
     ):
         preflight = (
@@ -55,13 +65,18 @@ async def test_chat(mode, entry):
         )
         for stream in (False,) if provider == 'chutes' else (False, True):
             receipt = await verify_client_chat(
-                client, model, mode['signing_algo'], stream
+                client, model, mode['signing_algo'], stream, pq_encrypted=pq_encrypted
             )
-            if preflight is None:
+            if preflight is None or ephemeral:
                 preflight = await client.verify_deployment(model)
-            if not stream:
+            if not stream or ephemeral:
                 assert preflight.gateway.tls_binding.kind == 'attested'
-                assert bool(preflight.models) == (provider == 'near')
+                assert bool(preflight.models) == expects_model
+                if pq:
+                    assert preflight.gateway.signer.signing_algo == mode['signing_algo']
+                    assert preflight.gateway.report.signing_public_key
+                if pq_encrypted:
+                    assert len(preflight.models) == 1
                 for report in preflight.models:
                     assert report.gpu_evidence == 'verified'
                     if entry.get('amd'):
@@ -70,16 +85,17 @@ async def test_chat(mode, entry):
                             r'[0-9a-fA-F]{96}',
                             measurements.snp_launch_measurement or '',
                         )
-                    if key_mode == 'ephemeral':
+                    if ephemeral:
                         assert report.report.key_mode == 'ephemeral'
                         assert report.report.reported_model_name == model
                         assert report.signer.signing_algo == mode['signing_algo']
                         assert report.signing_public_key
+                    if pq_encrypted:
+                        assert report.report.encryption_public_key
+                        assert report.model_key_id == preflight.model_key.model_key_id
                 assert await client.verify_deployment(model) == preflight
-            assert_receipt_evidence(
-                receipt, preflight, ephemeral=key_mode == 'ephemeral'
-            )
-            if provider != 'near':
+            assert_receipt_evidence(receipt, preflight, ephemeral=ephemeral)
+            if not expects_model:
                 assert receipt.signature_kind == 'gateway'
             elif mode.get('version', 4) == 4 or (
                 model == selected_models('chat', 'near')[0]
@@ -95,6 +111,8 @@ async def verify_client_chat(
     model: str,
     signing_algo: SigningAlgo,
     stream: bool,
+    *,
+    pq_encrypted: bool = False,
 ) -> VerifiedCompletionResult:
     response = await inference_client.chat.completions.create(
         model=model,
@@ -128,9 +146,13 @@ async def verify_client_chat(
         )
 
     # Verify retained wire bytes only after the response has been consumed.
-    verified = await retry_receipt(
-        lambda: inference_client.verify_response(completion_id)
-    )
+    if pq_encrypted:
+        # The model receipt lookup already owns its propagation retry budget.
+        verified = await inference_client.verify_response(completion_id)
+    else:
+        verified = await retry_receipt(
+            lambda: inference_client.verify_response(completion_id)
+        )
     assert verified.id == completion_id
     assert verified.signature.signer.signing_algo == signing_algo
     assert await inference_client.verify_response(completion_id) == verified

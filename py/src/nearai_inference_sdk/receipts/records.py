@@ -9,6 +9,7 @@ from time import monotonic
 from typing import TYPE_CHECKING
 
 from ..inference.protocol import Route, StandaloneRoute
+from ..types.attestation_common import is_pq
 from ..types.inference_client import VerifiedCompletionResult
 from ..utils.errors import (
     ApiError,
@@ -164,6 +165,8 @@ class Receipts:
         *,
         generation: int,
         endpoint: Endpoint,
+        endpoint_path: str | None = None,
+        request_nonce: bytes | None = None,
     ) -> None:
         if self.closed:
             raise RuntimeError('InferenceClient is closed')
@@ -177,7 +180,11 @@ class Receipts:
                 response_body=response_body,
                 model_key=route.model_key if endpoint.pin_model_key else None,
                 ephemeral=route.ephemeral,
-                requires_gateway_signature=endpoint.requires_gateway_signature,
+                signing_algo=route.options.signing_algo,
+                endpoint_path=endpoint_path,
+                request_nonce=request_nonce,
+                requires_gateway_signature=endpoint.requires_gateway_signature
+                or (is_pq(route.options.signing_algo) and not route.ephemeral),
             )
             response_body.add_done_callback(self.handle._on_body_done)
             return
@@ -186,7 +193,10 @@ class Receipts:
             request_body,
             response_body,
             bind_receipt(
-                route, requires_gateway_signature=endpoint.requires_gateway_signature
+                route,
+                requires_gateway_signature=endpoint.requires_gateway_signature,
+                endpoint_path=endpoint_path,
+                request_nonce=request_nonce,
             ),
         )
         response_body.add_done_callback(record.on_body_done)

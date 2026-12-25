@@ -30,7 +30,7 @@ pub(super) fn padded_frame_len(unpadded_len: usize, min_block: usize) -> usize {
     padded.next_multiple_of(min_block)
 }
 
-pub(super) fn encode_request_frame(
+pub(crate) fn encode_request_frame(
     client_unix_secs: u64,
     request_nonce: &[u8; 16],
     inner_json: &[u8],

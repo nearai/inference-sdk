@@ -42,10 +42,16 @@ import type {
 import type { SystemOneDecision, SystemOneParams } from '../types/systemone';
 import { invalidInput, VerificationError } from '../utils/errors';
 import { createSender } from './execute';
-import { type ModelKey, modelKeyPin, resolveKeyMode } from './model-key';
+import {
+  isPqModelKey,
+  type ModelKey,
+  modelKeyPin,
+  resolveKeyMode,
+} from './model-key';
 import { resolveE2ee } from './options';
 
 function resolveModelKey(key: ModelKey): ModelKey {
+  if (isPqModelKey(key)) return { ...key };
   try {
     return { ...key, publicKey: modelKeyPin(key) };
   } catch (cause) {
@@ -58,10 +64,24 @@ function resolveModelKey(key: ModelKey): ModelKey {
 
 function providerOptions(options: StandaloneOptions): ProviderOptions {
   const cloud = resolveCloudApiOptions(options);
-  const e2ee = resolveE2ee({
-    ...options,
-    modelKeyMode: resolveKeyMode(options.modelKey, options.modelKeyMode),
-  });
+  if (
+    options.modelKey &&
+    options.signingAlgo &&
+    options.modelKey.signingAlgo !== options.signingAlgo
+  )
+    throw invalidInput({
+      field: 'signingAlgo',
+      reason: 'unsupported_value',
+      expected: 'the algorithm of the model key',
+    });
+  const signingAlgo = options.modelKey?.signingAlgo ?? options.signingAlgo;
+  const e2ee = resolveE2ee(
+    {
+      ...options,
+      modelKeyMode: resolveKeyMode(options.modelKey, options.modelKeyMode),
+    },
+    signingAlgo,
+  );
   const modelKey = options.modelKey && resolveModelKey(options.modelKey);
   if (e2ee && !modelKey) {
     throw invalidInput({
@@ -71,13 +91,18 @@ function providerOptions(options: StandaloneOptions): ProviderOptions {
     });
   }
 
-  const send = createSender({ cloud, e2ee, ohttp: false });
+  const send = createSender({ cloud, e2ee, ohttp: false, signingAlgo });
   const target = {
     fetch: options.fetch ?? globalThis.fetch,
     modelKey,
     recordExchange:
       options.receipt &&
-      claimReceipt(options.receipt, modelKey, e2ee?.keyMode === 'ephemeral'),
+      claimReceipt(
+        options.receipt,
+        modelKey,
+        e2ee?.keyMode === 'ephemeral',
+        signingAlgo,
+      ),
   };
   return {
     cloud,

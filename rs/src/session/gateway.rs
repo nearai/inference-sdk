@@ -5,6 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Clone)]
 pub(crate) struct Session {
+    pub pin_failed: Arc<std::sync::atomic::AtomicBool>,
     pub retired_keys: Vec<String>,
     pub gateway: VerifiedGatewayAttestation,
     pub models: Vec<VerifiedModelAttestation>,
@@ -16,6 +17,13 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(crate) fn check_pin(&self) -> Result<(), VerificationError> {
+        if self.pin_failed.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(VerificationError::SpkiFingerprintMismatch);
+        }
+        Ok(())
+    }
+
     pub(super) fn missing_route(&self) -> bool {
         !self.models.is_empty() && self.selected_index.is_none()
     }
@@ -25,24 +33,28 @@ impl Session {
     }
 
     pub(crate) fn model_key(&self) -> Option<ModelKey> {
-        self.selected_model().and_then(|m| {
-            m.signing_public_key.as_ref().map(|key| ModelKey {
-                signing_algo: m.evidence.signer.signing_algo,
-                public_key: key.clone(),
-                key_mode: Some(if m.report.key_mode.as_deref() == Some("ephemeral") {
-                    ModelKeyMode::Ephemeral
-                } else {
-                    ModelKeyMode::Standard
-                }),
-            })
-        })
+        self.selected_model().and_then(ModelKey::from_report)
+    }
+
+    pub(crate) fn visible_models(&self) -> &[VerifiedModelAttestation] {
+        if self
+            .gateway
+            .evidence
+            .signer
+            .signing_algo
+            .pq_profile()
+            .is_some()
+        {
+            self.selected_model()
+                .map(std::slice::from_ref)
+                .unwrap_or_default()
+        } else {
+            &self.models
+        }
     }
 }
 
-pub(super) async fn create_session(
-    model: &str,
-    options: &InferenceClientOptions,
-) -> Result<Arc<Session>, InferenceError> {
+async fn gateway_session(options: &InferenceClientOptions) -> Result<Session, InferenceError> {
     let api = options.api_client()?;
     let fetched = api
         .fetch_gateway_attestation(GatewayAttestationFetchOptions {
@@ -51,10 +63,12 @@ pub(super) async fn create_session(
         })
         .await?;
     let gateway = authenticate_gateway(&fetched, options).await?;
+    let pin_failed = Arc::default();
     let client = match &gateway.tls_binding {
-        GatewayTlsBinding::Attested { spki_fingerprint } => {
-            create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?
-        }
+        GatewayTlsBinding::Attested { spki_fingerprint } => crate::transport::monitored_client(
+            std::slice::from_ref(spki_fingerprint),
+            Arc::clone(&pin_failed),
+        )?,
         GatewayTlsBinding::None if options.gateway_verification.include_spki_fingerprint => {
             return Err(VerificationError::SpkiFingerprintRequired.into())
         }
@@ -75,32 +89,54 @@ pub(super) async fn create_session(
     } else {
         (Transport::Http(client), None)
     };
-    let mut models = Vec::new();
-    let selection = collect_models(model, &api, options, &mut models)
-        .await
-        .and_then(|()| route_for(&models, options));
-    let verified_at = verified_at();
-    let selected_index = match selection {
-        Ok(index) => index,
-        Err(error) => {
-            return Err(DeploymentEvidence {
-                gateway,
-                models,
-                verified_at,
-            }
-            .failure(error))
-        }
-    };
-    Ok(Arc::new(Session {
+    Ok(Session {
+        pin_failed,
         retired_keys: Vec::new(),
         gateway,
-        models,
-        selected_index,
-        verified_at,
+        models: Vec::new(),
+        selected_index: None,
+        verified_at: verified_at(),
         transport,
         api,
         ohttp_key_config,
-    }))
+    })
+}
+
+pub(super) async fn create_session(
+    model: &str,
+    options: &InferenceClientOptions,
+) -> Result<Arc<Session>, InferenceError> {
+    let mut session = gateway_session(options).await?;
+    let selection = collect_models(model, &session.api, options, &mut session.models)
+        .await
+        .and_then(|()| route_for(&session.models, options));
+    session.check_pin()?;
+    session.verified_at = verified_at();
+    match selection {
+        Ok(index) => session.selected_index = index,
+        Err(error) => {
+            return Err(DeploymentEvidence {
+                gateway: session.gateway,
+                models: session.models,
+                verified_at: session.verified_at,
+            }
+            .failure(error))
+        }
+    }
+    Ok(Arc::new(session))
+}
+
+// Refresh only the unpinned Gateway. The model challenge and its expiry stay unchanged.
+pub(super) async fn renew_gateway(
+    options: &InferenceClientOptions,
+    cached: &Session,
+) -> Result<Arc<Session>, InferenceError> {
+    let mut session = gateway_session(options).await?;
+    session.models.clone_from(&cached.models);
+    session.selected_index = cached.selected_index;
+    session.retired_keys.clone_from(&cached.retired_keys);
+    session.verified_at = cached.verified_at;
+    Ok(Arc::new(session))
 }
 
 async fn authenticate_gateway(

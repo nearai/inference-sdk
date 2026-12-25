@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, get_args
+from typing import Literal, TypeGuard, get_args
 
 ClassicalSigningAlgo = Literal['ecdsa', 'ed25519']
-SigningAlgo = ClassicalSigningAlgo
+PqSigningAlgo = Literal['ml-dsa-65', 'ml-dsa-87']
+SigningAlgo = ClassicalSigningAlgo | PqSigningAlgo
 CLASSICAL_ALGORITHMS = get_args(ClassicalSigningAlgo)
+PQ_ALGORITHMS = get_args(PqSigningAlgo)
+
+
+def is_pq(algorithm: SigningAlgo | None) -> TypeGuard[PqSigningAlgo]:
+    return algorithm in PQ_ALGORITHMS
 
 
 def signing_address_size(algorithm: SigningAlgo) -> int:
@@ -16,6 +22,8 @@ def signing_address_size(algorithm: SigningAlgo) -> int:
             return 20
         case 'ed25519':
             return 32
+        case 'ml-dsa-65' | 'ml-dsa-87':
+            return 64
         case _:
             raise ValueError('Unsupported signing algorithm')
 

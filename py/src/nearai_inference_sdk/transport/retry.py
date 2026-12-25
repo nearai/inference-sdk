@@ -260,7 +260,9 @@ async def retry_inference(
             failure_delay=lambda error: (
                 error.delay if isinstance(error, _RetrySend) else None
             ),
-            result_delay=lambda reply: response_delay(reply.response),
+            result_delay=lambda reply: (
+                response_delay(reply.response) if reply.replay else None
+            ),
             close=lambda reply: reply.response.aclose(),
         )
     except _RetrySend as failure:

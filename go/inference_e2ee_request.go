@@ -17,6 +17,7 @@ import (
 type PreparedE2EERequest struct {
 	Request       *http.Request
 	key           e2eeKey
+	pq            *pqExchange
 	version       E2EEVersion
 	v4Nonce       [16]byte
 	v4Shared      []byte
@@ -68,18 +69,7 @@ func prepareE2EEV3ChatRequest(req *http.Request, key ModelKey) (*PreparedE2EEReq
 	if e != nil {
 		return nil, e
 	}
-	r := req.Clone(req.Context())
-	r.Header = make(http.Header)
-	for k, v := range req.Header {
-		r.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), v...)
-	}
-	r.Body = io.NopCloser(bytes.NewReader(encoded))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(encoded)), nil }
-	r.ContentLength = int64(len(encoded))
-	r.TransferEncoding = nil
-	r.Trailer = nil
-	removeBodyHeaders(r.Header)
-	removeE2EEHeaders(r.Header)
+	r := encryptedRequest(req, encoded)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Signing-Algo", string(key.SigningAlgo))
 	r.Header.Set("X-Client-Pub-Key", clientKey.public)
@@ -99,6 +89,17 @@ func (p *PreparedE2EERequest) DecryptJSON(wire []byte) ([]byte, error) {
 		body, e := decodeObject(wire)
 		if e != nil {
 			return nil, e
+		}
+		if p.pq != nil {
+			frame, err := parseV4Envelope(body)
+			if err != nil || frame.kind != e2eeV4FrameKindResponse {
+				return nil, invalidCiphertext()
+			}
+			payload, err := p.pq.open(frame, 0)
+			if err != nil || frame.id != "" && payload.fields["id"] != frame.id {
+				return nil, invalidCiphertext()
+			}
+			return payload.raw, nil
 		}
 		return decryptV4Response(body, p.key.algo, p.key.public, p.v4Shared, p.v4Nonce, p.v4Endpoint)
 	}
@@ -156,7 +157,11 @@ func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, 
 	if err != nil {
 		return nil, err
 	}
-	if mode == "ephemeral" {
+	if key.SigningAlgo.isMLDSA() {
+		if endpointPath == "/v1/completions" {
+			return nil, invalidOption("endpointPath", "unsupported_value")
+		}
+	} else if mode == "ephemeral" {
 		if endpointPath != "/v1/chat/completions" {
 			return nil, failure("api.invalid_input", nil)
 		}
@@ -187,6 +192,12 @@ func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, 
 			}
 			outerStream = sb
 		}
+	}
+	if key.SigningAlgo.isMLDSA() {
+		if value, ok := body["stream"]; ok && (!supportsStream || value == nil) {
+			return nil, invalidOption("stream", "unsupported_value")
+		}
+		return prepareXWingRequest(req, endpointPath, key, bytes.TrimPrefix(b, []byte("\ufeff")), outerModel, outerStream)
 	}
 	clientKey, e := newE2EEKey(key.SigningAlgo)
 	if e != nil {
@@ -219,18 +230,7 @@ func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, 
 	if e != nil {
 		return nil, e
 	}
-	r := req.Clone(req.Context())
-	r.Header = make(http.Header)
-	for k, v := range req.Header {
-		r.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), v...)
-	}
-	r.Body = io.NopCloser(bytes.NewReader(encoded))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(encoded)), nil }
-	r.ContentLength = int64(len(encoded))
-	r.TransferEncoding = nil
-	r.Trailer = nil
-	removeBodyHeaders(r.Header)
-	removeE2EEHeaders(r.Header)
+	r := encryptedRequest(req, encoded)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Signing-Algo", string(key.SigningAlgo))
 	r.Header.Set("X-Client-Pub-Key", clientKey.public)
@@ -261,4 +261,29 @@ func (p *PreparedE2EERequest) DecryptSSE(source io.ReadCloser) io.ReadCloser {
 		strictTail: p.version == E2EEVersion4,
 		finish:     fin,
 	}
+}
+
+func encryptedRequest(req *http.Request, encoded []byte) *http.Request {
+	r := req.Clone(req.Context())
+	r.Header = make(http.Header)
+	for k, v := range req.Header {
+		r.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), v...)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(encoded))
+	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(encoded)), nil }
+	r.ContentLength = int64(len(encoded))
+	r.TransferEncoding = nil
+	r.Trailer = nil
+	removeBodyHeaders(r.Header)
+	removeE2EEHeaders(r.Header)
+	return r
+}
+
+// ResponseContext returns the original inputs required by VerifyModelResponse
+// for v4 receipts. The nonce is a copy independent of the decryption state.
+func (p *PreparedE2EERequest) ResponseContext() ModelResponseContext {
+	if p.version != E2EEVersion4 {
+		return ModelResponseContext{}
+	}
+	return ModelResponseContext{EndpointPath: p.v4Endpoint, RequestNonce: bytes.Clone(p.v4Nonce[:])}
 }

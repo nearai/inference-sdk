@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -12,16 +13,22 @@ import aiohttp
 import httpx
 
 from ..boundaries.cloud_api import (
+    SIGNATURE_RESPONSE_FIELDS,
     decode_completion_signature,
     decode_gateway_attestation_report,
     decode_model_attestation_report,
+    receipt_unavailable,
     require_matching_nonce,
 )
 from ..boundaries.signing_address import validate_signing_address
-from ..transport.retry import retry_fetch, should_retry_response, validate_retries
-from ..transport.verification import FetchResponse
+from ..transport.retry import (
+    retry_fetch,
+    should_retry_response,
+    validate_retries,
+)
+from ..transport.verification import FetchResponse, ResponseBodyTooLarge
 from ..transport.verification import fetch as default_fetch
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import SigningAlgo, is_pq
 from ..types.chat import CompletionSignature
 from ..types.cloud_api import (
     DEFAULT_NEAR_AI_CLOUD_BASE_URL,
@@ -43,6 +50,52 @@ class _CloudApiJsonResponse:
 
 class _ClientClosed(RuntimeError):
     """Client shutdown is independent of transport failures."""
+
+
+async def _lookup_model_receipt(send) -> FetchResponse:
+    """Only encrypted PQ model receipts use this three-attempt propagation budget."""
+    for attempt in range(3):
+        if attempt:
+            await asyncio.sleep(0.05 * attempt)
+        try:
+            response = await send()
+        except (httpx.TransportError, aiohttp.ClientConnectionError, TimeoutError):
+            continue
+        retry = response.headers.get('x-should-retry') != 'false'
+        if retry and response.status in (404, 408, 429, 500, 502, 503, 504):
+            continue
+        if not response.ok:
+            return response
+        try:
+            value = parse_json(response.body)
+        except ValueError:
+            # Leave invalid JSON to the common response decoder.
+            return response
+        pending = (
+            isinstance(value, dict)
+            and SIGNATURE_RESPONSE_FIELDS.isdisjoint(value)
+            and (
+                value.get('status') == 'unavailable'
+                or (
+                    isinstance(value.get('error_code'), str)
+                    and isinstance(value.get('message'), str)
+                )
+            )
+        )
+        if not pending:
+            return response
+        if not retry:
+            break
+    raise receipt_unavailable()
+
+
+async def _read_metadata(response: httpx.Response) -> bytes:
+    data = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(data) + len(chunk) > 8 << 20:
+            raise ResponseBodyTooLarge('response exceeds configured byte limit')
+        data.extend(chunk)
+    return bytes(data)
 
 
 class CloudApiConnection:
@@ -94,12 +147,14 @@ class CloudApiConnection:
         completion_id: str,
         *,
         signing_algo: SigningAlgo | None = None,
+        pq_model: bool = False,
     ) -> CompletionSignature:
         """Fetch a signature using this client's configured credentials.
 
         Workspace-scoped lookup requires the completion's organization and workspace.
         A retryable 404 can also mean inaccessible or unowned historical data. This
-        method uses only the configured retry budget and never changes credentials.
+        method never changes credentials. Encrypted PQ model receipts have a
+        separate three-attempt budget.
         """
 
         query: dict[str, str] = {}
@@ -112,6 +167,7 @@ class CloudApiConnection:
             f'signature/{signature_id}',
             'completion_signature',
             query=query,
+            pq_model=pq_model,
         )
         return decode_completion_signature(response.json)
 
@@ -123,6 +179,7 @@ class CloudApiConnection:
         query: Mapping[str, str] | None = None,
         capture_peer_spki: bool = False,
         extra_headers: Mapping[str, str] | None = None,
+        pq_model: bool = False,
     ) -> _CloudApiJsonResponse:
         url = f'{self._base_url}/{path}'
         if query:
@@ -131,6 +188,7 @@ class CloudApiConnection:
         if extra_headers is not None:
             headers.update(extra_headers)
         gateway = resource == 'gateway_attestation'
+        pq = query is not None and is_pq(query.get('signing_algo'))
         if gateway:
             for name in ('authorization', 'api-key', 'x-api-key'):
                 headers.pop(name, None)
@@ -148,23 +206,49 @@ class CloudApiConnection:
                     _capture_peer_spki=capture_peer_spki,
                     allow_redirects=False,
                     verification=True,
+                    **({'max_body_bytes': 8 << 20} if pq else {}),
                 )
             async with self._http_client.stream(
                 'GET', url, headers=headers, follow_redirects=False
             ) as response:
+                body = b''
+                if response.is_success:
+                    try:
+                        body = (
+                            await _read_metadata(response)
+                            if pq
+                            else await response.aread()
+                        )
+                    except httpx.TransportError as error:
+                        if (
+                            pq_model
+                            and response.headers.get('x-should-retry') == 'false'
+                        ):
+                            raise receipt_unavailable() from error
+                        raise
                 return FetchResponse(
-                    status=response.status_code,
-                    body=await response.aread() if response.is_success else b'',
-                    headers=response.headers,
+                    status=response.status_code, body=body, headers=response.headers
                 )
 
         extra_statuses = (425, 404) if resource == 'completion_signature' else (425,)
         try:
-            response = await retry_fetch(
-                self._max_retries, send, extra_statuses=extra_statuses
-            )
-        except (_ClientClosed, VerificationError):
+            if pq_model:
+                response = await _lookup_model_receipt(send)
+            else:
+                response = await retry_fetch(
+                    self._max_retries, send, extra_statuses=extra_statuses
+                )
+        except (_ClientClosed, ApiError, VerificationError):
             raise
+        except ResponseBodyTooLarge as error:
+            raise api_failure(
+                'api.invalid_response',
+                {
+                    'path': 'body',
+                    'expected': 'bounded response',
+                    'actual': 'response too large',
+                },
+            ) from error
         except Exception as error:
             body_failure = isinstance(
                 error, (aiohttp.ClientPayloadError, httpx.ReadError)

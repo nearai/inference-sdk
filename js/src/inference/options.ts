@@ -1,8 +1,10 @@
+import { isPqAlgorithm } from '../algorithms';
 import type { DefaultVerifiers } from '../attestation/verifiers';
 import { validateModelKeyMode } from '../cloud-api/attestation';
 import { resolveCloudApiOptions } from '../cloud-api/connection';
 import { legacyModelPolicy } from '../compat/verifiers';
 import { createDefaultGoldenMeasurementsVerifier } from '../golden';
+import type { SigningAlgo } from '../types/attestation-common';
 import type {
   DeploymentSettings,
   E2eeOptions,
@@ -27,11 +29,19 @@ function cacheDuration(field: string, value = 3_600_000) {
   return value;
 }
 
-export function resolveE2ee({
-  e2ee,
-  e2eeVersion = 4,
-  modelKeyMode,
-}: E2eeOptions) {
+export function resolveE2ee(
+  { e2ee, e2eeVersion = 4, modelKeyMode }: E2eeOptions,
+  signingAlgo?: SigningAlgo,
+) {
+  if (isPqAlgorithm(signingAlgo)) {
+    if (e2eeVersion !== 4)
+      throw invalidInput({
+        field: 'e2eeVersion',
+        reason: 'unsupported_value',
+        expected: 'v4 for ML-DSA',
+      });
+    if (e2ee) modelKeyMode = 'ephemeral';
+  }
   if (e2eeVersion !== 3 && e2eeVersion !== 4) {
     throw invalidInput({
       field: 'e2eeVersion',
@@ -85,8 +95,11 @@ export function resolveDeployment(options: DeploymentSettings) {
 }
 
 export function resolveClientOptions(options: InferenceConfigInput) {
-  const deployment = resolveDeployment(options);
-  const e2ee = resolveE2ee(options);
+  const e2ee = resolveE2ee(options, options.signingAlgo);
+  const deployment = resolveDeployment({
+    ...options,
+    modelKeyMode: e2ee?.keyMode,
+  });
   return {
     ...deployment,
     sessionTtl: cacheDuration(

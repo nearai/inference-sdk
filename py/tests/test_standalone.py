@@ -28,6 +28,7 @@ from nearai_inference_sdk import (
     create_response,
     create_response_receipt,
     fetch_completion_signature,
+    get_sdk_error,
     system_one,
     verify_deployment,
     verify_response,
@@ -710,9 +711,7 @@ async def test_unexpected_sse_or_json_is_closed_before_capture(
                 options=settings(http_client=http, receipt=receipt, max_retries=1),
                 **body,
             )
-        failure = (
-            error.value if isinstance(error.value, ApiError) else error.value.__cause__
-        )
+        failure = get_sdk_error(error.value)
         assert failure.failure.code == 'api.invalid_response'
     assert response.is_closed
     send.assert_awaited_once()

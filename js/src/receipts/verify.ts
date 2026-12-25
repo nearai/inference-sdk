@@ -1,10 +1,12 @@
-import type { ModelKey } from '../inference/model-key';
+import { isPqAlgorithm } from '../algorithms';
+import { isPqModelKey, type ModelKey } from '../inference/model-key';
 import type { Session } from '../session/gateway';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
 import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
+  ModelResponseContext,
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '../types/verification';
@@ -31,6 +33,7 @@ type ReceiptBinding = {
 };
 
 export type WireExchange = {
+  context?: ModelResponseContext;
   id: string;
   requestBody: Uint8Array;
   responseBody: Promise<Uint8Array>;
@@ -72,10 +75,17 @@ export async function verifyCapturedResponse(
       signingAlgo: binding.signingAlgo,
     });
   }
-  return verifyReceipt(binding, { id, requestBody, responseBody, signature });
+  return verifyReceipt(binding, {
+    id,
+    requestBody,
+    responseBody,
+    signature,
+    context: record.context,
+  });
 }
 
 type SignedExchange = {
+  context?: ModelResponseContext;
   id: string;
   requestBody: Uint8Array;
   responseBody: Uint8Array;
@@ -84,15 +94,17 @@ type SignedExchange = {
 
 export function verifyReceipt(
   binding: ReceiptBinding,
-  { id, requestBody, responseBody, signature }: SignedExchange,
+  { id, requestBody, responseBody, signature, context }: SignedExchange,
 ): VerifiedCompletionResult {
   const { gateway, model } = binding;
   if (signature.signer.signingAlgo !== binding.signingAlgo) {
     throw new VerificationError({ code: 'signature.signer_mismatch' });
   }
   if (signature.kind === 'gateway') {
-    if (model?.ephemeral) throw kindMismatch('provider_tee', signature.kind);
+    if (context || model?.ephemeral)
+      throw kindMismatch('provider_tee', signature.kind);
     verifyGatewayResponse({
+      responseId: id,
       requestBody,
       responseBody,
       signature,
@@ -106,6 +118,8 @@ export function verifyReceipt(
       attestation: gateway,
     };
   }
+  if (isPqAlgorithm(binding.signingAlgo) && !context)
+    throw kindMismatch('gateway', signature.kind);
   if (!model?.reports.length) throw kindMismatch('gateway', signature.kind);
   let selected = model.selected;
   let matches: readonly VerifiedModelAttestation[] | undefined;
@@ -114,6 +128,7 @@ export function verifyReceipt(
     selected = matches[0];
   }
   verifyModelResponse({
+    ...context,
     requestBody,
     responseBody,
     signature,
@@ -148,7 +163,9 @@ function standaloneReports(
     (report) =>
       report.report.keyMode === (ephemeral ? 'ephemeral' : undefined) &&
       report.signer.signingAlgo === key.signingAlgo &&
-      report.signingPublicKey === key.publicKey,
+      report.signingPublicKey === key.publicKey &&
+      (!isPqModelKey(key) ||
+        report.report.encryptionPublicKey === key.encryptionPublicKey),
   );
   if (!matches.length)
     throw new VerificationError({ code: 'signature.signer_mismatch' });

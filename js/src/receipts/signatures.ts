@@ -2,6 +2,7 @@ import { Buffer } from 'buffer';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import * as v from 'valibot';
+import { isPqAlgorithm } from '../algorithms';
 import { CompletionRequestModelSchema } from '../schemas';
 import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
@@ -11,18 +12,19 @@ import type {
 } from '../types/verification';
 import { hexToBuffer, parseJsonBytes } from '../utils/common';
 import { type SdkErrorOptions, VerificationError } from '../utils/errors';
+import { verifyGatewayReceipt, verifyModelReceipt } from './pq';
 
 /**
  * Verify a model-serving signature over the exact completion bytes against the
  * signer in a caller-supplied model-attestation result.
  */
-export function verifyModelResponse({
-  requestBody,
-  responseBody,
-  signature,
-  attestation,
-}: VerifyModelResponseParams): void {
+export function verifyModelResponse(params: VerifyModelResponseParams): void {
+  const { requestBody, responseBody, signature, attestation } = params;
   assertSignatureKind(signature, 'provider_tee');
+  if (isPqAlgorithm(attestation.signer.signingAlgo)) {
+    verifyModelReceipt(params);
+    return;
+  }
   const model = getCanonicalModelIdFromRequest(requestBody);
   const expectedText = `${model}:${bodyHashes(requestBody, responseBody)}`;
   verifySignature(signature, expectedText, attestation.signer);
@@ -31,13 +33,15 @@ export function verifyModelResponse({
 /**
  * Verify the exact request and response bytes against the attested Gateway signer.
  */
-export function verifyGatewayResponse({
-  requestBody,
-  responseBody,
-  signature,
-  attestation,
-}: VerifyGatewayResponseParams): void {
+export function verifyGatewayResponse(
+  params: VerifyGatewayResponseParams,
+): void {
+  const { requestBody, responseBody, signature, attestation } = params;
   assertSignatureKind(signature, 'gateway');
+  if (isPqAlgorithm(attestation.signer.signingAlgo)) {
+    verifyGatewayReceipt(params);
+    return;
+  }
   verifySignature(
     signature,
     bodyHashes(requestBody, responseBody),
@@ -79,6 +83,8 @@ function verifySignature(
       details: { source: 'signed_payload', reason: 'text_mismatch' },
     });
   }
+  if (isPqAlgorithm(signature.signer.signingAlgo))
+    throw new VerificationError({ code: 'signature.signer_mismatch' });
   const address = verifyAddress[signature.signer.signingAlgo](signature);
   if (
     signature.signer.signingAlgo !== signer.signingAlgo ||

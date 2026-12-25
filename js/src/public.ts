@@ -212,6 +212,7 @@ export type {
 } from './types/cloud-api';
 export type {
   VerifyGatewayResponseParams,
+  ModelResponseContext,
   VerifyModelResponseParams,
 } from './types/verification';
 

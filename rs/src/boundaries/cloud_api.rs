@@ -175,6 +175,7 @@ fn map_model_attestation(
         key_mode: value.key_mode,
         model_name: value.model_name,
         signing_public_key: value.signing_public_key,
+        encryption_public_key: value.encryption_public_key,
         compose_manager_attestation: value.compose_manager_attestation,
         evidence,
         reported_quote_data,
@@ -186,6 +187,7 @@ fn map_gateway_attestation(
     value: WireAttestation,
     path: &str,
 ) -> Result<GatewayAttestation, ApiError> {
+    let signing_public_key = value.signing_public_key.clone();
     let spki_fingerprint = value.tls_cert_fingerprint.clone();
     let (evidence, reported_quote_data) = map_evidence(value, path, false)?;
     let reported_quote_data = reported_quote_data.ok_or_else(|| ApiError::InvalidResponse {
@@ -194,6 +196,7 @@ fn map_gateway_attestation(
         actual: "missing".to_owned(),
     })?;
     Ok(GatewayAttestation {
+        signing_public_key,
         evidence,
         spki_fingerprint,
         reported_quote_data,
@@ -294,6 +297,7 @@ struct WireModelAttestation {
     key_mode: Option<String>,
     model_name: Option<String>,
     signing_public_key: Option<String>,
+    encryption_public_key: Option<String>,
     compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     #[serde(flatten)]
     attestation: WireAttestation,
@@ -302,6 +306,7 @@ struct WireModelAttestation {
 
 #[derive(Deserialize)]
 struct WireAttestation {
+    signing_public_key: Option<String>,
     request_nonce: String,
     signing_algo: SigningAlgo,
     signing_address: String,
@@ -352,6 +357,7 @@ struct WireCompletionSignatureResponse {
     signing_algo: Option<SigningAlgo>,
     #[serde(default, deserialize_with = "present")]
     signature_kind: Option<CompletionSignatureKind>,
+    status: Option<serde_json::Value>,
     error_code: Option<String>,
     message: Option<String>,
 }
@@ -359,19 +365,25 @@ struct WireCompletionSignatureResponse {
 impl WireCompletionSignatureResponse {
     fn into_signature(self) -> Result<CompletionSignature, ApiError> {
         if let Self {
-            error_code: Some(provider_error_code),
-            message: Some(provider_message),
             text: None,
             signature: None,
             signing_address: None,
             signing_algo: None,
             signature_kind: None,
+            ..
         } = self
         {
-            return Err(ApiError::CompletionSignatureUnavailable {
-                provider_error_code,
-                provider_message,
-            });
+            if let (Some(provider_error_code), Some(provider_message)) =
+                (self.error_code, self.message)
+            {
+                return Err(ApiError::CompletionSignatureUnavailable {
+                    provider_error_code,
+                    provider_message,
+                });
+            }
+            if self.status.as_ref().and_then(serde_json::Value::as_str) == Some("unavailable") {
+                return Err(ApiError::model_receipt_unavailable());
+            }
         }
 
         let missing = |field: &str| ApiError::InvalidResponse {
@@ -695,6 +707,8 @@ mod tests {
     #[test]
     fn signature_fields_prevent_an_error_envelope_from_being_treated_as_unavailable() {
         for response in [
+            json!({"status": "unavailable", "signature": null}),
+            json!({"status": "unavailable", "signing_algo": "ml-dsa-65"}),
             json!({
                 "error_code": "SIGNATURE_UNSUPPORTED",
                 "message": "the provider does not support completion signatures",

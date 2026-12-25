@@ -16,6 +16,8 @@ class Endpoint:
     pin_model_key: bool
     requires_gateway_signature: bool
     encrypted_path: E2eeV4EndpointPath | None = None
+    pq_only: bool = False
+    non_streaming: bool = False
 
 
 CHAT = Endpoint(
@@ -29,6 +31,7 @@ EMBEDDINGS = Endpoint(
     pin_model_key=True,
     requires_gateway_signature=False,
     encrypted_path='/v1/embeddings',
+    non_streaming=True,
 )
 RESPONSES = Endpoint(
     path='responses',
@@ -47,15 +50,58 @@ SYSTEM_ONE = Endpoint(
 )
 
 
-def create_router(base_url: str):
+TEXT = Endpoint(
+    path='completions',
+    pin_model_key=False,
+    requires_gateway_signature=True,
+    pq_only=True,
+)
+RERANK = Endpoint(
+    path='rerank',
+    pin_model_key=True,
+    requires_gateway_signature=False,
+    encrypted_path='/v1/rerank',
+    pq_only=True,
+    non_streaming=True,
+)
+SCORE = Endpoint(
+    path='score',
+    pin_model_key=True,
+    requires_gateway_signature=False,
+    encrypted_path='/v1/score',
+    pq_only=True,
+    non_streaming=True,
+)
+IMAGES = Endpoint(
+    path='images/generations',
+    pin_model_key=True,
+    requires_gateway_signature=False,
+    encrypted_path='/v1/images/generations',
+    pq_only=True,
+    non_streaming=True,
+)
+
+
+def create_router(base_url: str, *, pq: bool = False):
     base = httpx.URL(base_url)
     routes = {
         base.join(endpoint.path): endpoint
-        for endpoint in (CHAT, EMBEDDINGS, RESPONSES, MESSAGES, SYSTEM_ONE)
+        for endpoint in (
+            CHAT,
+            EMBEDDINGS,
+            RESPONSES,
+            MESSAGES,
+            SYSTEM_ONE,
+            TEXT,
+            RERANK,
+            SCORE,
+            IMAGES,
+        )
+        if (pq and endpoint is not SYSTEM_ONE) or (not pq and not endpoint.pq_only)
     }
 
     def route(request: httpx.Request) -> Endpoint:
-        endpoint = routes.get(request.url.copy_with(query=None))
+        endpoint = routes.get(request.url if pq else request.url.copy_with(query=None))
         if request.method == 'POST' and endpoint is not None:
             return endpoint
         raise api_failure(

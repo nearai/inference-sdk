@@ -64,17 +64,26 @@ pub(super) async fn verify_chat(
         } else {
             checked_completion_id(&client.create_chat_completion(body).await?)?
         };
-        let receipt = verify_receipt_with_retry(&client, &id).await?;
+        let encrypted_pq = mode.is_pq() && e2ee;
+        let receipt = if encrypted_pq {
+            client.verify_response(&id).await?
+        } else {
+            verify_receipt_with_retry(&client, &id).await?
+        };
 
-        if deployment.is_none() {
+        if deployment.is_none() || encrypted_pq || model_key_mode.is_some() {
             deployment = Some(client.verify_deployment(&model.id).await?);
         }
         let verified = deployment.as_ref().unwrap();
-        if !stream {
+        if !stream || encrypted_pq {
             assert!(matches!(
                 verified.gateway.tls_binding,
                 GatewayTlsBinding::Attested { .. }
             ));
+            if mode.is_pq() {
+                assert_eq!(verified.gateway.evidence.signer.signing_algo, signing_algo);
+                assert!(verified.gateway.report.signing_public_key.is_some());
+            }
             check_model_reports(model, mode, &verified.models);
 
             let again = client.verify_deployment(&model.id).await?;
@@ -87,7 +96,13 @@ pub(super) async fn verify_chat(
         assert_eq!(cached.attestations, receipt.attestations);
         assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
-        if e2ee_version == E2eeVersion::V4
+        if mode.is_pq() && !e2ee {
+            assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
+            assert!(same_signer(
+                &receipt.signature.signer,
+                &verified.gateway.evidence.signer
+            ));
+        } else if e2ee_version == E2eeVersion::V4
             || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)
         {
             assert_eq!(
@@ -139,7 +154,7 @@ pub(super) async fn verify_chat(
 }
 
 fn check_model_reports(model: &LiveModel, mode: &ChatMode, reports: &[VerifiedModelAttestation]) {
-    if model.provider != "near" {
+    if model.provider != "near" || (mode.is_pq() && !mode.e2ee) {
         assert!(reports.is_empty(), "Expected Gateway-only verification");
         return;
     }
@@ -155,7 +170,12 @@ fn check_model_reports(model: &LiveModel, mode: &ChatMode, reports: &[VerifiedMo
             assert_eq!(launch.len(), 96);
             assert!(launch.bytes().all(|byte| byte.is_ascii_hexdigit()));
         }
-        if mode.model_key_mode.is_some() {
+        if mode.is_pq() {
+            assert_eq!(reports.len(), 1);
+            assert!(report.report.encryption_public_key.is_some());
+            assert!(report.model_key_id.is_some());
+        }
+        if mode.is_pq() || mode.model_key_mode.is_some() {
             assert_eq!(report.report.key_mode.as_deref(), Some("ephemeral"));
             assert_eq!(report.report.model_name.as_deref(), Some(model.id.as_str()));
             assert_eq!(

@@ -12,7 +12,10 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime},
     DigitallySignedStruct, SignatureScheme,
 };
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use x509_cert::{
     der::{Decode, Encode},
     Certificate,
@@ -21,13 +24,21 @@ use x509_cert::{
 pub fn create_pinned_tls_client(
     fingerprints: &[String],
 ) -> Result<reqwest::Client, VerificationError> {
+    monitored_client(fingerprints, Arc::default())
+}
+
+pub(crate) fn monitored_client(
+    fingerprints: &[String],
+    pin_failed: Arc<AtomicBool>,
+) -> Result<reqwest::Client, VerificationError> {
     let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    pinned_client(fingerprints, roots)
+    pinned_client(fingerprints, roots, pin_failed)
 }
 
 pub(crate) fn pinned_client(
     fingerprints: &[String],
     roots: rustls::RootCertStore,
+    pin_failed: Arc<AtomicBool>,
 ) -> Result<reqwest::Client, VerificationError> {
     if fingerprints.is_empty() {
         return Err(VerificationError::SpkiFingerprintRequired);
@@ -47,7 +58,11 @@ pub(crate) fn pinned_client(
         .with_safe_default_protocol_versions()
         .map_err(|_| protocol("input.invalid", "invalid TLS configuration"))?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(PinnedVerifier { normal, pins }))
+        .with_custom_certificate_verifier(Arc::new(PinnedVerifier {
+            normal,
+            pins,
+            pin_failed,
+        }))
         .with_no_client_auth();
     reqwest::Client::builder()
         .use_preconfigured_tls(config)
@@ -63,6 +78,7 @@ pub(crate) fn pinned_client(
 struct PinnedVerifier {
     normal: Arc<WebPkiServerVerifier>,
     pins: Vec<Vec<u8>>,
+    pin_failed: Arc<AtomicBool>,
 }
 impl ServerCertVerifier for PinnedVerifier {
     fn verify_server_cert(
@@ -82,6 +98,7 @@ impl ServerCertVerifier for PinnedVerifier {
                 rustls::Error::InvalidCertificate(rustls::CertificateError::BadEncoding)
             })?;
         if !self.pins.iter().any(|pin| pin.as_slice() == sha256(&der)) {
+            self.pin_failed.store(true, Ordering::Release);
             return Err(rustls::Error::General(
                 "binding.spki_fingerprint_mismatch".into(),
             ));
@@ -206,7 +223,8 @@ mod tests {
                 } else {
                     roots.add(cert).unwrap();
                 }
-                let client = pinned_client(&["44".repeat(32), pin], roots).unwrap();
+                let failed = Arc::<AtomicBool>::default();
+                let client = pinned_client(&["44".repeat(32), pin], roots, failed.clone()).unwrap();
                 let base_url = format!("https://localhost:{}/v1", address.port());
                 let api = CloudApiClient::with_base_url(Some("test-key".into()), &base_url)
                     .unwrap()
@@ -241,6 +259,7 @@ mod tests {
                         .await
                         .is_ok(),
                 };
+                assert_eq!(failed.load(Ordering::Acquire), case == "wrong_pin");
                 assert_eq!(succeeded, case == "valid", "{operation}/{case}");
                 assert_eq!(
                     task.await.unwrap(),

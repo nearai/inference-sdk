@@ -41,9 +41,28 @@ pub(crate) enum SignerPolicy {
 /// Bind the exact attempt. Only client receipts retain a session for signature lookup.
 pub(crate) struct ReceiptBinding {
     pub request: Vec<u8>,
+    pub signing_algo: Option<crate::SigningAlgo>,
+    pub context: Option<(&'static str, [u8; 16])>,
     pub session: Option<Arc<Session>>,
     pub model_key: Option<ModelKey>,
     pub policy: SignerPolicy,
+}
+
+impl ReceiptBinding {
+    fn allows_algorithm(&self, algo: crate::SigningAlgo) -> bool {
+        match self.signing_algo {
+            Some(selected) => selected == algo,
+            None => algo.pq_profile().is_none(),
+        }
+    }
+
+    pub(super) fn is_encrypted_pq(&self) -> bool {
+        self.context.is_some()
+            && self
+                .signing_algo
+                .and_then(crate::SigningAlgo::pq_profile)
+                .is_some()
+    }
 }
 
 pub(super) struct CapturedResponse {
@@ -57,11 +76,30 @@ impl CapturedResponse {
         id: String,
     ) -> Result<VerifiedCompletionResult, InferenceError> {
         let session = self.binding.session.as_ref().expect("client receipt");
-        let signature = session
-            .api
-            .fetch_completion_signature(&id, Some(session.gateway.evidence.signer.signing_algo))
-            .await?;
-        self.verify_signature(&id, signature, &session.gateway, &session.models)
+        let signature = self.lookup(&session.api, &id, &session.gateway).await?;
+        self.verify_signature(&id, signature, &session.gateway, session.visible_models())
+    }
+
+    pub(super) async fn lookup(
+        &self,
+        api: &crate::cloud_api::CloudApiClient,
+        id: &str,
+        gateway: &VerifiedGatewayAttestation,
+    ) -> Result<CompletionSignature, InferenceError> {
+        let algo = gateway.evidence.signer.signing_algo;
+        if !self.binding.allows_algorithm(algo) {
+            return Err(VerificationError::SignatureSignerMismatch.into());
+        }
+        if self.binding.is_encrypted_pq() {
+            return api
+                .fetch_model_receipt(
+                    id,
+                    algo,
+                    self.binding.session.as_ref().map(|s| s.pin_failed.as_ref()),
+                )
+                .await;
+        }
+        Ok(api.fetch_completion_signature(id, Some(algo)).await?)
     }
 
     pub(super) fn verify_signature(
@@ -72,7 +110,9 @@ impl CapturedResponse {
         models: &[VerifiedModelAttestation],
     ) -> Result<VerifiedCompletionResult, InferenceError> {
         let binding = &self.binding;
-        if signature.signer.signing_algo != gateway.evidence.signer.signing_algo {
+        if signature.signer.signing_algo != gateway.evidence.signer.signing_algo
+            || !binding.allows_algorithm(signature.signer.signing_algo)
+        {
             return Err(VerificationError::SignatureSignerMismatch.into());
         }
         let mut attestations = Vec::new();
@@ -85,7 +125,12 @@ impl CapturedResponse {
                     }
                     .into());
                 }
-                verify_gateway_response(&binding.request, &self.response, &signature, gateway)?;
+                verify_gateway_response(
+                    &binding.request,
+                    &self.response,
+                    (&signature, id),
+                    gateway,
+                )?;
                 VerifiedCompletionAttestation::Gateway(gateway.clone())
             }
             CompletionSignatureKind::ProviderTee => {
@@ -110,7 +155,11 @@ impl CapturedResponse {
                     matches.first().copied()
                 }
                 .ok_or(VerificationError::SignatureSignerMismatch)?;
-                verify_model_response(&binding.request, &self.response, &signature, selected)?;
+                let receipt = match &binding.context {
+                    Some((path, nonce)) => crate::ModelReceipt::from((&signature, *path, nonce)),
+                    None => crate::ModelReceipt::from(&signature),
+                };
+                verify_model_response(&binding.request, &self.response, receipt, selected)?;
                 if binding.session.is_some() {
                     matches = find_model_attestations_for_signature(models, &signature)?;
                 }

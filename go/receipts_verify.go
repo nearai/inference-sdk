@@ -41,7 +41,7 @@ func (x *exchange) bindReceipt() *receiptBinding {
 	binding.requireGatewaySigner = x.input.endpoint.requireGatewaySigner || s.selected == nil
 	if !binding.requireGatewaySigner {
 		binding.selected = s.selected
-		binding.reports = s.result.Models
+		binding.reports = s.evidence().Models
 		binding.requireModelSigner = options.ModelKeyMode == "ephemeral"
 	}
 	return binding
@@ -55,7 +55,7 @@ func retrySignature(err error) bool {
 	return errors.As(err, &sdk) && (sdk.Retryable || sdk.Code == "api.completion_signature_unavailable")
 }
 
-func (b *receiptBinding) verify(id string, request, response []byte, sig CompletionSignature) (VerifiedCompletionResult, error) {
+func (b *receiptBinding) verify(id string, capture *responseCapture, sig CompletionSignature) (VerifiedCompletionResult, error) {
 	if sig.Signer.SigningAlgo != b.algo {
 		return VerifiedCompletionResult{}, failure("signature.signer_mismatch", nil)
 	}
@@ -67,7 +67,7 @@ func (b *receiptBinding) verify(id string, request, response []byte, sig Complet
 			return VerifiedCompletionResult{}, signatureKindMismatch("provider_tee", sig.Kind)
 		}
 		result.Attestation = b.gateway
-		err = VerifyGatewayResponse(request, response, sig, *b.gateway)
+		err = VerifyGatewayResponse(capture.request, capture.response, sig, *b.gateway, id)
 	case "provider_tee":
 		if b.requireGatewaySigner {
 			return VerifiedCompletionResult{}, signatureKindMismatch("gateway", sig.Kind)
@@ -84,7 +84,7 @@ func (b *receiptBinding) verify(id string, request, response []byte, sig Complet
 			}
 			result.Attestation = &result.Attestations[0]
 		}
-		err = VerifyModelResponse(request, response, sig, *result.Attestation)
+		err = VerifyModelResponse(capture.request, capture.response, sig, *result.Attestation, capture.original)
 		if err == nil && result.Attestations == nil {
 			result.Attestations, err = matchingModelAttestations(b.reports, sig)
 		}

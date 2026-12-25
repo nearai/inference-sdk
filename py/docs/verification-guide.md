@@ -39,6 +39,79 @@ If the service rejects an ephemeral key, the client tries another verified
 key or refreshes the reports on its next attempt. An ordinary rate limit
 keeps the same key. Standalone retries always keep the supplied key.
 
+### Use a post-quantum profile
+
+Install `pip install 'nearai-inference-sdk[pq]'`. Select `'ml-dsa-65'` or
+`'ml-dsa-87'` explicitly. The SDK does not fall back to a classical algorithm.
+
+```python
+model = 'Qwen/Qwen3.8-27B'
+async with InferenceClient(api_key, signing_algo='ml-dsa-65', e2ee=True) as client:
+    completion = await client.chat.completions.create(model=model, messages=messages)
+    verified = await client.verify_response(completion.id)
+    print(verified.signature_kind)
+```
+
+- With encryption off, only the Gateway is verified. Model policies and
+  Golden Measurements require model evidence and cannot be used in this mode.
+- With E2EE v4, the client selects an ephemeral key pair automatically.
+  The attested X-Wing key encrypts the request. The same report binds the
+  ML-DSA key that signs the response. The public deployment result contains
+  the selected report. Golden Measurements checks it again after a key change.
+  Explicit key rejection retires the key for the next call without replaying
+  the request. Model signature lookup makes at most three attempts per call.
+- For the [standalone example](./api-reference.md#standalone-inference), use
+  `VerifyDeploymentOptions(signing_algo='ml-dsa-65', model_key_mode='ephemeral')`
+  to select a key. Pass `deployment.model_key` and `e2ee=True` for inference.
+  For plaintext, set `signing_algo` in both verification and inference options
+  and omit the key mode.
+
+The standalone form passes the selected key and the TLS pin explicitly.
+
+```python
+from nearai_inference_sdk import (
+    ChatCompletionOptions,
+    VerifyDeploymentOptions,
+    create_chat_completion,
+    create_pinned_tls_client,
+    create_response_receipt,
+    verify_deployment,
+    verify_response,
+)
+
+deployment = await verify_deployment(
+    model,
+    options=VerifyDeploymentOptions(
+        signing_algo='ml-dsa-65', model_key_mode='ephemeral'
+    ),
+)
+pin = deployment.gateway.tls_binding.spki_fingerprint
+if not pin or not deployment.model_key:
+    raise RuntimeError('Missing TLS pin or model key')
+receipt = create_response_receipt()
+async with create_pinned_tls_client(pin) as http:
+    completion = await create_chat_completion(
+        model=model,
+        messages=messages,
+        options=ChatCompletionOptions(
+            api_key=api_key,
+            http_client=http,
+            e2ee=True,
+            model_key=deployment.model_key,
+            receipt=receipt,
+        ),
+    )
+    await verify_response(
+        receipt,
+        gateway=deployment.gateway,
+        models=deployment.models,
+        api_key=api_key,
+        http_client=http,
+    )
+```
+
+See [endpoint support and receipt IDs](./api-reference.md#post-quantum-endpoints).
+
 ### Use OHTTP
 
 Set `ohttp=True` with the default Ed25519 signing algorithm to encrypt the
@@ -69,8 +142,8 @@ expires or the refresh succeeds.
 
 ### Check Golden Measurements
 
-With `golden_measurements=True`, the client compares the Gateway and every
-verified model report with the signed catalog before each inference attempt,
+With `golden_measurements=True`, the client compares the Gateway and the model
+reports in the deployment result with the signed catalog before each inference attempt,
 including cache hits. For standalone requests, enable the check in
 `VerifyDeploymentOptions` when calling `verify_deployment`. To share the online
 catalog and its Compose files, pass the same verifier from
@@ -135,7 +208,8 @@ async with (
 
 ## Verify embeddings
 
-Embeddings support E2EE v4 with the default model key and optional OHTTP.
+The following example uses Ed25519 and the standard model key. See the
+[post-quantum endpoints](./api-reference.md#post-quantum-endpoints) for ML-DSA receipt IDs.
 
 ```python
 async with InferenceClient(api_key, e2ee=True) as client:

@@ -3,12 +3,14 @@ use serde_json::json;
 fn fixed_key(algo: SigningAlgo) -> (ResponseKey, ModelKey) {
     let seed = [7; 32];
     match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
         SigningAlgo::Ed25519 => {
             let hash = Sha512::digest(seed);
             let scalar: [u8; 32] = hash[..32].try_into().unwrap();
             (
                 ResponseKey::Ed25519(x25519_dalek::StaticSecret::from(scalar)),
                 ModelKey {
+                    xwing: None,
                     key_mode: None,
                     signing_algo: algo,
                     public_key: hex::encode(
@@ -25,6 +27,7 @@ fn fixed_key(algo: SigningAlgo) -> (ResponseKey, ModelKey) {
             (
                 ResponseKey::Ecdsa(secret),
                 ModelKey {
+                    xwing: None,
                     key_mode: None,
                     signing_algo: algo,
                     public_key,
@@ -298,6 +301,7 @@ fn each_prepared_request_has_fresh_key_and_replaces_encryption_headers() {
         assert!(!a.request.headers().contains_key("content-length"));
         assert_eq!(a.request.headers()["x-encryption-version"], "3");
         let response_key = ModelKey {
+            xwing: None,
             key_mode: None,
             signing_algo: algo,
             public_key: a.request.headers()["x-client-pub-key"]
@@ -349,7 +353,7 @@ async fn decrypted_sse_propagates_source_and_decoding_errors() {
                 reqwest::Method::POST,
                 "https://example.com".parse().unwrap(),
             ),
-            ctx: ResponseContext { key, v4: None },
+            ctx: ResponseContext::V3(key),
         };
         let source = Box::pin(futures_util::stream::iter([chunk]));
         let mut output = prepared.decrypt_sse(source);
@@ -397,10 +401,7 @@ async fn decrypts_fragmented_sse_and_preserves_controls_and_newlines() {
                 reqwest::Method::POST,
                 "https://example.com".parse().unwrap(),
             ),
-            ctx: ResponseContext {
-                key: fixed_key(SigningAlgo::Ed25519).0,
-                v4: None,
-            },
+            ctx: ResponseContext::V3(fixed_key(SigningAlgo::Ed25519).0),
         };
         let chunks: Vec<_> = raw
             .chunks(chunk_size)
@@ -432,6 +433,7 @@ fn v3_vectors_and_strict_responses() {
         };
         let seed = hex::decode(vector["model_secret"].as_str().unwrap()).unwrap();
         let key = match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ecdsa => ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap()),
             SigningAlgo::Ed25519 => {
                 let hash = Sha512::digest(&seed);
@@ -461,6 +463,7 @@ fn v3_vectors_and_strict_responses() {
             );
         }
         let model = ModelKey {
+            xwing: None,
             key_mode: None,
             signing_algo: algo,
             public_key: vector["model_public"].as_str().unwrap().into(),
@@ -552,7 +555,7 @@ async fn v3_rejects_malformed_response_containers_in_json_and_sse() {
                     reqwest::Method::POST,
                     "https://example.test".parse().unwrap(),
                 ),
-                ctx: ResponseContext { key, v4: None },
+                ctx: ResponseContext::V3(key),
             };
             let body = json!({"id":"chat-containers","choices":[choice.clone()]});
             assert!(

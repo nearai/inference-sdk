@@ -5,7 +5,7 @@ and send no inference requests. For billable tests, see the [live E2E guide](e2e
 
 ```sh
 (cd js && pnpm install --frozen-lockfile && pnpm check)
-(cd py && uv sync --locked && make check)
+(cd py && uv sync --locked --extra pq && make check)
 make -C go check
 make -C rs check
 node --test e2e/select-models.test.mjs
@@ -38,6 +38,9 @@ the SDK sends.
   client recovery from standalone retries. When the service rejects a key,
   the client can select another verified key. A standalone request keeps
   the supplied key on every attempt.
+- [Gateway signatures](test-fixtures/pq-gateway.json), [model bindings](test-fixtures/pq-v4.json)
+  and [encrypted exchanges](test-fixtures/pq-interop.json) cover ML-DSA-65
+  and ML-DSA-87. A rejected ML-DSA key must stop the current request.
 - [Malformed streams](test-fixtures/stream-receipts.json) cover Chat,
   Responses and Messages. A signature lookup retry must never resend inference.
 - [System One](test-fixtures/systemone-requests.json), [E2EE](test-fixtures/e2ee-requests.json)

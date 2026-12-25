@@ -778,7 +778,12 @@ async def test_fetch_completion_signature_maps_unavailable_response_to_api_error
 @pytest.mark.parametrize('fields', [{'text': 'abc'}, {'signing_algo': None}])
 async def test_pending_response_rejects_signature_fields(monkeypatch, fields):
     async def pending(_: str, __: Mapping[str, str]) -> FetchResponse:
-        body = {'error_code': 'pending', 'message': 'Try later', **fields}
+        body = {
+            'status': 'unavailable',
+            'error_code': 'pending',
+            'message': 'Try later',
+            **fields,
+        }
         return FetchResponse(status=200, body=json.dumps(body).encode())
 
     use_fake_cloud_api_fetch(monkeypatch, pending)

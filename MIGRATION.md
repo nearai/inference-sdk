@@ -39,6 +39,14 @@ underlying error. Match `ApiError::HttpStatus { status, .. }` if you only need
 the status, or read `retryable` for the retry decision. Deployment policy
 failures now return `VerificationError::DeploymentRejected`.
 
+## Model keys
+
+Use the model key returned by deployment verification. It now carries the
+key mode and, for [encrypted ML-DSA requests](docs/post-quantum.md), a
+separate X-Wing encryption key. If you construct classical keys yourself,
+use named fields in Go. In Rust, set `key_mode` and `xwing` to `None`
+for a key with no declared mode.
+
 ## Check the upgrade
 
 Run the [Chat example](examples/README.md) with a model you use. Verify the

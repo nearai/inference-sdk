@@ -1,3 +1,4 @@
+import { isPqAlgorithm } from '../algorithms';
 import { validateModelPathSegment } from '../cloud-api/metadata';
 import {
   canRefreshGolden,
@@ -117,9 +118,14 @@ export class Sessions {
     return session;
   }
 
+  invalidate(model: string, session: Session) {
+    if (this.#cached.get(model)?.session === session)
+      this.#cached.delete(model);
+  }
+
   rejectKey(model: string, session: Session) {
     const entry = this.#cached.get(model);
-    if (entry?.session !== session) return;
+    if (!entry || entry.session.route !== session.route) return;
     const next = nextCandidate(session);
     if (next) entry.session = next;
     else this.#cached.delete(model);
@@ -131,15 +137,36 @@ export class Sessions {
       if (entry.expiresAt <= now) this.#cached.delete(id);
     }
     const hit = !forceRefresh && this.#cached.get(model);
-    if (hit) return { session: hit.session, cached: true };
+    if (hit)
+      return { session: await this.#reuse(model, hit.session), cached: true };
 
-    let work = this.#pending.get(model);
-    if (!work) {
-      work = this.#refresh(model).finally(() => this.#pending.delete(model));
-      this.#pending.set(model, work);
+    const pending = this.#pending.get(model);
+    if (pending) {
+      const session = await this.#reuse(model, await pending);
+      return { session, cached: false };
     }
-    const session = await work;
-    return { session, cached: false };
+    const work = this.#refresh(model).finally(() =>
+      this.#pending.delete(model),
+    );
+    this.#pending.set(model, work);
+    return { session: await work, cached: false };
+  }
+
+  async #reuse(model: string, session: Session) {
+    if (
+      isPqAlgorithm(session.signingAlgo) &&
+      session.route &&
+      session.evidence.gateway.tlsBinding.kind === 'none'
+    ) {
+      // Without a TLS pin the Gateway identity is valid for this attempt only.
+      return establishSession(
+        model,
+        this.#config,
+        this.#transport,
+        session.route,
+      );
+    }
+    return session;
   }
 
   async #refresh(model: string) {

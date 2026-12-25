@@ -1,0 +1,6 @@
+{
+  "keepalive": ": keepalive\r\n\r\n",
+  "done": "data: [DONE]\n\n",
+  "errorDone": "event: error\r\ndata: [DONE]\r\n\r\n",
+  "errorOnly": "event: error\n\n"
+}

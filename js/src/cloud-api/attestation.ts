@@ -8,8 +8,8 @@ import type {
   FetchedGatewayAttestation,
   FetchedModelAttestations,
   FetchModelAttestationsParams,
-  ModelAttestationsQuery,
   GatewayAttestationQuery,
+  ModelAttestationsQuery,
 } from '../types/cloud-api';
 import { generateNonce, trimHexPrefix } from '../utils/common';
 import { ApiError, invalidInput } from '../utils/errors';
@@ -17,6 +17,7 @@ import {
   type CloudApiConnection,
   createCloudApiRequest,
   getCloudApiJson,
+  metadataLimit,
   NO_ALIASING_HEADER,
   requestCloudApiJson,
   resolveCloudApiOptions,
@@ -69,6 +70,7 @@ export async function getGatewayAttestation(
     'gateway_attestation',
     cloud.maxRetries,
     () => send(request, includeSpkiFingerprint),
+    metadataLimit(signingAlgo),
   );
   const attestation = decodeGatewayAttestationReport(data);
   const responseIncludesSpkiFingerprint =
@@ -166,6 +168,7 @@ export async function getModelAttestations(
   const report = await getCloudApiJson(cloud, {
     url,
     resource: 'model_attestation',
+    limit: metadataLimit(signingAlgo),
     extraHeaders: { [NO_ALIASING_HEADER]: 'true' },
   });
   // Ephemeral candidates bind the challenge inside their attested report data.

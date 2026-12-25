@@ -40,10 +40,10 @@ let reply = create_chat_completion(request, ChatCompletionOptions::new(api_key))
 
 | Endpoint | Options | Additional fields |
 | --- | --- | --- |
-| Chat Completions | `ChatCompletionOptions` | `model_key`, `e2ee`, `e2ee_version`, `model_key_mode`, `ohttp_client` |
-| Embeddings | `EmbeddingOptions` | `model_key`, `e2ee` (v4 only), `ohttp_client` |
-| Responses | `ResponseOptions` | `model_key`, `ohttp_client` |
-| Messages | `MessageOptions` | `ohttp_client` |
+| Chat Completions | `ChatCompletionOptions` | `signing_algo`, `model_key`, `e2ee`, `e2ee_version`, `model_key_mode`, `ohttp_client` |
+| Embeddings | `EmbeddingOptions` | `signing_algo`, `model_key`, `e2ee` (v4 only), `ohttp_client` |
+| Responses | `ResponseOptions` | `signing_algo`, `model_key`, `ohttp_client` |
+| Messages | `MessageOptions` | `signing_algo`, `ohttp_client` |
 | System One | `SystemOneOptions` | `model_key` |
 
 Each options type provides `new(api_key)`, `with_receipt(&receipt)` and
@@ -55,7 +55,7 @@ the following fields.
 | `request` | `RequestOptions` with extra headers, timeout and retry override for inference |
 | `receipt` | Optional `&ResponseReceipt`. Use `options.with_receipt(&receipt)` with a fresh receipt for each call you plan to verify |
 
-Pass a verified `ModelKey` as `model_key: Some(key)` to pin routing across
+For Ed25519 or ECDSA, pass a verified `ModelKey` as `model_key: Some(key)` to pin routing across
 retries, even with encryption off. Omit the pin for Gateway-only deployments.
 E2EE requires a trusted key and `e2ee: true`.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
@@ -105,6 +105,10 @@ The three event streams implement
 them with `futures_util::StreamExt` or `TryStreamExt`.
 [Stream completion rules](verification-guide.md#streaming)
 
+### Ed25519 and ECDSA
+
+OHTTP is available only with Ed25519.
+
 | Endpoint | Receipt ID | Accepted signer | Model E2EE | OHTTP |
 | --- | --- | --- | --- | --- |
 | Chat | `id` on the reply or a chunk | Gateway or selected model. Ephemeral keys require the model | Full payload or field encryption | Yes |
@@ -117,6 +121,25 @@ For a pinned standalone request, a model signature must match a verified
 report with the pinned key, algorithm and key mode. Without a pin, supply
 a verified report matching the model signer. Embeddings return float or
 base64 vectors. A response without an ID has no verifiable receipt.
+
+### ML-DSA-65 and ML-DSA-87
+
+Select `SigningAlgo::MlDsa65` or `SigningAlgo::MlDsa87` explicitly. The client
+uses the chosen algorithm for the entire exchange. Both profiles exclude
+OHTTP, E2EE v3 and System One. [Client and standalone examples](verification-guide.md#ml-dsa-and-x-wing)
+
+| Mode | Endpoint | Receipt ID | Required signer |
+| --- | --- | --- | --- |
+| Plaintext | Chat, Text Completions, Responses, Messages | Reply or stream ID | Gateway |
+| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` response header | Gateway |
+| E2EE v4 | Chat, Embeddings, Rerank, Score, Image Generations | Decrypted reply or stream ID | Selected model |
+
+For plaintext standalone calls, set `signing_algo: Some(SigningAlgo::MlDsa65)`
+or `Some(SigningAlgo::MlDsa87)`. For encrypted calls, pass the selected
+`model_key` and `e2ee: true`. The key carries the algorithm, scope, signing
+public key and `xwing: Some(XWingKey { model, public_key })`. The route
+uses `VerifiedModelAttestation.model_key_id`, which binds the model and both
+public keys. Classical keys use `xwing: None`.
 
 ### System One
 
@@ -133,7 +156,9 @@ Build a `reqwest::Request` with `client.chat_request(body)`,
 `client.embedding_request(body)`, `client.response_request(body)` or
 `client.message_request(body)`. Pass it to `client.send(request).await?`.
 You can also supply a buffered POST to `chat/completions`, `embeddings`,
-`responses`, `messages` or `systemone` under `client.base_url()`.
+`responses`, `messages` or `systemone` under `client.base_url()`. ML-DSA
+also accepts `completions`, `rerank`, `score` and `images/generations`
+through `send` in the modes above. Omit the query string for ML-DSA.
 
 Set credentials on the client. Include `model` in the JSON body and set
 `"stream": true` for streaming. System One also accepts TypeSafe multipart
@@ -156,9 +181,9 @@ Set the fields you need on `InferenceClientOptions` and use
 | `api_key`, `headers` | Bearer credential and extra Cloud headers. The key takes precedence over `Authorization` |
 | `base_url` | Defaults to `https://cloud-api.near.ai/v1` |
 | `max_retries` | Extra attempts per Cloud API request, including inference. Defaults to zero |
-| `signing_algo` | `SigningAlgo::Ed25519` by default or `SigningAlgo::Ecdsa` |
+| `signing_algo` | `SigningAlgo::Ed25519` by default. Also accepts `Ecdsa`, `MlDsa65` and `MlDsa87` |
 | `e2ee`, `e2ee_version` | Off by default. When enabled, `E2eeVersion::V4` encrypts the payload. Chat also supports `E2eeVersion::V3` field encryption |
-| `model_key_mode` | `None` by default. `Some(ModelKeyMode::Ephemeral)` selects a process key for E2EE v4 Chat |
+| `model_key_mode` | `None` by default. `Some(ModelKeyMode::Ephemeral)` selects a process key for classical E2EE v4 Chat. Encrypted ML-DSA selects ephemeral keys automatically |
 | `ohttp` | Off by default. Requires Ed25519 and a supported endpoint |
 | `gateway_verification` | `GatewayVerificationOptions` with `include_spki_fingerprint` enabled, optional `policy` and `cpu` overrides |
 | `model_verification` | `ModelVerificationOptions` with optional `policy`, `cpu.intel`, `cpu.amd` and `gpu.nvidia` overrides |
@@ -185,6 +210,7 @@ a verified process key. The selected `ModelKey` retains `key_mode` for
 standalone inference and low-level preparation. Pass it with `e2ee: true`
 to encrypt. A manually constructed key with `key_mode: None` can take an
 explicit mode from the request. Conflicting modes fail before sending.
+When constructing a classical key by hand, set `xwing: None`.
 
 `AttestationVerificationResult` includes `gateway`, `models`, `verified_at`
 in Unix milliseconds and optional `golden_measurements`. It also returns
@@ -293,7 +319,7 @@ with the original `catalog_json`, `signature_bundle` and `compose_files`.
   `prepare_e2ee_chat_request_with_key_mode` for explicit choices.
 - `prepare_e2ee_v4_request(request, &key, endpoint_path)` encrypts the full JSON
   payload for a supported path. Pass `None` to use the request URL's path.
-  `prepare_e2ee_v4_request_with_key_mode` also accepts an ephemeral key for Chat.
+  `prepare_e2ee_v4_request_with_key_mode` accepts an explicit mode for manual keys.
 - `verify_ohttp_key_config(&attestation, &signer)` authenticates Gateway key
   configuration for `create_ohttp_client`.
 

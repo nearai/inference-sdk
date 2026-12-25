@@ -14,8 +14,8 @@ pub(crate) fn validate_input_signing_address(
             format!("{}-byte hexadecimal signing address", algo.address_len()),
         ),
         None => (
-            matches!(signing_address.len(), 20 | 32),
-            "a 20- or 32-byte hexadecimal signing address".into(),
+            matches!(signing_address.len(), 20 | 32 | 64),
+            "a 20-, 32- or 64-byte hexadecimal signing address".into(),
         ),
     };
     if is_valid_length {

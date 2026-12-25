@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import { InferenceRequestSchema } from '../schemas';
+import { limitResponseBody } from '../transport/body';
 import {
   isJsonContentType,
   isServerSentEventResponse,
@@ -36,13 +37,22 @@ import {
   parseE2eeChatResponse,
 } from './e2ee-chat';
 import {
+  createClassicalFrameOpener,
   createE2eeV4SseTransform,
-  decryptE2eeV4ResponseRaw,
   E2EE_V4_SUPPORTED_ENDPOINTS,
-  type E2eeV4ResponseContext,
   encryptE2eeV4Request,
+  type OpenV4Frame,
+  openV4Response,
 } from './e2ee-v4';
-import { type ModelKey, modelKeyPin, resolveKeyMode } from './model-key';
+import {
+  isPqModelKey,
+  type ModelKey,
+  modelKeyPin,
+  type PqModelKey,
+  resolveKeyMode,
+} from './model-key';
+import { preparePqEnvelope } from './pq-e2ee-v4';
+import type { PreparedRequest } from './protocol';
 
 type DecodeInferenceRequestParams = {
   readonly request: Request;
@@ -82,8 +92,14 @@ function encryptedRequest(
 }
 
 // Keep the wire bytes internal to receipt capture.
-function publicRequest({ request, decryptResponse }: PreparedE2eeRequest) {
-  return { request, decryptResponse };
+function publicRequest({
+  request,
+  decryptResponse,
+  context,
+}: PreparedRequest): PreparedE2eeRequest {
+  if (!decryptResponse)
+    throw new VerificationError({ code: 'e2ee.model_public_key_required' });
+  return { request, decryptResponse, ...context };
 }
 
 /**
@@ -132,7 +148,7 @@ export async function prepareE2eeChatRequest({
       actual: request.method,
     });
   }
-  const prepared = prepareDecodedRequest(
+  const prepared = await prepareDecodedRequest(
     { request, modelKey, version },
     await decodeInferenceRequest({ request }),
     '/v1/chat/completions',
@@ -140,7 +156,7 @@ export async function prepareE2eeChatRequest({
   return publicRequest(prepared);
 }
 
-export function prepareDecodedRequest(
+export async function prepareDecodedRequest(
   options: EncryptionOptions,
   decoded: DecodedInferenceRequest,
   endpointPath: E2eeV4EndpointPath,
@@ -149,6 +165,12 @@ export function prepareDecodedRequest(
     return prepareV4Body(options, endpointPath, decoded.body, decoded.rawBytes);
   const { request, modelKey } = options;
   request.signal.throwIfAborted();
+  if (isPqModelKey(modelKey))
+    throw invalidInput({
+      field: 'version',
+      reason: 'unsupported_value',
+      expected: 'v4 for ML-DSA',
+    });
   const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
   const associatedData = buildE2eeRequestAad({
     signingAlgo: modelKey.signingAlgo,
@@ -190,6 +212,7 @@ export async function prepareE2eeV4Request({
     endpointPath === undefined ? request.url : endpointPath,
   );
   if (
+    !isPqModelKey(modelKey) &&
     keyMode !== undefined &&
     (keyMode !== 'ephemeral' || resolvedPath !== '/v1/chat/completions')
   ) {
@@ -200,7 +223,7 @@ export async function prepareE2eeV4Request({
     });
   }
   const { body, rawBytes } = await decodeInferenceRequest({ request });
-  const prepared = prepareV4Body(
+  const prepared = await prepareV4Body(
     { request, modelKey, keyMode },
     resolvedPath,
     body,
@@ -222,7 +245,9 @@ function encryptionHeaders(
   headers.set('x-client-pub-key', clientPublicKey);
   headers.set(
     'x-model-pub-key',
-    keyMode === 'ephemeral' ? modelKeyPin(modelKey) : modelKey.publicKey,
+    keyMode === 'ephemeral' && !isPqModelKey(modelKey)
+      ? modelKeyPin(modelKey)
+      : modelKey.publicKey,
   );
   if (keyMode === 'ephemeral') headers.set('x-key-mode', keyMode);
   headers.set('x-encryption-version', String(version));
@@ -230,7 +255,41 @@ function encryptionHeaders(
   return headers;
 }
 
-function prepareV4Body(
+async function preparePqRequest(
+  options: EncryptionOptions,
+  key: PqModelKey,
+  path: E2eeV4EndpointPath,
+  body: JsonObject,
+  raw: Uint8Array,
+) {
+  const { request } = options;
+  const prepared = await preparePqEnvelope(key, path, body, raw);
+  request.signal.throwIfAborted();
+  const headers = new Headers(options.headers ?? request.headers);
+  removeTransformedBodyHeaders(headers);
+  removeE2eeHeaders(headers);
+  headers.set('content-type', 'application/json');
+  headers.set('x-encryption-version', '4');
+  headers.set('x-signing-algo', key.signingAlgo);
+  headers.set('x-model-pub-key', prepared.pin);
+  headers.set('x-key-mode', 'ephemeral');
+  headers.set(NO_ALIASING_HEADER, 'true');
+  const requestBody = new TextEncoder().encode(prepared.body);
+  return {
+    request: new Request(request, { headers, body: requestBody }),
+    requestBody,
+    context: { endpointPath: path, requestNonce: prepared.requestNonce },
+    decryptResponse: (response: Response) =>
+      decryptV4Response(
+        response,
+        prepared.open,
+        body.stream === true,
+        64 << 20,
+      ),
+  };
+}
+
+async function prepareV4Body(
   options: EncryptionOptions,
   resolvedPath: E2eeV4EndpointPath,
   body: JsonObject,
@@ -238,6 +297,8 @@ function prepareV4Body(
 ) {
   const { request, modelKey } = options;
   request.signal.throwIfAborted();
+  if (isPqModelKey(modelKey))
+    return preparePqRequest(options, modelKey, resolvedPath, body, rawBytes);
   const clientKeyPair = createE2eeClientKeyPair(modelKey.signingAlgo);
   const encrypted = encryptE2eeV4Request({
     body,
@@ -251,14 +312,14 @@ function prepareV4Body(
   const { signingAlgo, publicKey } = clientKeyPair;
   const { requestSharedSecret, requestNonce, endpointPath, outerStream } =
     encrypted;
-  const context = {
+  const open = createClassicalFrameOpener({
     replyKey: { signingAlgo, publicKey },
     requestSharedSecret,
     requestNonce,
     endpointPath,
-  };
+  });
   return encryptedRequest(request, headers, encrypted.body, (response) =>
-    decryptV4Response(response, context, outerStream),
+    decryptV4Response(response, open, outerStream),
   );
 }
 
@@ -284,10 +345,12 @@ function resolveV4EndpointPath(url: string): E2eeV4EndpointPath {
 
 async function decryptV4Response(
   response: Response,
-  context: E2eeV4ResponseContext,
+  open: OpenV4Frame,
   outerStream: boolean,
+  limit?: number,
 ): Promise<Response> {
   if (!response.ok) return response;
+  response = limitResponseBody(response, limit);
   const headers = new Headers(response.headers);
   removeTransformedBodyHeaders(headers);
   const init = {
@@ -300,7 +363,7 @@ async function decryptV4Response(
       throw unexpectedContentType(response);
     }
     return new Response(
-      response.body.pipeThrough(createE2eeV4SseTransform(context)),
+      response.body.pipeThrough(createE2eeV4SseTransform(open)),
       init,
     );
   }
@@ -311,10 +374,7 @@ async function decryptV4Response(
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw invalidResponse();
   }
-  const { rawText } = decryptE2eeV4ResponseRaw({
-    ...context,
-    body: body as JsonObject,
-  });
+  const { rawText } = await openV4Response(open, body as JsonObject);
   headers.set('content-type', 'application/json');
   return new Response(rawText, init);
 }

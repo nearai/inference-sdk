@@ -30,7 +30,8 @@ type InferenceOptions struct {
 	ResponseTTL         *time.Duration
 	GatewayVerification GatewayVerificationOptions
 	ModelVerification   ModelVerificationOptions
-	// GoldenMeasurements checks all verified reports before inference. Nil disables this check.
+	// GoldenMeasurements checks the Gateway and the returned model evidence.
+	// For encrypted ML-DSA this is the selected model. Nil disables this check.
 	GoldenMeasurements GoldenMeasurementsVerifier
 	// Deprecated: Use ModelVerification.Policy.Deployment.
 	DeploymentPolicy func(context.Context, string, MeasuredDeployment) error
@@ -57,6 +58,7 @@ type VerifyDeploymentOptions struct {
 type ChatCompletionOptions struct {
 	ClientOptions
 	MaxRetries   int
+	SigningAlgo  SigningAlgo
 	E2EE         bool
 	E2EEVersion  E2EEVersion
 	ModelKeyMode string
@@ -68,26 +70,29 @@ type ChatCompletionOptions struct {
 // E2EE uses v4 and requires an authenticated ModelKey.
 type EmbeddingOptions struct {
 	ClientOptions
-	MaxRetries int
-	E2EE       bool
-	ModelKey   *ModelKey
-	Receipt    *ResponseReceipt
+	MaxRetries  int
+	SigningAlgo SigningAlgo
+	E2EE        bool
+	ModelKey    *ModelKey
+	Receipt     *ResponseReceipt
 }
 
 // ResponseOptions configures a standalone Responses request.
 // An optional ModelKey pins routing to the selected model.
 type ResponseOptions struct {
 	ClientOptions
-	MaxRetries int
-	ModelKey   *ModelKey
-	Receipt    *ResponseReceipt
+	MaxRetries  int
+	SigningAlgo SigningAlgo
+	ModelKey    *ModelKey
+	Receipt     *ResponseReceipt
 }
 
 // MessageOptions configures a standalone Messages request.
 type MessageOptions struct {
 	ClientOptions
-	MaxRetries int
-	Receipt    *ResponseReceipt
+	MaxRetries  int
+	SigningAlgo SigningAlgo
+	Receipt     *ResponseReceipt
 }
 
 // SystemOneOptions configures a standalone System One request.
@@ -109,8 +114,11 @@ func (o InferenceOptions) validateSessionOptions() error {
 	}
 	if o.SigningAlgo.addressSize() == 0 {
 		err := invalidOption("SigningAlgo", "unsupported_value")
-		err.Details["expected"] = "ed25519 or ecdsa"
+		err.Details["expected"] = "ed25519, ecdsa, ml-dsa-65 or ml-dsa-87"
 		return err
+	}
+	if o.SigningAlgo.isMLDSA() && o.ModelKeyMode == "" && o.requiresModelEvidence() {
+		return failure("policy.model_attestation_required", nil)
 	}
 	if cacheTTL(o.AttestationTTL) < 0 {
 		return invalidOption("AttestationTTL", "unsupported_value")
@@ -128,6 +136,9 @@ func (o InferenceOptions) validateSessionOptions() error {
 }
 
 func (o InferenceOptions) validateEncryption() error {
+	if o.SigningAlgo.isMLDSA() && o.E2EEVersion == E2EEVersion3 {
+		return invalidOption("E2EEVersion", "unsupported_value")
+	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
 		err := invalidOption("E2EEVersion", "unsupported_value")
 		err.Details["expected"] = "3 or 4"

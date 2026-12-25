@@ -2,12 +2,13 @@ import type * as anthropic from '@anthropic-ai/sdk';
 import type * as openai from 'openai';
 import type { ModelKey } from '../inference/model-key';
 import type { ResponseReceipt } from '../receipts/receipt';
+import type { SigningAlgo } from './attestation-common';
 import type { CloudApiOptions } from './cloud-api';
 import type {
   AttestationVerificationResult,
+  ChatCompletionsCreateParams,
   DeploymentSettings,
   E2eeOptions,
-  ChatCompletionsCreateParams,
   MessagesCreateParams,
   ResponsesCreateParams,
   VerifyOptions,
@@ -17,6 +18,8 @@ export type VerifyDeploymentOptions<Gateway> = DeploymentSettings<Gateway> &
   VerifyOptions;
 
 export type InferenceOptions = CloudApiOptions & {
+  /** Select the Gateway signature algorithm when no model key is supplied. */
+  signingAlgo?: SigningAlgo;
   /** Capture the wire exchange for later verification. Use a new receipt per call. */
   receipt?: ResponseReceipt;
 };

@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from .types.attestation_common import SigningAlgo
+
 
 class ApiSchema(BaseModel):
     model_config = ConfigDict(extra='ignore', strict=True)
@@ -45,7 +47,7 @@ class CloudInfoSchema(ApiSchema):
 
 class CloudAttestationSchema(ApiSchema):
     request_nonce: StrictStr
-    signing_algo: Literal['ecdsa', 'ed25519']
+    signing_algo: SigningAlgo
     signing_address: StrictStr
     intel_quote: StrictStr
     event_log: StrictStr | list[Any]
@@ -101,10 +103,12 @@ class CloudModelAttestationSchema(ModelCpuSchema):
     report_data: StrictStr | None = None
     nvidia_payload: StrictStr | None = None
     signing_public_key: StrictStr | None = None
+    encryption_public_key: StrictStr | None = None
     compose_manager_attestation: ComposeManagerAttestationSchema | None = None
 
 
 class CloudGatewayAttestationSchema(CloudAttestationSchema):
+    signing_public_key: StrictStr | None = None
     info: CloudInfoSchema
     report_data: StrictStr
 
@@ -139,7 +143,7 @@ class CompletionSignatureFieldsSchema(ApiSchema):
     text: StrictStr
     signature: StrictStr
     signing_address: StrictStr
-    signing_algo: Literal['ecdsa', 'ed25519']
+    signing_algo: SigningAlgo
 
 
 class CloudCompletionSignatureSchema(CompletionSignatureFieldsSchema):

@@ -209,6 +209,15 @@ function mapModelAttestation(
     ...(attestation.key_mode === undefined
       ? {}
       : { keyMode: attestation.key_mode }),
+    ...(attestation.encryption_public_key === undefined
+      ? {}
+      : {
+          encryptionPublicKey: validateWireHex({
+            value: attestation.encryption_public_key,
+            label: `${label}.encryption_public_key`,
+            expected: 'a hexadecimal model encryption public key',
+          }),
+        }),
     ...(attestation.signing_public_key === undefined
       ? {}
       : {
@@ -246,6 +255,15 @@ function mapGatewayAttestation(
 ): GatewayAttestation {
   return {
     ...mapAttestationEvidence(attestation, label),
+    ...(attestation.signing_public_key === undefined
+      ? {}
+      : {
+          signingPublicKey: validateWireHex({
+            value: attestation.signing_public_key,
+            label: `${label}.signing_public_key`,
+            expected: 'a hexadecimal gateway signing public key',
+          }),
+        }),
     reportedQuoteData: attestation.report_data,
     ...(attestation.tls_cert_fingerprint === undefined
       ? {}

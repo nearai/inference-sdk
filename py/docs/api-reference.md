@@ -51,13 +51,97 @@ completion = await create_chat_completion(
 )
 ```
 
-To encrypt a Chat request, call `verify_deployment` first. Pass the verified `deployment.model_key` to pin routing across retries. A standard
+To encrypt a Chat request, call `verify_deployment` first. Pass the verified
+model key and a pinned HTTPX client to `create_chat_completion`. Use a fresh
+`ResponseReceipt` for each request you want to verify.
+
+```python
+from nearai_inference_sdk import (
+    ChatCompletionOptions,
+    create_chat_completion,
+    create_pinned_tls_client,
+    create_response_receipt,
+    verify_deployment,
+    verify_response,
+)
+
+deployment = await verify_deployment(model)
+pin = deployment.gateway.tls_binding.spki_fingerprint
+if pin is None or deployment.model_key is None:
+    raise RuntimeError('Missing verified TLS pin or model key')
+
+async with create_pinned_tls_client(pin) as http:
+    receipt = create_response_receipt()
+    completion = await create_chat_completion(
+        model=model,
+        messages=messages,
+        options=ChatCompletionOptions(
+            api_key=api_key,
+            http_client=http,
+            e2ee=True,
+            model_key=deployment.model_key,
+            receipt=receipt,
+        ),
+    )
+    await verify_response(
+        receipt,
+        gateway=deployment.gateway,
+        models=deployment.models,
+        api_key=api_key,
+        http_client=http,
+    )
+print(completion.choices[0].message.content)
+```
+
+For JSON and streaming responses, finish reading the body before verifying.
+`receipt.id` raises `api.completion_not_found` until the SDK captures an ID.
+If the stream later fails, the ID remains available and `verify_response`
+raises the stream error.
+
+The receipt keeps the signed bytes, ID and routing information. It holds no
+credentials or deployment reports. Release it when finished.
+
+[Standalone JSON and streaming example](../../examples/example-py/chat_completions_standalone.py)
+
+All standalone inference options accept `api_key`, `base_url`, `headers`, `signing_algo` and
+`max_retries` with the [client defaults](#client-options). They also accept a
+caller-owned `http_client` and an optional `receipt`. For OHTTP, pass the client
+from `create_ohttp_client(deployment.ohttp_key_config, ...)` to a supported endpoint.
+
+| Function | Options | Additional fields |
+| --- | --- | --- |
+| `create_chat_completion` | `ChatCompletionOptions` | `model_key`, `e2ee`, `e2ee_version`, `model_key_mode` |
+| `create_embedding` | `EmbeddingOptions` | `model_key`, `e2ee` (v4 only) |
+| `create_response` | `ResponseOptions` | `model_key` |
+| `create_message` | `MessageOptions` | — |
+| `system_one` | `SystemOneOptions` | `model_key` |
+
+Pass the verified `deployment.model_key` to pin routing across retries. A standard
 key also works with encryption off. For ephemeral Chat, set
 `model_key_mode='ephemeral'` in `VerifyDeploymentOptions` and pass the returned
 key with `e2ee=True` in `ChatCompletionOptions`. The key carries its mode.
 A manual `ModelKey` without a mode can still use an explicit request mode.
 Conflicting modes fail before sending.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
+
+## Post-quantum endpoints
+
+Use the [PQ extra](./verification-guide.md#use-a-post-quantum-profile) for
+ML-DSA. Send JSON POST requests without query parameters. OHTTP, E2EE v3
+and System One are unavailable with these profiles.
+
+| Mode | Endpoints | Signature lookup ID | Signer |
+| --- | --- | --- | --- |
+| Plaintext | Chat, Text Completions, Responses, Messages | Response or stream ID | Gateway |
+| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` response header | Gateway |
+| E2EE v4 | Chat, Embeddings, Rerank, Score, Image Generations | Decrypted response or stream ID | Selected model |
+
+Use `client.send(request)` for Text Completions, Rerank, Score and Image
+Generations. For plaintext ML-DSA embeddings, read the header from the HTTP
+response or use the standalone `receipt.id`. A body ID can differ.
+
+Embeddings, Rerank, Score and Image Generations accept `stream=False` in
+plaintext. Omit `stream` when encrypting requests to these endpoints.
 
 ## Inference endpoints
 
@@ -89,8 +173,8 @@ vector = result.data[0].embedding
 ```
 
 Set `encoding_format='float'` for numeric vectors or `'base64'` for strings.
-A response without an `id` has no verifiable receipt. Embeddings support
-OHTTP and E2EE v4 with the default model key.
+For classical algorithms a body `id` enables signature lookup, but a signature
+may be unavailable. See [ML-DSA lookup IDs](#post-quantum-endpoints).
 [Native example](../../examples/example-py/embeddings.py) · [OpenAI example](../../examples/example-py/embeddings_with_openai_sdk.py)
 
 ### Responses
@@ -147,9 +231,9 @@ omits `e2ee` and `e2ee_version`. Set encryption when sending the request.
 | `api_key`, `headers` | An optional API key takes precedence over an Authorization header. Deployment verification uses it for model metadata and model reports. Gateway attestation omits authentication headers. |
 | `base_url` | Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra attempts per Cloud API request. Defaults to `0`. |
-| `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`. |
+| `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`, `'ml-dsa-65'` and `'ml-dsa-87'`. |
 | `e2ee`, `e2ee_version` | Off by default. Version 4 encrypts the full Chat or Embeddings payload. Only Chat supports version 3. |
-| `model_key_mode` | `'ephemeral'` requires model evidence and selects a process key. Inference with that key requires Chat E2EE v4 and a model signature. |
+| `model_key_mode` | `'ephemeral'` requires model evidence and selects a process key. Inference with that key requires E2EE v4 and a model signature. Classical ephemeral keys support Chat only. |
 | `ohttp` | Off by default. Deployment verification checks the Gateway's OHTTP key and requires Ed25519. The client also encapsulates supported inference requests. |
 | `gateway_verification`, `model_verification` | Set policies and verifiers with `GatewayVerificationOptions` and `ModelVerificationOptions`. Gateway TLS binding defaults to enabled. |
 | `golden_measurements` | Off by default. Use `True` for the signed production catalog or pass a `GoldenMeasurementsVerifier`. Requires model evidence. |
@@ -292,8 +376,12 @@ model CPU parameters. Neither helper authenticates evidence or uses the network.
 
 Use `await prepare_e2ee_chat_request(request, model_key)` for Chat or
 `await prepare_e2ee_v4_request(request, model_key)` for any supported v4 endpoint.
-Both accept a `ModelKey` and return a `PreparedE2eeRequest` with an encrypted
-HTTPX `request` and its matching `decrypt_response` callable.
+Both accept a classical `ModelKey` or a `PqModelKey` and return a
+`PreparedE2eeRequest` with an encrypted HTTPX `request` and its matching
+`decrypt_response` callable. For manual ML-DSA verification, pass
+`endpoint_path` and `request_nonce` from the prepared request to
+`verify_model_response` with the original encrypted bytes. For a plaintext
+ML-DSA response, pass the lookup ID as `response_id` to `verify_gateway_response`.
 
 - `verify_ohttp_key_config` authenticates the Gateway key configuration. Pass the returned bytes to `create_ohttp_client`.
 - `create_pinned_tls_client` creates an HTTPS client pinned to one or more verified TLS public key fingerprints.

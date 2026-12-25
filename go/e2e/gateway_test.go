@@ -22,7 +22,7 @@ import (
 
 type liveModel struct {
 	ID, Provider, Endpoint string
-	AMD, Ephemeral         bool
+	AMD, Ephemeral, PQ     bool
 }
 
 func sameSigner(left, right nearai.SigningIdentity) bool {
@@ -63,16 +63,16 @@ func selectedModels(t *testing.T, endpoint string) []liveModel {
 
 func (mode chatMode) selectModels(t *testing.T, all []liveModel) []liveModel {
 	t.Helper()
-	if !mode.E2EE && !mode.OHTTP {
+	if !mode.E2EE && !mode.OHTTP && !mode.isPQ() {
 		return all
 	}
 	var selected []liveModel
 	for _, m := range all {
-		if m.Provider == "near" && (mode.ModelKeyMode == "" || m.Ephemeral) {
+		if m.Provider == "near" && (!mode.isPQ() || m.PQ) && (mode.ModelKeyMode == "" || m.Ephemeral) {
 			selected = append(selected, m)
 		}
 	}
-	if len(selected) == 0 && mode.ModelKeyMode == "" {
+	if len(selected) == 0 && (mode.isPQ() || mode.ModelKeyMode == "") {
 		t.Fatalf("expected a NEAR model for %s", mode.ID)
 	}
 	return selected
@@ -81,7 +81,7 @@ func (mode chatMode) selectModels(t *testing.T, all []liveModel) []liveModel {
 func TestSelectedModels(t *testing.T) {
 	t.Setenv("NEARAI_E2E_MODELS", `[
 		{"id":"near/amd","provider":"near","endpoint":"chat","amd":true},
-		{"id":"near/process","provider":"near","endpoint":"chat","ephemeral":true},
+		{"id":"near/process","provider":"near","endpoint":"chat","ephemeral":true,"pq":true},
 		{"id":"external/chat","provider":"external","endpoint":"chat"},
 		{"id":"near/embedding","provider":"near","endpoint":"embeddings"},
 		{"id":"typesafe/decision","provider":"external","endpoint":"systemone"},
@@ -98,6 +98,10 @@ func TestSelectedModels(t *testing.T) {
 	ephemeral := chatMode{E2EE: true, ModelKeyMode: "ephemeral"}.selectModels(t, chat)
 	if len(chat) != 3 || len(encrypted) != 2 || !encrypted[0].AMD {
 		t.Fatalf("unexpected Chat selection: all=%v encrypted=%v", chat, encrypted)
+	}
+	pq := chatMode{receiptMode: receiptMode{Algo: nearai.MLDSA65}}.selectModels(t, chat)
+	if len(pq) != 1 || pq[0].ID != "near/process" {
+		t.Fatalf("unexpected PQ selection: %v", pq)
 	}
 	if len(ephemeral) != 1 || ephemeral[0].ID != "near/process" {
 		t.Fatalf("unexpected ephemeral selection: %v", ephemeral)
@@ -217,7 +221,7 @@ func TestReceiptRetry(t *testing.T) {
 
 func assertEvidence(t *testing.T, m liveModel, mode chatMode, reports []nearai.VerifiedAttestation) {
 	t.Helper()
-	if m.Provider != "near" {
+	if !mode.expectsModel(m) {
 		if len(reports) != 0 {
 			t.Fatal("expected Gateway-only verification")
 		}
@@ -225,6 +229,9 @@ func assertEvidence(t *testing.T, m liveModel, mode chatMode, reports []nearai.V
 	}
 	if len(reports) == 0 {
 		t.Fatal("expected NEAR model evidence")
+	}
+	if mode.isPQ() && len(reports) != 1 {
+		t.Fatal("expected evidence for the selected post-quantum model key")
 	}
 	for _, a := range reports {
 		if a.GPUEvidence != "verified" {
@@ -236,7 +243,10 @@ func assertEvidence(t *testing.T, m liveModel, mode chatMode, reports []nearai.V
 				t.Fatal("expected a verified 48-byte AMD SEV-SNP launch measurement")
 			}
 		}
-		if mode.ModelKeyMode == "ephemeral" {
+		if mode.isPQ() && (a.Report.EncryptionPublicKey == "" || a.ModelKeyID == "") {
+			t.Fatal("missing attested X-Wing key or model key ID")
+		}
+		if mode.usesEphemeralKey() {
 			if a.Report.KeyMode != "ephemeral" || a.Report.ModelName != m.ID ||
 				a.Signer.SigningAlgo != mode.Algo || a.SigningPublicKey == "" {
 				t.Fatal("expected a verified ephemeral key for the requested model and algorithm")
@@ -280,6 +290,19 @@ type chatMode struct {
 	ModelKeyMode string `json:"model_key_mode"`
 	VerifyFirst  bool   `json:"verify_first"`
 }
+
+func (m chatMode) isPQ() bool {
+	return m.Algo == nearai.MLDSA65 || m.Algo == nearai.MLDSA87
+}
+
+func (m chatMode) usesEphemeralKey() bool {
+	return m.ModelKeyMode == "ephemeral" || (m.isPQ() && m.E2EE)
+}
+
+func (m chatMode) expectsModel(model liveModel) bool {
+	return model.Provider == "near" && (!m.isPQ() || m.E2EE)
+}
+
 type liveCases struct {
 	GoldenMeasurements struct {
 		BaseURL string `json:"base_url"`
@@ -332,7 +355,7 @@ func integrated(t *testing.T, mode chatMode, models []liveModel) {
 				ModelKeyMode:  mode.ModelKeyMode,
 				OHTTP:         ohttp,
 				ModelVerification: nearai.ModelVerificationOptions{
-					Policy: nearai.ModelVerificationPolicy{RequireGPUEvidence: m.Provider == "near"},
+					Policy: nearai.ModelVerificationPolicy{RequireGPUEvidence: mode.expectsModel(m)},
 				},
 			})
 			if err != nil {
@@ -352,11 +375,17 @@ func integrated(t *testing.T, mode chatMode, models []liveModel) {
 				}
 				id := chatCompletionID(t, ctx, client, m.ID, stream)
 				var receipt nearai.VerifiedCompletionResult
-				if err = retryReceipt(ctx, func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }); err != nil {
+				check := func() error { var e error; receipt, e = client.VerifyResponse(ctx, id); return e }
+				if mode.isPQ() && e2ee {
+					err = check()
+				} else {
+					err = retryReceipt(ctx, check)
+				}
+				if err != nil {
 					t.Fatal(err)
 				}
-				if !stream {
-					if !mode.VerifyFirst {
+				if !stream || mode.usesEphemeralKey() {
+					if !mode.VerifyFirst || mode.usesEphemeralKey() {
 						verified, err = client.VerifyDeployment(ctx, m.ID)
 						if err != nil {
 							t.Fatal(err)
@@ -364,6 +393,9 @@ func integrated(t *testing.T, mode chatMode, models []liveModel) {
 					}
 					if verified.Gateway == nil || verified.Gateway.SPKIFingerprint == "" {
 						t.Fatal("missing attested Gateway TLS binding")
+					}
+					if mode.isPQ() && (verified.Gateway.Signer.SigningAlgo != algo || verified.Gateway.SigningPublicKey == "") {
+						t.Fatal("expected an attested Gateway key for the requested ML-DSA algorithm")
 					}
 					assertEvidence(t, m, mode, verified.Models)
 					again, err := client.VerifyDeployment(ctx, m.ID)
@@ -378,10 +410,10 @@ func integrated(t *testing.T, mode chatMode, models []liveModel) {
 				if receipt.ID != id || receipt.Signature.Signer.SigningAlgo != algo {
 					t.Fatal("wrong receipt ID or algorithm")
 				}
-				if (version == 0 || version == nearai.E2EEVersion4 || (index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)) && receipt.SignatureKind != "provider_tee" {
+				if mode.expectsModel(m) && (version == 0 || version == nearai.E2EEVersion4 || (index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)) && receipt.SignatureKind != "provider_tee" {
 					t.Fatal("expected model-signed receipt")
 				}
-				if m.Provider != "near" && receipt.SignatureKind != "gateway" {
+				if !mode.expectsModel(m) && receipt.SignatureKind != "gateway" {
 					t.Fatal("expected Gateway receipt")
 				}
 				if receipt.SignatureKind == "provider_tee" {

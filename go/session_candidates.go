@@ -13,16 +13,22 @@ func (o InferenceOptions) requiresModelEvidence() bool {
 }
 
 func (c *inference) collectModels(ctx context.Context, model string, s *session) error {
-	metadata, err := s.api.modelAttestationCapabilities(ctx, model)
-	if err != nil {
-		return err
-	}
 	o := c.options
-	if !SupportsNearModelAttestation(metadata) {
-		if o.requiresModelEvidence() {
-			return failure("policy.model_attestation_required", nil)
+	if o.SigningAlgo.isMLDSA() {
+		if o.ModelKeyMode == "" {
+			return nil
 		}
-		return nil
+	} else {
+		metadata, err := s.api.modelAttestationCapabilities(ctx, model)
+		if err != nil {
+			return err
+		}
+		if !SupportsNearModelAttestation(metadata) {
+			if o.requiresModelEvidence() {
+				return failure("policy.model_attestation_required", nil)
+			}
+			return nil
+		}
 	}
 	fetched, err := s.api.fetchModelAttestations(ctx, model, ModelAttestationFetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
 	if err != nil {
@@ -66,14 +72,21 @@ func (o InferenceOptions) verifyCandidate(ctx context.Context, model string, rep
 	return verified, nil
 }
 
+func (a *VerifiedAttestation) routingKey() string {
+	if a.Signer.SigningAlgo.isMLDSA() {
+		return a.ModelKeyID
+	}
+	return a.SigningPublicKey
+}
+
 func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int) *VerifiedAttestation {
 	var eligible []*VerifiedAttestation
 	for i := range s.result.Models {
 		candidate := &s.result.Models[i]
-		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
+		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.routingKey() == "" {
 			continue
 		}
-		if slices.Contains(s.retiredKeys, candidate.SigningPublicKey) {
+		if slices.Contains(s.retiredKeys, candidate.routingKey()) {
 			continue
 		}
 		eligible = append(eligible, candidate)
@@ -91,11 +104,11 @@ func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int
 func (c *inference) rejectKey(model string, s *session) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.sessions[model] != s || s.selected == nil {
+	if current := c.sessions[model]; current == nil || current.selected != s.selected || s.selected == nil {
 		return
 	}
 	next := *s
-	next.retiredKeys = append(append([]string(nil), s.retiredKeys...), s.selected.SigningPublicKey)
+	next.retiredKeys = append(append([]string(nil), s.retiredKeys...), s.selected.routingKey())
 	next.selected = selectModelAttestation(&next, c.options, rand.IntN)
 	if next.selected == nil {
 		delete(c.sessions, model)

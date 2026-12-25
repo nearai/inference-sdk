@@ -1,3 +1,4 @@
+import type { SigningAlgo } from '../types/attestation-common';
 import type { DeploymentEvidence } from '../types/inference-client';
 import type { TcbStatus } from '../types/verification';
 
@@ -336,7 +337,7 @@ export type VerificationFailure =
     }
   | {
       code: 'signature.invalid';
-      details: { signingAlgo: 'ecdsa' | 'ed25519' };
+      details: { signingAlgo: SigningAlgo };
     }
   | {
       code: 'signature.signer_mismatch';

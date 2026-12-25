@@ -57,7 +57,7 @@ to fetch the signature and check the receipt.
 | --- | --- |
 | Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
 | [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. [Supply a verifier](./docs/verification-guide.md#golden-measurements) to check signed deployments. |
-| Signing algorithm | Ed25519. Set `signing_algo: SigningAlgo::Ecdsa` for ECDSA. |
+| Signing algorithm | Ed25519. Select ECDSA or [ML-DSA-65 and ML-DSA-87](./docs/verification-guide.md#ml-dsa-and-x-wing) with `signing_algo`. |
 | E2EE | Off. Set `e2ee: true` for supported Chat and Embeddings models. |
 | Oblivious HTTP (OHTTP) | Off. Set `ohttp: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
 

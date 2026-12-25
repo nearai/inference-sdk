@@ -72,7 +72,7 @@ pub async fn verify_model_attestation<'a>(
     verify_reported_nonce(&model.nonce, &client_binding.nonce, "attestation_nonce")?;
     let signer = validate_signing_identity(&model.signer)?;
     let hardware = verify_model_hardware(attestation, common_policy.as_ref(), cpu).await?;
-    let verified_key =
+    let (verified_key, model_key_id) =
         verify_model_binding(attestation, client_binding, &signer, &hardware.report_data)?;
     let manager = if let Some((manager, verifier)) = manager_report.zip(manager_verifier) {
         Some(
@@ -114,6 +114,7 @@ pub async fn verify_model_attestation<'a>(
     Ok(VerifiedModelAttestation {
         report: std::sync::Arc::new(attestation.clone()),
         signing_public_key: verified_key,
+        model_key_id,
         evidence,
         gpu_evidence,
     })
@@ -124,7 +125,7 @@ fn verify_model_binding(
     client_binding: &ModelClientBinding,
     signer: &crate::SigningIdentity,
     report_data: &[u8],
-) -> Result<Option<String>, VerificationError> {
+) -> Result<(Option<String>, Option<String>), VerificationError> {
     verify_report_data_claim(attestation.reported_quote_data.as_deref(), report_data)?;
     let verified_key = verify_signing_public_key(attestation)?;
     if client_binding.key_mode == Some(crate::ModelKeyMode::Ephemeral) {
@@ -142,6 +143,16 @@ fn verify_model_binding(
         {
             return Err(model_key_mismatch());
         }
+        if let Some(profile) = algo.pq_profile() {
+            let keys = profile.verify_model_keys(
+                attestation,
+                name,
+                &client_binding.nonce,
+                None,
+                report_data,
+            )?;
+            return Ok((verified_key, Some(keys.pin())));
+        }
         verify_ephemeral_model_binding(
             report_data,
             &client_binding.nonce,
@@ -150,12 +161,18 @@ fn verify_model_binding(
             algo,
         )?;
     } else {
-        if attestation.key_mode.is_some() {
+        if attestation.key_mode.is_some()
+            || signer.signing_algo.pq_profile().is_some()
+            || client_binding
+                .signing_algo
+                .and_then(crate::SigningAlgo::pq_profile)
+                .is_some()
+        {
             return Err(model_key_mismatch());
         }
         verify_report_data_binding(report_data, &client_binding.nonce, &signer.signing_address)?;
     }
-    Ok(verified_key)
+    Ok((verified_key, None))
 }
 
 async fn verify_gpu_evidence(
@@ -190,6 +207,7 @@ fn verify_signing_public_key(
     let signer = &attestation.evidence.signer;
     let address = decode_hex(&signer.signing_address).map_err(|_| model_key_mismatch())?;
     let matches = match signer.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => sha2::Sha512::digest(&key)[..] == address,
         SigningAlgo::Ed25519 => key.len() == 32 && key == address,
         SigningAlgo::Ecdsa => {
             if key.len() == 65 && key[0] == 4 {

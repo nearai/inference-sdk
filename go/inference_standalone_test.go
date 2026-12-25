@@ -474,3 +474,27 @@ func TestSelectedKeyModeAppliesToStandaloneAndPrepare(t *testing.T) {
 		t.Fatal("invalid mode reached inference")
 	}
 }
+
+func TestStandaloneUnpinnedClassicalAlgorithmFromEvidence(t *testing.T) {
+	f := newFakeCloud(t)
+	f.useECDSA()
+	options := testDeploymentOptions(f.options())
+	options.SigningAlgo = ECDSA
+	deployment, err := VerifyDeployment(t.Context(), "canonical/model", options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := ChatCompletionOptions{ClientOptions: options.ClientOptions, Receipt: NewResponseReceipt()}
+	result, err := NewChatCompletion(t.Context(), typedChatRequest(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verify := VerifyResponseOptions{ClientOptions: options.ClientOptions, Gateway: deployment.Gateway}
+	checkStandaloneReceipt(t, o.Receipt, verify, result.ID)
+	verify.Gateway.Signer.SigningAlgo = MLDSA65
+	_, err = VerifyResponse(t.Context(), o.Receipt, verify)
+	requireCode(t, err, "signature.signer_mismatch")
+	if f.signatureCalls.Load() != 1 {
+		t.Fatal("looked up a PQ signature without opting in")
+	}
+}

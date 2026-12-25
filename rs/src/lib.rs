@@ -11,6 +11,7 @@ mod golden;
 mod hardware;
 mod inference;
 mod inference_client;
+mod pq;
 mod receipts;
 mod session;
 mod transport;
@@ -27,6 +28,7 @@ pub use inference::{
     GatewayVerificationPolicy, InferenceClientOptions, InferenceResponse, MessageOptions,
     MessagesStream, ModelKey, ModelVerificationOptions, ModelVerificationPolicy, RequestOptions,
     ResponseOptions, ResponsesStream, SystemOneOptions, VerifyDeploymentOptions, VerifyOptions,
+    XWingKey,
 };
 pub use inference_client::InferenceClient;
 pub use receipts::{
@@ -59,7 +61,7 @@ pub use golden::{
 pub use hardware::*;
 pub use receipts::{
     verify_gateway_response, verify_model_response, CompletionSignature, CompletionSignatureKind,
-    SigningAlgo, SigningIdentity,
+    GatewayReceipt, ModelReceipt, SigningAlgo, SigningIdentity,
 };
 
 // Transport and encryption

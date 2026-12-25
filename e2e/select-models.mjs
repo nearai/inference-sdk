@@ -36,9 +36,12 @@ async function main() {
   const endpoints = ['chat', 'responses', 'messages', 'embeddings', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
-      .map(({ id, provider, amd, ephemeral }) =>
-        endpoint === 'chat' ? { id, provider, endpoint, amd, ephemeral } : { id, provider, endpoint },
-      ),
+      .map(({ id, provider, amd, ephemeral, pq }) => {
+        if (endpoint !== 'chat') return { id, provider, endpoint };
+        const chat = { id, provider, endpoint, amd, ephemeral };
+        if (provider === 'near' && pq === true) chat.pq = true;
+        return chat;
+      }),
   );
   const catalog = new Map(models.map(model => [model.modelId, model]));
   for (const { id, provider, endpoint } of selected) {

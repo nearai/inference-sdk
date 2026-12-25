@@ -31,8 +31,15 @@ const CHAT_REQUEST = {
   max_completion_tokens: 1024,
 } satisfies openai.OpenAI.ChatCompletionCreateParamsNonStreaming;
 
-for (const { id: model, provider, amd, ephemeral } of MODELS) {
+assert.ok(
+  MODELS.some((m) => m.pq && m.provider === 'near'),
+  'Expected a NEAR Chat model for PQ',
+);
+for (const { id: model, provider, amd, ephemeral, pq } of MODELS) {
   for (const mode of cases.chat) {
+    const postQuantum = mode.signing_algo.startsWith('ml-dsa-');
+    if (postQuantum && (!pq || provider !== 'near')) continue;
+    const expectsModel = provider === 'near' && (!postQuantum || mode.e2ee);
     if (mode.e2ee && provider !== 'near') continue;
     if (mode.model_key_mode && !ephemeral) continue;
     test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
@@ -42,8 +49,7 @@ for (const { id: model, provider, amd, ephemeral } of MODELS) {
         maxRetries: 2,
         e2ee: mode.e2ee,
         modelKeyMode: mode.model_key_mode,
-        modelVerification:
-          provider === 'near' ? NEAR_MODEL_VERIFICATION : undefined,
+        modelVerification: expectsModel ? NEAR_MODEL_VERIFICATION : undefined,
         ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }
@@ -53,22 +59,22 @@ for (const { id: model, provider, amd, ephemeral } of MODELS) {
         inferenceClient,
         verifyFirst: mode.verify_first,
         amd,
-        modelKeyMode: mode.model_key_mode,
-        expectsModel: provider === 'near',
+        modelKeyMode:
+          postQuantum && mode.e2ee ? 'ephemeral' : mode.model_key_mode,
+        expectsModel,
         tlsBinding: 'attested',
         model,
         signingAlgo: mode.signing_algo,
         streaming: provider !== 'chutes',
-        expectedSignatureKind:
-          provider !== 'near'
-            ? 'gateway'
-            : (mode.version ?? 4) === 4 ||
-                (model === MODEL &&
-                  mode.e2ee &&
-                  mode.signing_algo === 'ed25519' &&
-                  !mode.ohttp)
-              ? 'provider_tee'
-              : undefined,
+        expectedSignatureKind: !expectsModel
+          ? 'gateway'
+          : (mode.version ?? 4) === 4 ||
+              (model === MODEL &&
+                mode.e2ee &&
+                mode.signing_algo === 'ed25519' &&
+                !mode.ohttp)
+            ? 'provider_tee'
+            : undefined,
       });
     });
   }
@@ -136,13 +142,27 @@ async function verifyClientCompletions({
   assert.ok(completion.id);
   assert.equal(completion.choices[0]?.finish_reason, 'stop');
   assert.ok(completion.choices[0]?.message.content?.trim());
-  const verified = await retryReceipt(() =>
-    inferenceClient.verifyResponse(completion.id),
-  );
+  const verify = (id: string) => {
+    const lookup = () => inferenceClient.verifyResponse(id);
+    return signingAlgo.startsWith('ml-dsa-') && modelKeyMode === 'ephemeral'
+      ? lookup()
+      : retryReceipt(lookup);
+  };
+  const verified = await verify(completion.id);
   const deployment =
-    explicit ?? (await inferenceClient.verifyDeployment(model));
+    (modelKeyMode ? undefined : explicit) ??
+    (await inferenceClient.verifyDeployment(model));
   assert.equal(deployment.gateway.tlsBinding.kind, tlsBinding);
   assert.equal(deployment.models.length > 0, expectsModel);
+  if (signingAlgo.startsWith('ml-dsa-')) {
+    assert.equal(deployment.gateway.signer.signingAlgo, signingAlgo);
+    assert.ok(deployment.gateway.report.signingPublicKey);
+    if (expectsModel) {
+      assert.equal(deployment.models.length, 1);
+      assert.ok(deployment.models[0].modelKeyId);
+      assert.ok(deployment.models[0].report.encryptionPublicKey);
+    }
+  }
   for (const report of deployment.models) {
     assert.equal(report.gpuEvidence, 'verified');
     if (amd) {
@@ -179,8 +199,10 @@ async function verifyClientCompletions({
   let content = '';
   let finishReason: string | undefined;
   for await (const chunk of stream) {
-    if (completionId !== undefined) assert.equal(chunk.id, completionId);
-    completionId = chunk.id;
+    if (chunk.id) {
+      if (completionId !== undefined) assert.equal(chunk.id, completionId);
+      completionId = chunk.id;
+    }
     content += chunk.choices[0]?.delta.content ?? '';
     const reason = chunk.choices[0]?.finish_reason;
     if (reason != null) finishReason = reason;
@@ -189,16 +211,18 @@ async function verifyClientCompletions({
   assert.equal(finishReason, 'stop', 'SSE must complete without truncation');
   assert.ok(content.trim(), 'Expected non-empty Chat content');
   const streamedId = completionId;
-  const verifiedStream = await retryReceipt(() =>
-    inferenceClient.verifyResponse(streamedId),
-  );
+  const verifiedStream = await verify(streamedId);
   assert.deepEqual(
     await inferenceClient.verifyResponse(streamedId),
     verifiedStream,
   );
   assert.equal(verifiedStream.id, streamedId);
   assert.equal(verifiedStream.signature.signer.signingAlgo, signingAlgo);
-  assertReceiptEvidence(verifiedStream, deployment, modelKeyMode);
+  assertReceiptEvidence(
+    verifiedStream,
+    modelKeyMode ? await inferenceClient.verifyDeployment(model) : deployment,
+    modelKeyMode,
+  );
   if (expectedSignatureKind) {
     assert.equal(verifiedStream.signature.kind, expectedSignatureKind);
   }

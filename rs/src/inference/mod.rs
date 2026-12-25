@@ -10,7 +10,7 @@ mod request;
 mod standalone;
 pub(crate) mod systemone;
 
-pub use model_key::ModelKey;
+pub use model_key::{ModelKey, XWingKey};
 pub use options::*;
 pub use standalone::*;
 
@@ -84,12 +84,13 @@ pub(crate) struct Inference {
 enum Route {
     Client(Arc<Sessions>),
     Standalone {
-        transport: crate::transport::Transport,
+        transport: Box<crate::transport::Transport>,
         model_key: Option<ModelKey>,
     },
 }
 
 struct SendOptions {
+    signing_algo: Option<SigningAlgo>,
     route: Route,
     base_url: String,
     headers: HeaderMap,
@@ -101,6 +102,12 @@ struct SendOptions {
 }
 
 impl SendOptions {
+    fn is_pq(&self) -> bool {
+        self.signing_algo
+            .and_then(SigningAlgo::pq_profile)
+            .is_some()
+    }
+
     fn uses_ephemeral_model_key(&self) -> bool {
         self.model_key_mode == Some(ModelKeyMode::Ephemeral)
     }
@@ -113,6 +120,7 @@ impl Inference {
             receipts: Receipts::new(options.response_cache_ttl),
             options: Arc::new(SendOptions {
                 route: Route::Client(sessions),
+                signing_algo: Some(options.signing_algo),
                 base_url: options.base_url.clone(),
                 headers: options.headers.clone(),
                 max_retries: options.max_retries,

@@ -28,12 +28,14 @@ export function validateApiSigningAddress({
     );
   }
   const allowedLengths =
-    signingAlgo === undefined ? [20, 32] : [signingAddressBytes[signingAlgo]];
+    signingAlgo === undefined
+      ? [20, 32, 64]
+      : [signingAddressBytes[signingAlgo]];
   if (!allowedLengths.includes(address.length)) {
     const expected =
       allowedLengths.length === 1
         ? `${allowedLengths[0]}-byte hexadecimal signing address`
-        : '20- or 32-byte hexadecimal signing address';
+        : '20-, 32- or 64-byte hexadecimal signing address';
     throw invalidInput({
       field,
       reason: 'wrong_length',

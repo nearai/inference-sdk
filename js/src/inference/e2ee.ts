@@ -6,14 +6,14 @@ import { Buffer } from 'buffer';
 import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
+import type { ClassicalSigningAlgo as SigningAlgo } from '../algorithms';
 import { classicalKeys } from '../algorithms';
-import type { SigningAlgo } from '../types/attestation-common';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 import {
   canonicalPublicKeyBytes,
   ECDSA_PUBLIC_KEY_BYTES,
-  type ModelKey,
+  type ClassicalModelKey as ModelKey,
   toEcdsaPublicKey,
   toX25519PublicKey,
 } from './model-key';

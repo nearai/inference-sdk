@@ -1,3 +1,4 @@
+mod pq;
 use super::*;
 use crate::inference::e2ee::{
     encrypt_symmetric, prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_version,
@@ -10,6 +11,7 @@ use sha2::{Digest, Sha512};
 fn response_key_from_secret(algo: SigningAlgo, secret_hex: &str) -> ResponseKey {
     let seed: [u8; 32] = hex::decode(secret_hex).unwrap().try_into().unwrap();
     match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
         SigningAlgo::Ecdsa => ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap()),
         SigningAlgo::Ed25519 => {
             let hash = Sha512::digest(seed);
@@ -269,6 +271,7 @@ async fn prepare_v4_round_trip_and_malicious_responses() {
         let model_priv =
             response_key_from_secret(algo, suite["model_private_key_hex"].as_str().unwrap());
         let model = ModelKey {
+            xwing: None,
             key_mode: None,
             signing_algo: algo,
             public_key: suite["model_public_key_hex"].as_str().unwrap().to_owned(),

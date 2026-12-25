@@ -8,6 +8,8 @@ mod fixture;
 mod legacy;
 #[path = "inference/messages.rs"]
 mod messages;
+#[path = "inference/pq.rs"]
+mod pq;
 #[path = "inference/receipts.rs"]
 mod receipts;
 #[path = "inference/responses.rs"]
@@ -1662,6 +1664,7 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
     .await
     .unwrap();
     let key = ModelKey {
+        xwing: None,
         key_mode: None,
         signing_algo: SigningAlgo::Ed25519,
         public_key: verified.signing_public_key.unwrap(),
@@ -1704,6 +1707,7 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
         .unwrap();
     for encoded in [public.to_owned(), format!("04{public}")] {
         let key = ModelKey {
+            xwing: None,
             key_mode: None,
             signing_algo: SigningAlgo::Ecdsa,
             public_key: encoded,

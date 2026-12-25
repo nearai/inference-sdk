@@ -1,3 +1,4 @@
+import { isPqAlgorithm } from '../algorithms';
 import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import { captureCompletion } from '../receipts/capture';
 import { removeE2eeHeaders } from '../transport/headers';
@@ -45,7 +46,7 @@ export async function parseJsonRequest(
     throw invalidInput({
       field: 'e2ee',
       reason: 'unsupported_value',
-      expected: 'field-level E2EE disabled for Responses and Messages',
+      expected: 'an endpoint supporting model E2EE',
     });
   }
   const decoded = await decodeInferenceRequest({ request });
@@ -79,6 +80,8 @@ export async function parseJsonRequest(
       plain.set(NO_ALIASING_HEADER, 'true');
       removeE2eeHeaders(plain);
       protocol.headers?.(plain, config.cloud.request.defaultHeaders);
+      if (isPqAlgorithm(config.signingAlgo))
+        plain.set('x-signing-algo', config.signingAlgo);
       if (modelKey) plain.set('x-model-pub-key', modelKey.publicKey);
       return {
         request: new Request(request, {

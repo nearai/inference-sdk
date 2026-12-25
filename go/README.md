@@ -87,7 +87,7 @@ and checks the receipt.
 | --- | --- |
 | Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
 | [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. Set `InferenceOptions.GoldenMeasurements` to a verifier from `nearai.CreateDefaultGoldenMeasurementsVerifier()`. |
-| Signing algorithm | Ed25519. Use `SigningAlgo: nearai.ECDSA` for ECDSA. |
+| Signing algorithm | Ed25519. Set `SigningAlgo` to `nearai.ECDSA`, `nearai.MLDSA65` or `nearai.MLDSA87` to opt in. |
 | E2EE | Off. Set `E2EE: true` for supported Chat and Embeddings models. |
 | Oblivious HTTP (OHTTP) | Off. Set `OHTTP: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
 
@@ -95,6 +95,10 @@ To inspect a deployment without sending a prompt, call
 `client.VerifyDeployment(ctx, model)`. For models without NEAR model attestation,
 the SDK verifies only the Gateway by default. E2EE, Golden Measurements
 and model policies require verified model evidence.
+
+[ML-DSA](./docs/verification-guide.md#post-quantum-signatures-and-encryption)
+uses Gateway signatures for plaintext requests. With `E2EE: true`, the SDK
+uses X-Wing encryption and requires a signature from the selected model.
 
 ## Documentation
 

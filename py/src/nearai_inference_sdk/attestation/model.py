@@ -16,7 +16,7 @@ from ..hardware.nvidia import (
     decode_nvidia_payload_nonce,
     local_gpu_verifier,
 )
-from ..types.attestation_common import CLASSICAL_ALGORITHMS, SigningAlgo
+from ..types.attestation_common import CLASSICAL_ALGORITHMS, ClassicalSigningAlgo, is_pq
 from ..types.attestation_model import ModelAttestation
 from ..types.collateral import ModelCollateral
 from ..types.verification import (
@@ -63,7 +63,7 @@ async def verify_model_attestation(
     data, status, advisories, measurements, boot = await verify_model_hardware(
         attestation, policy, cpu
     )
-    key = _verify_model_binding(attestation, client_binding, data)
+    key, pin = _verify_model_binding(attestation, client_binding, data)
     manager = None
     if manager_report is not None and manager_verifier is not None:
         manager = await verify_compose_manager_attestation(
@@ -91,6 +91,7 @@ async def verify_model_attestation(
         report=attestation,
         gpu_evidence=gpu_evidence,
         signing_public_key=key,
+        model_key_id=pin,
         signer=signer,
         boot_measurements=boot,
         tcb_status=status,
@@ -140,10 +141,14 @@ def _model_verifiers(
 
 def _verify_model_binding(
     attestation: ModelAttestation, client_binding: ModelClientBinding, data: bytes
-) -> str | None:
+) -> tuple[str | None, str | None]:
     nonce = client_binding.nonce
     signer = attestation.signer
     verify_report_data_claim(attestation.reported_quote_data, data)
+    if is_pq(signer.signing_algo):
+        from .pq_model import verify_model_keys
+
+        return verify_model_keys(attestation, client_binding, data)
     key = _verify_signing_public_key(attestation)
     if client_binding.ephemeral_model is None:
         if attestation.key_mode is not None:
@@ -165,7 +170,7 @@ def _verify_model_binding(
             client_binding.ephemeral_model,
             signer.signing_algo,
         )
-    return key
+    return key, None
 
 
 def verify_ephemeral_model_report_data(
@@ -173,7 +178,7 @@ def verify_ephemeral_model_report_data(
     nonce: str,
     public_key: str,
     model: str,
-    signing_algo: SigningAlgo = 'ed25519',
+    signing_algo: ClassicalSigningAlgo = 'ed25519',
 ) -> None:
     verify_quote_report_data_nonce(report_data, nonce)
     if signing_algo not in CLASSICAL_ALGORITHMS:

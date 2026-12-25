@@ -1,7 +1,7 @@
-import type { ClassicalSigningAlgo } from '../algorithms';
+import type { ClassicalSigningAlgo, PqSigningAlgo } from '../algorithms';
 
 /** Signing algorithms exposed by NEAR AI Cloud. */
-export type SigningAlgo = ClassicalSigningAlgo;
+export type SigningAlgo = ClassicalSigningAlgo | PqSigningAlgo;
 
 /** Public identity of the key that signs a completion or attestation. */
 export type SigningIdentity = {

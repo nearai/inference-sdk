@@ -117,7 +117,7 @@ type ModelKeyOptions = {
 export type E2eeOptions = ModelKeyOptions & {
   /**
    * Encrypt Chat or Embeddings payloads to the model key.
-   * Embeddings require v4 with the default model key.
+   * Embeddings require v4. ML-DSA selects an ephemeral key automatically.
    * Defaults to `false`.
    * Clients select a verified key. Standalone calls require an explicit modelKey.
    */

@@ -2,6 +2,7 @@ package nearai
 
 import (
 	"bytes"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -42,13 +43,17 @@ func (x *exchange) send() (*http.Response, error) {
 	response, err := x.transport.RoundTrip(x.wire.WithContext(ctx))
 	if err != nil {
 		release()
+		var sdk *Error
+		if x.session != nil && errors.As(err, &sdk) && sdk.Code == "binding.spki_fingerprint_mismatch" {
+			x.client.invalidateSession(x.input.model, x.session)
+		}
 		if x.input.endpoint == systemOneEndpoint {
 			return nil, decisionTransportError("request", err)
 		}
 		return nil, classifySendError(err)
 	}
 	response.Body = &cancelBody{ReadCloser: response.Body, cancel: release}
-	if x.session != nil && x.client.options.ModelKeyMode == "ephemeral" {
+	if x.client.options.ModelKeyMode == "ephemeral" && (x.session != nil || x.client.options.SigningAlgo.isMLDSA()) {
 		return x.client.checkRejectedKey(x.input.model, x.session, response)
 	}
 	return response, nil
@@ -65,8 +70,16 @@ func (x *exchange) receive(res *http.Response) (*http.Response, error) {
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return res, nil
 	}
-	if x.input.endpoint == embeddingsEndpoint {
-		return x.receiveEmbeddings(res)
+	if x.encryption != nil && x.encryption.pq != nil {
+		res.Body = http.MaxBytesReader(nil, res.Body, 64<<20)
+	}
+	if x.input.endpoint.headerReceipt {
+		media := mediaTypeEssence(res.Header.Get("Content-Type"))
+		if media == "text/event-stream" || x.input.endpoint == embeddingsEndpoint && media != "application/json" {
+			res.Body.Close()
+			return nil, detail("api.invalid_response", "path", x.input.endpoint.path)
+		}
+		return x.receiveJSON(res)
 	}
 	return x.captureCompletion(res)
 }
@@ -79,6 +92,10 @@ func (c *inference) checkRejectedKey(model string, s *session, res *http.Respons
 			res.Body.Close()
 			return nil, err
 		}
+		// Inspect only bounded, complete PQ refusal bodies.
+		if c.options.SigningAlgo.isMLDSA() {
+			res.Body = http.MaxBytesReader(nil, res.Body, 64<<10)
+		}
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil {
@@ -88,8 +105,20 @@ func (c *inference) checkRejectedKey(model string, s *session, res *http.Respons
 			}
 			return nil, err
 		}
-		switch keyRejectionCode(body) {
-		case staleModelKeyCode, "ephemeral_replica_unavailable":
+		code := keyRejectionCode(body)
+		rejected := code == staleModelKeyCode || code == "ephemeral_replica_unavailable"
+		if c.options.SigningAlgo.isMLDSA() {
+			rejected = res.StatusCode == http.StatusConflict && code == staleModelKeyCode ||
+				res.StatusCode != http.StatusConflict && code == "ephemeral_replica_unavailable"
+			if rejected {
+				// Retire a rejected PQ key for the next call without replaying this one.
+				if res.Header == nil {
+					res.Header = make(http.Header)
+				}
+				res.Header.Set("X-Should-Retry", "false")
+			}
+		}
+		if rejected && s != nil {
 			c.rejectKey(model, s)
 		}
 		res.Body = io.NopCloser(bytes.NewReader(body))

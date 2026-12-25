@@ -78,6 +78,12 @@ func VerifyResponse(ctx context.Context, receipt *ResponseReceipt, o VerifyRespo
 	if o.Gateway == nil || o.Gateway.Signer.SigningAlgo == "" {
 		return VerifiedCompletionResult{}, detail("api.invalid_input", "field", "Gateway")
 	}
+	// Legacy unpinned requests leave the classical algorithm to the
+	// caller's Gateway evidence. ML-DSA must be selected at send time.
+	algo := o.Gateway.Signer.SigningAlgo
+	if capture.algo != algo && (capture.algo != "" || algo.isMLDSA()) {
+		return VerifiedCompletionResult{}, failure("signature.signer_mismatch", nil)
+	}
 	var signature CompletionSignature
 	if o.Signature != nil {
 		signature = *o.Signature
@@ -90,7 +96,7 @@ func VerifyResponse(ctx context.Context, receipt *ResponseReceipt, o VerifyRespo
 			return VerifiedCompletionResult{}, err
 		}
 		api.maxRetries = o.MaxRetries
-		signature, err = api.fetchCompletionSignature(ctx, id, o.Gateway.Signer.SigningAlgo)
+		signature, err = capture.fetchSignature(ctx, api, id, o.Gateway.Signer.SigningAlgo)
 		if err != nil {
 			return VerifiedCompletionResult{}, err
 		}
@@ -103,7 +109,7 @@ func VerifyResponse(ctx context.Context, receipt *ResponseReceipt, o VerifyRespo
 	if !binding.requireGatewaySigner {
 		binding.reports, binding.selected = capture.modelReports(o.Models)
 	}
-	result, err := binding.verify(id, capture.request, capture.response, signature)
+	result, err := binding.verify(id, capture, signature)
 	return result.clone(), err
 }
 
@@ -116,6 +122,10 @@ func (r *responseCapture) modelReports(models []VerifiedAttestation) ([]Verified
 	}
 	var matches []VerifiedAttestation
 	for _, report := range models {
+		if key.SigningAlgo.isMLDSA() && (!sameHex(report.Report.EncryptionPublicKey, key.EncryptionPublicKey) ||
+			key.ModelKeyID != "" && report.ModelKeyID != key.ModelKeyID) {
+			continue
+		}
 		if report.Signer.SigningAlgo == key.SigningAlgo && report.Report.KeyMode == r.modelKeyMode &&
 			sameHex(report.SigningPublicKey, key.PublicKey) {
 			matches = append(matches, report)

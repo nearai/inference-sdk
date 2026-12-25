@@ -8,7 +8,7 @@ from typing import Literal
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl import bindings
 
-from ..types.attestation_common import ClassicalSigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo, PqSigningAlgo, is_pq
 from ..utils.common import hex_to_bytes
 from ..utils.errors import api_failure, verification_failure
 
@@ -22,10 +22,28 @@ class ModelKey:
     key_mode: Literal['standard', 'ephemeral'] | None = None
 
 
+@dataclass(frozen=True, kw_only=True)
+class PqModelKey:
+    """An ephemeral ML-DSA signing key and X-Wing encryption key from one report."""
+
+    signing_algo: PqSigningAlgo
+    public_key: str
+    encryption_public_key: str
+    model_key_id: str
+    key_mode: Literal['ephemeral'] = 'ephemeral'
+
+
+type RoutingKey = ModelKey | PqModelKey
+
+
 def resolve_key_mode(
-    key: ModelKey, explicit: Literal['ephemeral'] | None, field: str = 'key_mode'
+    key: RoutingKey, explicit: Literal['ephemeral'] | None, field: str = 'key_mode'
 ) -> Literal['ephemeral'] | None:
     """A manual key may omit the mode. A verified key fixes it at selection."""
+    if isinstance(key, PqModelKey) and (
+        key.key_mode != 'ephemeral' or not is_pq(key.signing_algo)
+    ):
+        raise verification_failure('e2ee.model_public_key_invalid')
     if key.key_mode not in (None, 'standard', 'ephemeral') or (
         explicit is not None and (explicit != 'ephemeral' or key.key_mode == 'standard')
     ):
@@ -37,6 +55,8 @@ def resolve_key_mode(
 
 def canonical_public_key_bytes(key: ModelKey) -> bytes:
     """Validate the key and include the uncompressed point prefix for ECDSA."""
+    if is_pq(key.signing_algo):
+        raise verification_failure('e2ee.model_public_key_invalid')
     public = hex_to_bytes(key.public_key, 'replyPublicKey')
     if key.signing_algo == 'ecdsa':
         if len(public) == 64:

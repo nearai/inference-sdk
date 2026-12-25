@@ -37,7 +37,7 @@ impl Session {
     ) -> Result<GoldenMeasurementsResult, VerificationError> {
         verify_golden_measurements_with_options(
             &self.gateway,
-            &self.models,
+            self.visible_models(),
             Some(verifier),
             options,
         )
@@ -47,7 +47,7 @@ impl Session {
     fn failure(&self, error: VerificationError) -> InferenceError {
         DeploymentEvidence {
             gateway: self.gateway.clone(),
-            models: self.models.clone(),
+            models: self.visible_models().to_vec(),
             verified_at: self.verified_at,
         }
         .failure(error)
@@ -65,7 +65,7 @@ impl Sessions {
             model_key: session.model_key(),
             ohttp_key_config: session.ohttp_key_config.clone(),
             gateway: session.gateway.clone(),
-            models: session.models.clone(),
+            models: session.visible_models().to_vec(),
             verified_at: session.verified_at,
             golden_measurements,
         })

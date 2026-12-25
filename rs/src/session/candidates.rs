@@ -1,5 +1,13 @@
 use super::*;
 
+impl VerifiedModelAttestation {
+    pub(super) fn routing_pin(&self) -> Option<&String> {
+        self.model_key_id
+            .as_ref()
+            .or(self.signing_public_key.as_ref())
+    }
+}
+
 pub(super) fn select_model_index(
     models: &[VerifiedModelAttestation],
     options: &InferenceClientOptions,
@@ -7,7 +15,7 @@ pub(super) fn select_model_index(
     choose: impl FnOnce(usize) -> usize,
 ) -> Option<usize> {
     let mut eligible = models.iter().enumerate().filter_map(|(index, report)| {
-        let key = report.signing_public_key.as_ref()?;
+        let key = report.routing_pin()?;
         (report.evidence.signer.signing_algo == options.signing_algo && !retired_keys.contains(key))
             .then_some(index)
     });
@@ -53,8 +61,11 @@ pub(super) async fn collect_models(
     options: &InferenceClientOptions,
     models: &mut Vec<VerifiedModelAttestation>,
 ) -> Result<(), InferenceError> {
-    let capabilities = api.fetch_model_capabilities(model).await?;
-    if !supports_near_model_attestation(&capabilities) {
+    let pq = options.signing_algo.pq_profile().is_some();
+    if pq && !options.uses_ephemeral_model_key() {
+        return Ok(());
+    }
+    if !pq && !supports_near_model_attestation(&api.fetch_model_capabilities(model).await?) {
         if options.requires_model() {
             return Err(protocol(
                 "policy.model_attestation_required",

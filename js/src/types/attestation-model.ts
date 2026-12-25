@@ -8,6 +8,7 @@ export type ModelAttestation = AttestationEvidence & {
   keyMode?: string;
   /** Quote-bound model public key used by the selected E2EE protocol, when provided. */
   signingPublicKey?: string;
+  encryptionPublicKey?: string;
   nvidiaPayload?: string;
   reportedQuoteData?: string;
   composeManagerAttestation?: ComposeManagerAttestation;

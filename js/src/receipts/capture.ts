@@ -20,6 +20,7 @@ export type RecordExchange = (
 ) => void;
 
 export type PendingReceipt = {
+  context?: WireExchange['context'];
   requestBody: Uint8Array;
   signerPolicy: SignerPolicy;
   recordExchange: RecordExchange;
@@ -27,11 +28,11 @@ export type PendingReceipt = {
 
 // A stream can supply its ID before the signed bytes are complete.
 export function fillReceipt(
-  { requestBody, signerPolicy, recordExchange }: PendingReceipt,
+  { requestBody, signerPolicy, recordExchange, context }: PendingReceipt,
   id: string,
   responseBody: Promise<Uint8Array>,
 ) {
-  recordExchange({ id, requestBody, responseBody }, signerPolicy);
+  recordExchange({ id, requestBody, responseBody, context }, signerPolicy);
 }
 
 export async function captureCompletion(

@@ -28,7 +28,7 @@ func nonce() string {
 	return hex.EncodeToString(b[:])
 }
 
-// An address-only filter accepts either address size. With a selected
+// An address-only filter accepts either classical address size. With a selected
 // algorithm, only that algorithm's address size is valid.
 func apiSigningAddress(s SigningIdentity, field string) ([]byte, error) {
 	address, err := unhex(s.SigningAddress)
@@ -97,6 +97,9 @@ func (c *cloudAPI) fetchGatewayAttestation(ctx context.Context, algo SigningAlgo
 	if e != nil {
 		return out, e
 	}
+	if algo.isMLDSA() && a.Signer.SigningAlgo != algo {
+		return out, failure("signature.signer_mismatch", nil)
+	}
 	if !sameHex(a.Nonce, n) {
 		return out, detail("api.nonce_mismatch", "resource", "gateway_attestation")
 	}
@@ -144,6 +147,9 @@ func (c *cloudAPI) fetchModelAttestations(ctx context.Context, model string, o M
 	}
 	if o.KeyMode != "" && o.KeyMode != "ephemeral" {
 		return out, invalidOption("KeyMode", "unsupported_value")
+	}
+	if o.SigningAlgo.isMLDSA() {
+		o.KeyMode = "ephemeral"
 	}
 	if o.KeyMode == "ephemeral" && o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
@@ -220,13 +226,14 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 			TCB        json.RawMessage `json:"tcb_info"`
 			InstanceID string          `json:"instance_id"`
 		} `json:"info"`
-		Manager   *ComposeManagerAttestation `json:"compose_manager_attestation"`
-		Report    string                     `json:"report_data"`
-		PublicKey string                     `json:"signing_public_key"`
-		GPU       *string                    `json:"nvidia_payload"`
-		FP        string                     `json:"tls_cert_fingerprint"`
-		Model     string                     `json:"model_name"`
-		KeyMode   string                     `json:"key_mode"`
+		Manager       *ComposeManagerAttestation `json:"compose_manager_attestation"`
+		Report        string                     `json:"report_data"`
+		PublicKey     string                     `json:"signing_public_key"`
+		EncryptionKey string                     `json:"encryption_public_key"`
+		GPU           *string                    `json:"nvidia_payload"`
+		FP            string                     `json:"tls_cert_fingerprint"`
+		Model         string                     `json:"model_name"`
+		KeyMode       string                     `json:"key_mode"`
 	}
 	if e := json.Unmarshal(data, &raw); e != nil {
 		return a, failure("api.invalid_response", e)
@@ -267,6 +274,7 @@ func decodeAttestation(data []byte, model bool) (Attestation, error) {
 		AppCompose:                *tcb.Compose,
 		ReportedQuoteData:         raw.Report,
 		SigningPublicKey:          raw.PublicKey,
+		EncryptionPublicKey:       raw.EncryptionKey,
 		NvidiaPayload:             raw.GPU,
 		SPKIFingerprint:           raw.FP,
 		ModelName:                 raw.Model,

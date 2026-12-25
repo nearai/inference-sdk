@@ -24,6 +24,14 @@ func FetchCompletionSignature(ctx context.Context, id string, opts ClientOptions
 }
 
 func (c *cloudAPI) fetchCompletionSignature(ctx context.Context, id string, algo SigningAlgo) (CompletionSignature, error) {
+	return c.getSignature(ctx, id, algo, false)
+}
+
+func (r *responseCapture) fetchSignature(ctx context.Context, c *cloudAPI, id string, algo SigningAlgo) (CompletionSignature, error) {
+	return c.getSignature(ctx, id, algo, r.original.EndpointPath != "")
+}
+
+func (c *cloudAPI) getSignature(ctx context.Context, id string, algo SigningAlgo, pqModel bool) (CompletionSignature, error) {
 	var sig CompletionSignature
 	if id == "" || id == "." || id == ".." {
 		return sig, invalidOption("completionID", "unsupported_value")
@@ -32,7 +40,7 @@ func (c *cloudAPI) fetchCompletionSignature(ctx context.Context, id string, algo
 	if e != nil {
 		return sig, e
 	}
-	b, _, e := c.get(ctx, "completion_signature", "signature/"+url.PathEscape(id), q)
+	b, _, e := c.getWithPolicy(ctx, retryPolicy{resource: "completion_signature", pqModelReceipt: pqModel}, "signature/"+url.PathEscape(id), q)
 	if e != nil {
 		return sig, e
 	}
@@ -72,4 +80,27 @@ func (c *cloudAPI) fetchCompletionSignature(ctx context.Context, id string, algo
 		return sig, failure("api.invalid_response", e)
 	}
 	return sig, nil
+}
+
+func unavailableReceipt(data []byte) bool {
+	var fields map[string]any
+	if json.Unmarshal(data, &fields) != nil {
+		return false
+	}
+	for _, key := range []string{"signature", "signing_algo", "text", "signature_kind", "signing_address"} {
+		if _, present := fields[key]; present {
+			return false
+		}
+	}
+	_, code := fields["error_code"].(string)
+	_, message := fields["message"].(string)
+	return fields["status"] == "unavailable" || code && message
+}
+
+func transientReceiptStatus(status int) bool {
+	switch status {
+	case 404, 408, 429, 500, 502, 503, 504:
+		return true
+	}
+	return false
 }

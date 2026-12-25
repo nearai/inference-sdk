@@ -87,6 +87,15 @@ type session struct {
 	expires     time.Time
 }
 
+// Only the selected PQ replica is public evidence and subject to Golden.
+func (s *session) evidence() AttestationVerificationResult {
+	result := s.result
+	if s.selected != nil && s.selected.Signer.SigningAlgo.isMLDSA() {
+		result.Models = []VerifiedAttestation{*s.selected}
+	}
+	return result
+}
+
 func (s *session) missingRoutingKey() bool {
 	return len(s.result.Models) > 0 && s.selected == nil
 }
@@ -108,5 +117,18 @@ func (s *session) modelKey() *ModelKey {
 	if mode == "" {
 		mode = "standard"
 	}
-	return &ModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey, KeyMode: mode}
+	key := &ModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey, KeyMode: mode}
+	if key.SigningAlgo.isMLDSA() {
+		key.EncryptionPublicKey = s.selected.Report.EncryptionPublicKey
+		key.ModelKeyID = s.selected.ModelKeyID
+	}
+	return key
+}
+
+func (c *inference) invalidateSession(model string, s *session) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if current := c.sessions[model]; current != nil && current.result.Gateway == s.result.Gateway {
+		delete(c.sessions, model)
+	}
 }

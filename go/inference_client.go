@@ -38,6 +38,9 @@ type inference struct {
 
 // NewInferenceClient creates an independent Gateway session and receipt cache.
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
+	if o.SigningAlgo.isMLDSA() && o.E2EE && o.ModelKeyMode == "" {
+		o.ModelKeyMode = "ephemeral"
+	}
 	if err := o.validateEncryption(); err != nil {
 		return nil, err
 	}

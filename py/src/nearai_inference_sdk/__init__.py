@@ -41,7 +41,7 @@ from .hardware.nvidia import (
     create_default_nvidia_gpu_verifier,
 )
 from .inference.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
-from .inference.model_key import ModelKey
+from .inference.model_key import ModelKey, PqModelKey
 from .inference.options import (
     ChatCompletionOptions,
     EmbeddingOptions,
@@ -188,6 +188,7 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     # Gateway client and request options
     'InferenceClient',
     'ModelKey',
+    'PqModelKey',
     'DEFAULT_NEAR_AI_CLOUD_BASE_URL',
     'NO_ALIASING_HEADER',
     # Chat Completions

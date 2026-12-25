@@ -1,5 +1,7 @@
-import { fetchCompletionSignature } from '../cloud-api/signature';
+import { resolveCloudApiOptions } from '../cloud-api/connection';
+import { getCompletionSignature } from '../cloud-api/signature';
 import type { ModelKey } from '../inference/model-key';
+import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type { CloudApiOptions } from '../types/cloud-api';
 import type { VerifiedCompletionResult } from '../types/inference-client';
@@ -29,6 +31,7 @@ type Capture = WireExchange & {
   signerPolicy: SignerPolicy;
   modelKey?: ModelKey;
   ephemeral: boolean;
+  signingAlgo?: SigningAlgo;
 };
 
 class Receipt {
@@ -49,6 +52,7 @@ class Receipt {
     receipt: Receipt,
     modelKey: ModelKey | undefined,
     ephemeral: boolean,
+    signingAlgo?: SigningAlgo,
   ): RecordExchange {
     if (!(receipt instanceof Receipt) || receipt.#claimed) {
       throw invalidInput({
@@ -59,7 +63,13 @@ class Receipt {
     }
     receipt.#claimed = true;
     return (exchange, signerPolicy) => {
-      receipt.#record = { ...exchange, signerPolicy, modelKey, ephemeral };
+      receipt.#record = {
+        ...exchange,
+        signerPolicy,
+        modelKey,
+        ephemeral,
+        signingAlgo,
+      };
       // On failure release the captured bytes but keep the ID and original error.
       const { id, responseBody } = exchange;
       void responseBody.catch((cause: unknown) => {
@@ -77,14 +87,18 @@ class Receipt {
       {
         ...capture,
         binding: {
-          signingAlgo: gateway.signer.signingAlgo,
+          signingAlgo: capture.signingAlgo ?? gateway.signer.signingAlgo,
           gateway,
           model:
             signerPolicy === 'gatewayOrModel'
               ? { key: modelKey, reports: models, ephemeral }
               : undefined,
           fetchSignature: (query) =>
-            fetchCompletionSignature({ ...connection, ...query }),
+            getCompletionSignature(
+              resolveCloudApiOptions(connection),
+              query,
+              !!capture.context,
+            ),
         },
       },
       signature,

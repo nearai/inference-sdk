@@ -29,12 +29,18 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 	if err := verifyReportDataClaim(a.ReportedQuoteData, q.ReportData); err != nil {
 		return v, err
 	}
-	publicKey, err := verifyModelBinding(a, b, signer, nonce, q.ReportData)
-	if err != nil {
-		return v, err
-	}
 	v = verifiedReport(a, q, events)
-	v.SigningPublicKey = hex.EncodeToString(publicKey)
+	if a.Signer.SigningAlgo.isMLDSA() || b.SigningAlgo.isMLDSA() {
+		v.ModelKeyID, err = verifyPQModelKeys(a, b, nonce, q.ReportData)
+		v.SigningPublicKey = a.SigningPublicKey
+	} else {
+		var publicKey []byte
+		publicKey, err = verifyModelBinding(a, b, signer, nonce, q.ReportData)
+		v.SigningPublicKey = hex.EncodeToString(publicKey)
+	}
+	if err != nil {
+		return VerifiedAttestation{}, err
+	}
 	if managerOptions != nil && a.ComposeManagerAttestation != nil {
 		model := modelBoot{appCompose: a.AppCompose, registers: q.BootMeasurements, events: events}
 		v.Deployment.ComposeManager, err = verifyComposeManager(ctx, *a.ComposeManagerAttestation, model, b.Nonce, *managerOptions)

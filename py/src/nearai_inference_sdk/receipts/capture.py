@@ -17,6 +17,7 @@ from ..transport.headers import (
     transformed_body_headers,
 )
 from ..utils.errors import ApiError, VerificationError, api_failure
+from ..utils.json import parse_json
 from ..utils.sse import sse_record_ranges
 from .events import invalid_completion_id, json_completion_id, observe_receipt_event
 from .records import Receipts, observe_receipt_exception
@@ -29,9 +30,11 @@ async def receive(
     generation: int,
     *,
     expected_stream: bool | None = None,
+    pq: bool = False,
 ) -> httpx.Response:
     response, request = reply.response, reply.request
-    decrypt_response = reply.decrypt_response
+    encrypted = reply.encrypted
+    decrypt_response = encrypted.decrypt_response if encrypted else None
     streaming = is_server_sent_event_response(response)
     if endpoint is EMBEDDINGS and not is_json_response(response):
         await response.aclose()
@@ -62,8 +65,49 @@ async def receive(
             reply.route,
             generation=generation,
             endpoint=endpoint,
+            endpoint_path=encrypted.endpoint_path if encrypted else None,
+            request_nonce=encrypted.request_nonce if encrypted else None,
         )
 
+    if pq and not encrypted and endpoint.non_streaming:
+        lookup = response.headers.get('inference-id', '')
+        if not lookup.strip() or streaming:
+            await response.aclose()
+            raise invalid_completion_id()
+        try:
+            data = await response.aread()
+        finally:
+            await response.aclose()
+        if endpoint is EMBEDDINGS:
+            embedding_receipt_id(data)
+        else:
+            try:
+                value = parse_json(data)
+            except ValueError:
+                value = None
+            if not isinstance(value, dict):
+                raise api_failure(
+                    'api.invalid_response',
+                    {
+                        'path': endpoint.path,
+                        'expected': 'a JSON object',
+                        'actual': 'missing or invalid',
+                    },
+                )
+        register(lookup)
+        body.set_result(data)
+        return response
+
+    wire = None
+    if decrypt_response is not None and receipts.enabled and (streaming or pq):
+        wire = _WireStream(response)
+        response = httpx.Response(
+            response.status_code,
+            headers=_decoded_headers(response.headers),
+            stream=wire,
+            extensions=response.extensions,
+            request=request,
+        )
     if not streaming and (decrypt_response is not None or endpoint is EMBEDDINGS):
         result = await decrypt_response(response) if decrypt_response else response
         try:
@@ -76,22 +120,15 @@ async def receive(
             if endpoint is EMBEDDINGS
             else json_completion_id(data)
         )
+        if pq and not completion_id:
+            raise invalid_completion_id()
         if completion_id is not None:
             register(completion_id)
-            body.set_result(response.content)
+            if receipts.enabled:
+                body.set_result(b''.join(wire.chunks) if wire else response.content)
         return result
 
-    wire = None
     if decrypt_response is not None:
-        if receipts.enabled:
-            wire = _WireStream(response)
-            response = httpx.Response(
-                response.status_code,
-                headers=_decoded_headers(response.headers),
-                stream=wire,
-                extensions=response.extensions,
-                request=request,
-            )
         response = await decrypt_response(response)
     return httpx.Response(
         response.status_code,

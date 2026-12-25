@@ -255,6 +255,7 @@ mod tests {
         };
         let nonce = "ab".repeat(32);
         let report = crate::GatewayAttestation {
+            signing_public_key: None,
             evidence: crate::AttestationEvidence {
                 vm_config: None,
                 nonce: nonce.clone(),

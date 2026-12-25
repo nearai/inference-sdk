@@ -5,11 +5,12 @@ from __future__ import annotations
 import httpx
 
 from ..transport.headers import remove_e2ee_headers
+from ..types.attestation_common import is_pq
 from ..types.cloud_api import NO_ALIASING_HEADER
 from ..utils.errors import api_failure, verification_failure
 from ..utils.json import parse_json
 from .e2ee_request import decode_inference_request, prepare_decoded_request
-from .embeddings import validate_embedding_mode, validate_embedding_request
+from .embeddings import validate_embedding_mode
 from .endpoints import EMBEDDINGS, MESSAGES, Endpoint
 from .options import RequestOptions
 from .protocol import Operation, Route
@@ -27,14 +28,26 @@ async def parse_json_request(
             {
                 'field': 'e2ee',
                 'reason': 'unsupported_value',
-                'expected': 'field-level E2EE disabled for Responses and Messages',
+                'expected': f'E2EE disabled for {endpoint.path}',
             },
         )
-    if endpoint is EMBEDDINGS:
+    pq = is_pq(options.signing_algo)
+    if endpoint is EMBEDDINGS and not pq:
         validate_embedding_mode(options)
     parsed = await decode_inference_request(request)
-    if endpoint is EMBEDDINGS:
-        validate_embedding_request(parsed)
+    if pq and options.e2ee:
+        from .pq_e2ee_v4 import validate_stream
+
+        validate_stream(endpoint.encrypted_path, parsed)
+    elif endpoint.non_streaming and parsed.get('stream') is True:
+        raise api_failure(
+            'api.invalid_input',
+            {
+                'field': 'stream',
+                'reason': 'unsupported_value',
+                'expected': f'non-streaming {endpoint.path}',
+            },
+        )
     if endpoint is MESSAGES:
         headers.pop('x-api-key', None)
         if options.headers and 'x-api-key' in options.headers:
@@ -65,11 +78,13 @@ async def parse_json_request(
                 endpoint_path=endpoint.encrypted_path,
                 key_mode=options.model_key_mode,
             )
-            return encrypted.request, encrypted.decrypt_response
+            return encrypted.request, encrypted
 
         remove_e2ee_headers(wire.headers)
         wire.headers[NO_ALIASING_HEADER] = 'true'
-        if endpoint.pin_model_key and model_key is not None:
+        if pq:
+            wire.headers['x-signing-algo'] = options.signing_algo
+        elif endpoint.pin_model_key and model_key is not None:
             wire.headers['x-model-pub-key'] = model_key.public_key
         return wire, None
 

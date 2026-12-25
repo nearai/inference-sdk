@@ -27,7 +27,9 @@ pub struct ModelAttestation {
     pub dstack_attestation: Option<String>,
     pub key_mode: Option<String>,
     pub model_name: Option<String>,
-    /// Optional encryption key; authenticated against the signer during verification.
+    /// X-Wing encryption key authenticated alongside the model signing key.
+    pub encryption_public_key: Option<String>,
+    /// Signing key, also used for classical model encryption.
     pub signing_public_key: Option<String>,
     pub compose_manager_attestation: Option<crate::ComposeManagerAttestation>,
     pub evidence: AttestationEvidence,
@@ -60,6 +62,7 @@ impl ModelAttestation {
             key_mode: None,
             model_name: None,
             signing_public_key: None,
+            encryption_public_key: None,
             compose_manager_attestation: None,
             reported_quote_data: None,
             nvidia_payload: None,
@@ -70,6 +73,8 @@ impl ModelAttestation {
 /// Raw NEAR AI Cloud Gateway evidence.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct GatewayAttestation {
+    /// ML-DSA signing key authenticated by the Gateway quote.
+    pub signing_public_key: Option<String>,
     pub evidence: AttestationEvidence,
     /// SPKI fingerprint reported by the Gateway when evidence was fetched with
     /// `include_spki_fingerprint`. The quote authenticates this value only in
@@ -129,6 +134,8 @@ pub enum GpuEvidenceStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerifiedModelAttestation {
+    /// Routing pin for the verified ML-DSA and X-Wing key pair and model.
+    pub model_key_id: Option<String>,
     pub report: std::sync::Arc<ModelAttestation>,
     pub signing_public_key: Option<String>,
     pub evidence: VerifiedAttestationEvidence,
@@ -146,6 +153,8 @@ pub struct VerifiedGatewayAttestation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ModelKeyMode {
+    /// A regular classical model key.
     Standard,
+    /// A process-scoped key or X-Wing and ML-DSA pair.
     Ephemeral,
 }

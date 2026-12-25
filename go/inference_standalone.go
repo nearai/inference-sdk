@@ -16,23 +16,23 @@ type standaloneCall struct {
 
 func (o ChatCompletionOptions) standalone() (*inference, error) {
 	return newStandalone(InferenceOptions{
-		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries,
+		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo,
 		E2EE: o.E2EE, E2EEVersion: o.E2EEVersion, ModelKeyMode: o.ModelKeyMode,
 	}, o.ModelKey, o.Receipt)
 }
 
 func (o EmbeddingOptions) standalone() (*inference, error) {
 	return newStandalone(InferenceOptions{
-		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, E2EE: o.E2EE,
+		ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo, E2EE: o.E2EE,
 	}, o.ModelKey, o.Receipt)
 }
 
 func (o ResponseOptions) standalone() (*inference, error) {
-	return newStandalone(InferenceOptions{ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries}, o.ModelKey, o.Receipt)
+	return newStandalone(InferenceOptions{ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo}, o.ModelKey, o.Receipt)
 }
 
 func (o MessageOptions) standalone() (*inference, error) {
-	return newStandalone(InferenceOptions{ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries}, nil, o.Receipt)
+	return newStandalone(InferenceOptions{ClientOptions: o.ClientOptions, MaxRetries: o.MaxRetries, SigningAlgo: o.SigningAlgo}, nil, o.Receipt)
 }
 
 // Standalone calls borrow the caller's transport and have no session or cache.
@@ -41,11 +41,18 @@ func newStandalone(o InferenceOptions, modelKey *ModelKey, receipt *ResponseRece
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
 	if modelKey != nil {
+		if o.SigningAlgo != "" && o.SigningAlgo != modelKey.SigningAlgo {
+			return nil, invalidOption("SigningAlgo", "unsupported_value")
+		}
+		o.SigningAlgo = modelKey.SigningAlgo
 		mode, err := modelKey.resolveMode(o.ModelKeyMode)
 		if err != nil {
 			return nil, err
 		}
 		o.ModelKeyMode = mode
+	}
+	if o.SigningAlgo != "" && o.SigningAlgo.addressSize() == 0 {
+		return nil, invalidOption("SigningAlgo", "unsupported_value")
 	}
 	if err := o.validateEncryption(); err != nil {
 		return nil, err

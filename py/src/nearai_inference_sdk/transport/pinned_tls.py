@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,7 +13,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from ..utils.common import require_byte_length
-from ..utils.errors import verification_failure
+from ..utils.errors import VerificationError, verification_failure
 
 
 def create_pinned_tls_client(
@@ -97,7 +97,8 @@ def open_gateway(fingerprint: str | None) -> httpx.AsyncClient:
 class GatewayConnections:
     """Keep the latest TLS pool warm and let older streams drain before closing."""
 
-    def __init__(self):
+    def __init__(self, invalidate_pin: Callable[[str], None]):
+        self.invalidate_pin = invalidate_pin
         self.unpinned: httpx.AsyncClient | None = None
         self.connections: dict[str, _Connection] = {}
         self.current_pin: str | None = None
@@ -150,7 +151,12 @@ class _GatewayTransport(httpx.AsyncBaseTransport):
         connection.active += 1
         try:
             response = await connection.transport.handle_async_request(request)
-        except BaseException:
+        except BaseException as error:
+            if (
+                isinstance(error, VerificationError)
+                and error.failure.code == 'binding.spki_fingerprint_mismatch'
+            ):
+                self.owner.invalidate_pin(self.pin)
             await self.release()
             raise
         if response.is_closed:

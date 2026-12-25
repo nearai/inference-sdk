@@ -43,6 +43,15 @@ impl CloudApiClient {
         completion_id: &str,
         signing_algo: Option<SigningAlgo>,
     ) -> Result<CompletionSignature, ApiError> {
+        let response = self.signature_response(completion_id, signing_algo).await?;
+        signature(&response.body)
+    }
+
+    async fn signature_response(
+        &self,
+        completion_id: &str,
+        signing_algo: Option<SigningAlgo>,
+    ) -> Result<super::CloudApiResponse, ApiError> {
         if matches!(completion_id, "" | "." | "..") {
             return Err(invalid_api_input(
                 "completion_id",
@@ -59,15 +68,54 @@ impl CloudApiClient {
             url.query_pairs_mut()
                 .append_pair("signing_algo", &signing_algo.to_string());
         }
-        let cloud_response = get_cloud_api_response(
+        get_cloud_api_response(
             self,
             url,
             ApiResource::CompletionSignature,
             None,
             false,
             true,
+            signing_algo,
         )
-        .await?;
-        signature(&cloud_response.body)
+        .await
+    }
+
+    // The model receipt may be pending after the response has completed.
+    // Keep a single budget for both HTTP failures and pending 2xx responses.
+    pub(crate) async fn fetch_model_receipt(
+        &self,
+        id: &str,
+        algo: SigningAlgo,
+        pin_failed: Option<&std::sync::atomic::AtomicBool>,
+    ) -> Result<CompletionSignature, crate::InferenceError> {
+        let api = self.clone().with_retries(0);
+        for attempt in 0..3 {
+            if attempt > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(50 * attempt)).await;
+            }
+            if pin_failed.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err(crate::VerificationError::SpkiFingerprintMismatch.into());
+            }
+            let result = api.signature_response(id, Some(algo)).await;
+            if pin_failed.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire)) {
+                return Err(crate::VerificationError::SpkiFingerprintMismatch.into());
+            }
+            let response = match result {
+                Err(ApiError::HttpStatus {
+                    status: 404 | 408 | 429 | 500 | 502 | 503 | 504,
+                    retryable: true,
+                    ..
+                })
+                | Err(ApiError::Transport { .. }) => continue,
+                result => result?,
+            };
+            match signature(&response.body) {
+                Err(ApiError::CompletionSignatureUnavailable { .. }) if response.allow_retry => {
+                    continue
+                }
+                result => return Ok(result?),
+            }
+        }
+        Err(ApiError::model_receipt_unavailable().into())
     }
 }

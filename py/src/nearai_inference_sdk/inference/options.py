@@ -16,7 +16,7 @@ from ..golden.verifier import (
 )
 from ..receipts.receipt import ResponseReceipt
 from ..transport.retry import validate_retries
-from ..types.attestation_common import CLASSICAL_ALGORITHMS, SigningAlgo
+from ..types.attestation_common import CLASSICAL_ALGORITHMS, SigningAlgo, is_pq
 from ..types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL
 from ..types.e2ee import E2eeVersion
 from ..types.inference_client import (
@@ -25,7 +25,7 @@ from ..types.inference_client import (
     ModelVerificationOptions,
 )
 from ..utils.errors import VerificationError, api_failure, verification_failure
-from .model_key import ModelKey, model_key_pin, resolve_key_mode
+from .model_key import ModelKey, PqModelKey, RoutingKey, model_key_pin, resolve_key_mode
 
 
 @dataclass(kw_only=True)
@@ -58,13 +58,14 @@ class ClientOptions(VerifyDeploymentOptions):
 
 @dataclass(kw_only=True)
 class _StandaloneConnection(_ConnectionOptions):
+    signing_algo: SigningAlgo | None = None
     http_client: httpx.AsyncClient | None = field(default=None, repr=False)
     receipt: ResponseReceipt | None = None
 
 
 @dataclass(kw_only=True)
 class StandaloneOptions(_StandaloneConnection):
-    model_key: ModelKey | None = None
+    model_key: RoutingKey | None = None
     e2ee: bool = False
     e2ee_version: E2eeVersion = 4
     model_key_mode: Literal['ephemeral'] | None = None
@@ -77,9 +78,9 @@ class ChatCompletionOptions(StandaloneOptions):
 
 @dataclass(kw_only=True)
 class EmbeddingOptions(_StandaloneConnection):
-    """Send Embeddings with optional E2EE v4 using the default model key."""
+    """Send Embeddings with optional E2EE v4 and a verified routing key."""
 
-    model_key: ModelKey | None = None
+    model_key: RoutingKey | None = None
     e2ee: bool = False
 
 
@@ -151,6 +152,7 @@ def standalone_options(options: InferenceOptions | None) -> StandaloneOptions:
     return request_options(
         StandaloneOptions(
             api_key=options.api_key,
+            signing_algo=options.signing_algo,
             base_url=options.base_url,
             headers=options.headers,
             max_retries=options.max_retries,
@@ -174,8 +176,29 @@ def request_options[T: VerifyDeploymentOptions | StandaloneOptions](options: T) 
         headers.pop('api-key', None)
     snapshot = replace(options, base_url=url, headers=headers)
     if isinstance(snapshot, StandaloneOptions) and snapshot.model_key is not None:
+        if (
+            snapshot.signing_algo is not None
+            and snapshot.signing_algo != snapshot.model_key.signing_algo
+        ):
+            raise api_failure(
+                'api.invalid_input',
+                {'field': 'signing_algo', 'reason': 'unsupported_value'},
+            )
+        snapshot.signing_algo = snapshot.model_key.signing_algo
         snapshot.model_key_mode = resolve_key_mode(
             snapshot.model_key, snapshot.model_key_mode, 'model_key_mode'
+        )
+    if is_pq(snapshot.signing_algo):
+        from ..utils import pq  # noqa: F401
+
+        if isinstance(snapshot, ClientOptions) and snapshot.e2ee:
+            snapshot.model_key_mode = 'ephemeral'
+    elif snapshot.signing_algo not in CLASSICAL_ALGORITHMS and not (
+        isinstance(snapshot, StandaloneOptions) and snapshot.signing_algo is None
+    ):
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'signing_algo', 'reason': 'unsupported_value'},
         )
     if isinstance(snapshot, (ClientOptions, StandaloneOptions)):
         _validate_e2ee(snapshot)
@@ -184,7 +207,7 @@ def request_options[T: VerifyDeploymentOptions | StandaloneOptions](options: T) 
     return snapshot
 
 
-def _standalone_model_key(options: StandaloneOptions) -> ModelKey | None:
+def _standalone_model_key(options: StandaloneOptions) -> RoutingKey | None:
     """Use the same canonical key for routing, encryption and later verification."""
     key = options.model_key
     if key is None:
@@ -198,6 +221,8 @@ def _standalone_model_key(options: StandaloneOptions) -> ModelKey | None:
                 },
             )
         return None
+    if isinstance(key, PqModelKey):
+        return key
     if key.signing_algo not in CLASSICAL_ALGORITHMS:
         raise verification_failure('e2ee.model_public_key_invalid')
     try:
@@ -210,6 +235,11 @@ def _standalone_model_key(options: StandaloneOptions) -> ModelKey | None:
 
 
 def _validate_e2ee(options: RequestOptions) -> None:
+    if is_pq(options.signing_algo) and options.e2ee_version != 4:
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'e2ee_version', 'reason': 'unsupported_value', 'expected': '4'},
+        )
     if options.e2ee_version not in (3, 4) or type(options.e2ee_version) is not int:
         raise api_failure(
             'api.invalid_input',
@@ -253,14 +283,5 @@ def _validate_deployment_options(options: VerifyDeploymentOptions) -> None:
                 'reason': 'unsupported_value',
                 'expected': 'ed25519 when OHTTP is enabled',
                 'actual': options.signing_algo,
-            },
-        )
-    if options.signing_algo not in CLASSICAL_ALGORITHMS:
-        raise api_failure(
-            'api.invalid_input',
-            {
-                'field': 'signing_algo',
-                'reason': 'unsupported_value',
-                'expected': 'ed25519 or ecdsa',
             },
         )

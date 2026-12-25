@@ -1,3 +1,4 @@
+import { isPqAlgorithm } from '../algorithms';
 import { runDeploymentPolicy } from '../attestation/deployment';
 import { verifyGateway } from '../attestation/gateway';
 import { verifyOhttpKeyConfig } from '../attestation/ohttp';
@@ -84,6 +85,7 @@ export async function establishSession(
   model: string,
   config: DeploymentConfig,
   transport: GatewayTransport,
+  cachedRoute?: Session['route'],
 ): Promise<Session> {
   const { gateway, clientBinding } = await authenticateGateway(
     config,
@@ -94,14 +96,21 @@ export async function establishSession(
     const connection = transport.connect(clientBinding.spkiFingerprint);
     const cloud = { ...config.cloud, fetch: connection };
     const transportOptions = inferenceFetch(config, gateway, connection);
-    await collectVerifiedModels(cloud, model, config, models);
-    const route = routeFor(models, config);
+    if (!cachedRoute) await collectVerifiedModels(cloud, model, config, models);
+    const route = cachedRoute ?? routeFor(models, config);
+    const reports =
+      route && isPqAlgorithm(config.signingAlgo) ? [route.selected] : models;
     return {
       signingAlgo: config.signingAlgo,
-      evidence: { gateway, models, verifiedAt: Date.now() },
+      evidence: { gateway, models: reports, verifiedAt: Date.now() },
       route,
       ...transportOptions,
-      fetchSignature: (query) => getCompletionSignature(cloud, query),
+      fetchSignature: (query) =>
+        getCompletionSignature(
+          cloud,
+          query,
+          isPqAlgorithm(config.signingAlgo) && !!route,
+        ),
     };
   } catch (error) {
     throw withPartialResult(error, { gateway, models, verifiedAt: Date.now() });
@@ -111,5 +120,9 @@ export async function establishSession(
 export function nextCandidate(session: Session): Session | undefined {
   const alternatives = session.route?.alternatives;
   if (!alternatives?.length) return;
-  return { ...session, route: selectCandidate(alternatives, true) };
+  const route = selectCandidate(alternatives, true);
+  const evidence = isPqAlgorithm(session.signingAlgo)
+    ? { ...session.evidence, models: [route.selected] }
+    : session.evidence;
+  return { ...session, route, evidence };
 }

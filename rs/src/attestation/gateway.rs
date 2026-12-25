@@ -39,28 +39,34 @@ pub async fn verify_gateway_attestation<'a>(
         Some(&attestation.reported_quote_data),
     )
     .await?;
-    let tls_binding =
-        if let Some(reported_spki_fingerprint) = attestation.spki_fingerprint.as_deref() {
-            let peer_spki_fingerprint = client_binding
-                .spki_fingerprint
-                .as_deref()
-                .ok_or(VerificationError::SpkiFingerprintRequired)?;
-            let spki_fingerprint = verify_report_data_binding_with_tls_fingerprint(
-                &verified_quote.quote.report_data,
-                &client_binding.nonce,
-                &verified_quote.signer.signing_address,
-                reported_spki_fingerprint,
-                peer_spki_fingerprint,
-            )?;
-            crate::GatewayTlsBinding::Attested { spki_fingerprint }
-        } else {
-            verify_report_data_binding(
-                &verified_quote.quote.report_data,
-                &client_binding.nonce,
-                &verified_quote.signer.signing_address,
-            )?;
-            crate::GatewayTlsBinding::None
-        };
+    let tls_binding = if let Some(profile) = verified_quote.signer.signing_algo.pq_profile() {
+        crate::pq::gateway::verify_binding(
+            profile,
+            attestation,
+            client_binding,
+            &verified_quote.quote.report_data,
+        )?
+    } else if let Some(reported_spki_fingerprint) = attestation.spki_fingerprint.as_deref() {
+        let peer_spki_fingerprint = client_binding
+            .spki_fingerprint
+            .as_deref()
+            .ok_or(VerificationError::SpkiFingerprintRequired)?;
+        let spki_fingerprint = verify_report_data_binding_with_tls_fingerprint(
+            &verified_quote.quote.report_data,
+            &client_binding.nonce,
+            &verified_quote.signer.signing_address,
+            reported_spki_fingerprint,
+            peer_spki_fingerprint,
+        )?;
+        crate::GatewayTlsBinding::Attested { spki_fingerprint }
+    } else {
+        verify_report_data_binding(
+            &verified_quote.quote.report_data,
+            &client_binding.nonce,
+            &verified_quote.signer.signing_address,
+        )?;
+        crate::GatewayTlsBinding::None
+    };
     let deployment = verify_dstack_deployment(&verified_quote)?;
     check_legacy_deployment(&deployment, verifiers.legacy_deployment).await?;
     let evidence = VerifiedAttestationEvidence {

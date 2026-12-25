@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 import httpx
 
 from ..session.gateway import Session
+from ..types.e2ee import PreparedE2eeRequest
 from .options import StandaloneOptions
-
-type DecryptResponse = Callable[[httpx.Response], Awaitable[httpx.Response]]
 
 
 class StandaloneRoute:
@@ -39,7 +38,7 @@ type Route = StandaloneRoute | Session
 class Operation:
     model: str
     resource: Literal['completion', 'systemone']
-    prepare: Callable[[Route], tuple[httpx.Request, DecryptResponse | None]]
+    prepare: Callable[[Route], tuple[httpx.Request, PreparedE2eeRequest | None]]
     pin_model_key: bool = True
     stream: bool | None = None
 
@@ -49,4 +48,5 @@ class Reply:
     response: httpx.Response
     route: Route
     request: httpx.Request
-    decrypt_response: DecryptResponse | None
+    encrypted: PreparedE2eeRequest | None
+    replay: bool = True

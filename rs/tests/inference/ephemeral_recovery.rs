@@ -86,6 +86,7 @@ async fn standalone_retries_keep_the_supplied_ephemeral_key() {
             ..Default::default()
         },
         model_key: Some(ModelKey {
+            xwing: None,
             key_mode: None,
             signing_algo: SigningAlgo::Ed25519,
             public_key: public_key.clone(),

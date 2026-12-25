@@ -10,7 +10,10 @@ import { createModelAttestation, sha256 } from './fixtures';
 
 const requestBody = Buffer.from(vectors.request);
 const responseBody = Buffer.from(vectors.response);
-const signatures = vectors.signatures as CompletionSignature[];
+type ClassicalVector = CompletionSignature & {
+  signer: { signingAlgo: 'ecdsa' | 'ed25519' };
+};
+const signatures = vectors.signatures as ClassicalVector[];
 
 type Exchange = {
   signature: CompletionSignature;

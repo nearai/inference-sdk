@@ -36,6 +36,12 @@ for receipt and streaming behavior.
 | [System One](systemone.py) | `uv run systemone.py` |
 | [System One with TypeSafe](systemone_with_typesafe_sdk.py) | `uv run systemone_with_typesafe_sdk.py` |
 
+For [post-quantum Chat](../../py/docs/verification-guide.md#use-a-post-quantum-profile),
+use a model that supports the chosen profile. Add `signing_algo='ml-dsa-65'`
+or `signing_algo='ml-dsa-87'` to the client. In the standalone example,
+pass the algorithm and `model_key_mode='ephemeral'` to `VerifyDeploymentOptions`.
+The existing Chat options use the verified key for both requests.
+
 ## Local checks
 
 ```sh

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ..hardware.intel import local_quote_verifier
+from ..types.attestation_common import is_pq
 from ..types.attestation_gateway import GatewayAttestation
 from ..types.collateral import GatewayCollateral
 from ..types.verification import (
@@ -51,7 +52,13 @@ async def verify_gateway_attestation(
         policy=policy,
         tdx_quote_verifier=intel,
     )
-    if attestation.spki_fingerprint is not None:
+    if is_pq(attestation.signer.signing_algo):
+        from .pq_gateway import verify_binding
+
+        tls_binding = verify_binding(
+            attestation, client_binding, verified_quote.quote.report_data
+        )
+    elif attestation.spki_fingerprint is not None:
         peer_spki_fingerprint = client_binding.spki_fingerprint
         if peer_spki_fingerprint is None:
             raise verification_failure('binding.spki_fingerprint_required')

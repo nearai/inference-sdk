@@ -61,6 +61,9 @@ pub(super) fn verify_report_data_binding(
 ) -> Result<(), VerificationError> {
     verify_quote_report_data_nonce(report_data, nonce)?;
     let signing_address = input_hex(signing_address, "attestation.signer.signing_address")?;
+    if signing_address.len() > 32 {
+        return Err(model_key_mismatch());
+    }
     let mut expected = vec![0u8; 32];
     expected[..signing_address.len()].copy_from_slice(&signing_address);
     if report_data[..32] != expected {
@@ -87,6 +90,7 @@ pub(super) fn verify_ephemeral_model_binding(
 ) -> Result<(), VerificationError> {
     verify_quote_report_data_nonce(report_data, nonce)?;
     let (key_len, domain) = match signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(model_key_mismatch()),
         crate::SigningAlgo::Ed25519 => (32, b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()),
         crate::SigningAlgo::Ecdsa => (64, b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()),
     };

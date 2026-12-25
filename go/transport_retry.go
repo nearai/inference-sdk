@@ -62,6 +62,7 @@ func retryStatusCause(r *http.Response) error {
 // services have a narrower status policy and their own time budget.
 type retryPolicy struct {
 	resource       string
+	pqModelReceipt bool
 	verification   bool
 	rateLimitDelay time.Duration
 	stopIfCached   func() bool
@@ -72,6 +73,9 @@ func (p retryPolicy) retryable(r *http.Response) bool {
 	hint := r.Header.Get("x-should-retry")
 	if status < 300 || hint == "false" {
 		return false
+	}
+	if p.pqModelReceipt {
+		return transientReceiptStatus(status)
 	}
 	if status == 408 || status == 429 || (status >= 500 && status < 600) {
 		return true
@@ -162,6 +166,9 @@ func (p retryPolicy) do(ctx, client context.Context, count int, send func() (*ht
 		if !again || attempt >= count {
 			return response, err
 		}
+		if p.pqModelReceipt && delay == retryBackoff {
+			delay = time.Duration(attempt+1) * 50 * time.Millisecond
+		}
 		if delay == retryBackoff {
 			delay = time.Duration(math.Ldexp(float64(500*time.Millisecond), min(attempt, 4)) * (1 - 0.25*rand.Float64()))
 		}
@@ -214,6 +221,12 @@ func (p retryPolicy) buffered(client *http.Client, req *http.Request, maxRetries
 		}
 		if response.StatusCode >= 200 && response.StatusCode < 300 {
 			data, err = readResponseBounded(response, limit)
+			if p.pqModelReceipt && (err != nil || unavailableReceipt(data)) {
+				err = failure("api.completion_signature_unavailable", err)
+				if response.Header.Get("X-Should-Retry") != "false" {
+					err = transientSendError{err, retryBackoff}
+				}
+			}
 		}
 		response.Body.Close()
 		response.Body = http.NoBody

@@ -115,6 +115,25 @@ class Gateway:
                 public_key=self.public_key, private_key=private_key
             )
 
+    def bind_gateway_key(self, report, algorithm: str, public: bytes):
+        tls = report.get('tls_cert_fingerprint')
+        digest = hashlib.sha512(
+            b'nearai-gateway-key-v1\0'
+            + algorithm.encode()
+            + b'\0'
+            + public
+            + (b'\x01' + bytes.fromhex(tls) if tls else b'\0')
+            + bytes.fromhex(report['request_nonce'])
+        ).digest()
+        quote = report['intel_quote']
+        self.quotes[quote] = replace(self.quotes[quote], report_data=digest)
+        report.update(
+            signing_algo=algorithm,
+            signing_public_key=public.hex(),
+            signing_address=hashlib.sha512(public).hexdigest(),
+            report_data=digest.hex(),
+        )
+
     def attestation(self, nonce: str):
         quote_id = f'{len(self.quotes) + 1:02x}'
         quote = create_model_quote(signing_address=self.address)
@@ -274,7 +293,9 @@ class Gateway:
                 status=response.status_code,
                 body=response.content,
                 headers=response.headers,
-                peer_spki_fingerprint=self.peer_spki_fingerprint,
+                peer_spki_fingerprint=self.peer_spki_fingerprint
+                if kwargs.get('_capture_peer_spki')
+                else None,
             )
 
         monkeypatch.setattr(cloud_api, 'default_fetch', fetch)

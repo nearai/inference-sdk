@@ -6,6 +6,7 @@ pub(crate) mod sse;
 
 pub use ohttp::{create_ohttp_client, OhttpClient};
 pub use pinned_tls::create_pinned_tls_client;
+pub(crate) use pinned_tls::monitored_client;
 
 #[derive(Clone)]
 pub(crate) enum Transport {

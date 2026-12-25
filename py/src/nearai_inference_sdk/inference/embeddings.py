@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 from ..utils.errors import ApiError, api_failure
 from ..utils.json import parse_json
 from .options import RequestOptions
@@ -19,18 +17,6 @@ def validate_embedding_mode(options: RequestOptions) -> None:
                 'field': 'e2ee',
                 'reason': 'unsupported_value',
                 'expected': 'E2EE v4 with the default model key for embeddings',
-            },
-        )
-
-
-def validate_embedding_request(body: dict[str, Any]) -> None:
-    if body.get('stream') is True:
-        raise api_failure(
-            'api.invalid_input',
-            {
-                'field': 'stream',
-                'reason': 'unsupported_value',
-                'expected': 'non-streaming embeddings',
             },
         )
 

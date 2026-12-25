@@ -31,6 +31,9 @@ func (c *inference) inferenceHeaders(input *inferenceRequest) http.Header {
 		h.Set("Accept", "application/json")
 	}
 	removeE2EEHeaders(h)
+	if c.options.SigningAlgo.isMLDSA() {
+		h.Set("X-Signing-Algo", string(c.options.SigningAlgo))
+	}
 	if input.endpoint == messagesEndpoint {
 		h.Del("X-Api-Key")
 		if key := c.api.headers.Get("X-Api-Key"); key != "" {

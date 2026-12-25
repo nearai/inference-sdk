@@ -133,6 +133,14 @@ impl CloudApiClient {
         signing_address: Option<&str>,
         key_mode: Option<crate::ModelKeyMode>,
     ) -> Result<FetchedModelAttestations, ApiError> {
+        if key_mode == Some(ModelKeyMode::Standard)
+            && signing_algo.and_then(SigningAlgo::pq_profile).is_some()
+        {
+            return Err(crate::utils::errors::input(
+                "key_mode",
+                "ML-DSA requires ephemeral model keys",
+            ));
+        }
         self.fetch_model_attestations_in_mode(
             model,
             signing_algo,
@@ -150,6 +158,7 @@ impl CloudApiClient {
         ephemeral: bool,
     ) -> Result<FetchedModelAttestations, ApiError> {
         validate_model_id(model)?;
+        let ephemeral = ephemeral || signing_algo.and_then(SigningAlgo::pq_profile).is_some();
         let signing_algo = if ephemeral {
             Some(signing_algo.unwrap_or(SigningAlgo::Ed25519))
         } else {
@@ -183,6 +192,7 @@ impl CloudApiClient {
             Some((NO_ALIASING_HEADER, "true")),
             false,
             true,
+            signing_algo,
         )
         .await?;
         let attestations = model_reports(&cloud_response.body, &nonce, ephemeral)?;
@@ -229,6 +239,7 @@ impl CloudApiClient {
             None,
             options.include_spki_fingerprint,
             false,
+            options.signing_algo,
         )
         .await?;
         gateway_report(cloud_response, nonce, options.include_spki_fingerprint)

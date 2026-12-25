@@ -29,7 +29,7 @@ pub fn prepare_e2ee_v4_request(
     prepare_e2ee_v4_request_with_key_mode(request, model, endpoint_path, None)
 }
 
-/// Prepare a v4 JSON request. Ephemeral mode is limited to Gateway Chat Completions.
+/// Prepare a v4 JSON request. Classical ephemeral mode requires Gateway Chat Completions.
 pub fn prepare_e2ee_v4_request_with_key_mode(
     request: reqwest::Request,
     model: &ModelKey,
@@ -59,6 +59,21 @@ pub(crate) fn prepare_decoded_request(
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeRequest, InferenceError> {
     let ephemeral = model.resolve_mode(key_mode)? == Some(crate::ModelKeyMode::Ephemeral);
+    if model.signing_algo.pq_profile().is_some() {
+        if version != E2eeVersion::V4
+            || resolved == "/v1/completions"
+            || request.url().query().is_some()
+        {
+            return Err(
+                crate::utils::errors::input("endpoint_path", "unsupported ML-DSA request").into(),
+            );
+        }
+        let (request, cipher) = model.pq_keys()?.prepare_at(request, resolved, decoded)?;
+        return Ok(PreparedE2eeRequest {
+            request,
+            ctx: ResponseContext::V4(Box::new(cipher)),
+        });
+    }
     if version == E2eeVersion::V3 {
         if ephemeral || resolved != "/v1/chat/completions" {
             return Err(crate::utils::errors::input(
@@ -112,12 +127,19 @@ impl ResponseContext {
         if !value.is_object() {
             return Err(invalid_response().into());
         }
-        if let Some(ctx) = &self.v4 {
-            let (inner, raw) = v4::decrypt_response_json(&value, ctx)?;
-            return Ok((inner, Some(raw)));
+        match self {
+            Self::V4(cipher) => {
+                let (inner, raw) = v4::decrypt_response_json(&value, cipher.as_ref())?;
+                if cipher.is_pq() {
+                    crate::pq::e2ee_v4::validate_response_id(&inner["id"])?;
+                }
+                Ok((inner, Some(raw)))
+            }
+            Self::V3(key) => {
+                decrypt_response(&mut value, key, false)?;
+                Ok((value, None))
+            }
         }
-        decrypt_response(&mut value, &self.key, false)?;
-        Ok((value, None))
     }
 }
 
@@ -155,7 +177,7 @@ fn prepare_e2ee_v3_chat_request(
     mut value: Value,
     model: &ModelKey,
 ) -> Result<PreparedE2eeRequest, InferenceError> {
-    let (key, public) = ResponseKey::generate(model.signing_algo);
+    let (key, public) = ResponseKey::generate(model.signing_algo)?;
     let aad = request_aad(model.signing_algo, &public)?;
     encrypt_request(&mut value, model, &aad)?;
     let headers = request.headers_mut();
@@ -181,12 +203,20 @@ fn prepare_e2ee_v3_chat_request(
     *request.body_mut() = Some(value.to_string().into());
     Ok(PreparedE2eeRequest {
         request,
-        ctx: ResponseContext { key, v4: None },
+        ctx: ResponseContext::V3(key),
     })
 }
 
 impl PreparedE2eeRequest {
+    /// Retain the canonical endpoint and request nonce for offline ML-DSA receipt verification.
+    pub fn response_context(&self) -> Option<(&'static str, [u8; 16])> {
+        self.ctx.v4().map(|ctx| ctx.response_context())
+    }
+
     pub fn decrypt_json(&self, bytes: &[u8]) -> Result<Value, InferenceError> {
+        if self.ctx.v4().is_some_and(|cipher| cipher.is_pq()) {
+            crate::pq::e2ee_v4::check_response_size(bytes.len())?;
+        }
         let (value, _) = self.ctx.decrypt_json(bytes)?;
         Ok(value)
     }
@@ -195,6 +225,9 @@ impl PreparedE2eeRequest {
     /// separately for receipt verification.
     pub fn decrypt_sse(self, mut source: crate::ByteStream) -> crate::ByteStream {
         use futures_util::StreamExt;
+        if self.ctx.v4().is_some_and(|cipher| cipher.is_pq()) {
+            source = crate::pq::e2ee_v4::bounded_response(source);
+        }
         Box::pin(async_stream::try_stream! {
             use crate::transport::sse::{OpenAiMode, OpenAiSseStream, SseDecoder};
             let mut decoder = SseDecoder::default();
@@ -215,7 +248,7 @@ impl PreparedE2eeRequest {
                     yield out;
                 }
             }
-            let is_v4 = self.ctx.v4.is_some();
+            let is_v4 = self.ctx.v4().is_some();
             events.finish_decrypt(is_v4)?;
             if is_v4 && events.is_terminal() {
                 yield bytes::Bytes::from_static(b"data: [DONE]\n\n");

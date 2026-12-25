@@ -103,8 +103,9 @@ if err != nil {
 fmt.Println(completion.ID, verified.SignatureKind)
 ```
 
-All five option types include `ClientOptions`, `MaxRetries` and an optional
-`Receipt`. Configure TLS pinning or OHTTP on `HTTPClient.Transport`.
+All five option types include `ClientOptions`, `MaxRetries`, `SigningAlgo`
+and an optional `Receipt`. A supplied `ModelKey` determines the signing
+algorithm. If you also pass `SigningAlgo`, the two must match. Configure TLS pinning or OHTTP on `HTTPClient.Transport`.
 `MaxRetries` defaults to zero. Retries keep the same model key.
 Use a fresh `ResponseReceipt` for each captured call. Never copy it after use.
 
@@ -130,6 +131,11 @@ Check `stream.Err()` after iteration, even for an empty stream, then close it.
 [Standalone JSON and streaming example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
 
 ## Inference endpoints
+
+For [ML-DSA](./verification-guide.md#post-quantum-signatures-and-encryption),
+`client.HTTPClient()` also accepts POST requests to `completions`, `rerank`,
+`score` and `images/generations` under `client.BaseURL()`. Use the table in
+the verification guide to choose the encryption mode and receipt ID.
 
 ### Chat Completions
 
@@ -157,9 +163,10 @@ result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
 })
 ```
 
-Read vectors from `result.Data[i].Embedding` and the optional ID from
-`result.JSON.ExtraFields["id"]`. A response without an ID has no verifiable
-receipt. Embeddings support OHTTP and E2EE v4 with the default model key.
+Read vectors from `result.Data[i].Embedding`. For Ed25519 and ECDSA the
+receipt ID is optional in `result.JSON.ExtraFields["id"]`. Plaintext ML-DSA
+uses the `Inference-Id` header. Encrypted ML-DSA uses the decrypted ID.
+[Receipt lookup by algorithm](./verification-guide.md#verify-embeddings)
 [Embeddings example](../../examples/example-go/cmd/embeddings/main.go) · [OpenAI example](../../examples/example-go/cmd/embeddings-with-openai-sdk/main.go)
 
 ### Responses
@@ -218,9 +225,9 @@ or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
 | --- | --- |
 | `ClientOptions` | Supplies `APIKey`, `Headers`, `BaseURL` and an optional borrowed `HTTPClient`. The default root is `https://cloud-api.near.ai/v1`. |
 | `MaxRetries` | Extra attempts per inference or Cloud API request. Defaults to zero. See [retry limits](./verification-guide.md#signature-lookup-access-and-retries). |
-| `SigningAlgo` | `nearai.Ed25519` by default, or `nearai.ECDSA`. |
+| `SigningAlgo` | `nearai.Ed25519` by default. Also accepts `nearai.ECDSA`, `nearai.MLDSA65` and `nearai.MLDSA87`. |
 | `E2EE`, `E2EEVersion` | Off by default. When enabled, v4 encrypts the payload. Chat also accepts `nearai.E2EEVersion3` for field encryption. |
-| `ModelKeyMode` | `"ephemeral"` selects an attested process key for E2EE v4 Chat and requires a model receipt. |
+| `ModelKeyMode` | `"ephemeral"` selects an attested process key for E2EE v4 Chat and requires a model receipt. Encrypted ML-DSA selects this mode automatically. |
 | `OHTTP` | Off by default. Encapsulates supported inference exchanges to the Gateway. Requires Ed25519. |
 | `DisableTLSBinding` | Disables binding the Gateway TLS key to attestation. Leave false for verified TLS pinning. |
 | `AttestationTTL`, `ResponseTTL` | Client caches default to one hour each. A pointer to zero disables reuse of deployments or retention of responses, respectively. |
@@ -228,7 +235,7 @@ or `nearai.SystemOneWithHeaders(ctx, request, opts, headers)`.
 | `ModelVerification` | `ModelVerificationOptions` sets `CPU.Intel`, `CPU.AMD`, `GPU.NVIDIA` and `ModelVerificationPolicy`. |
 | `GatewayVerification.Policy.Deployment` | Receives an empty model ID and the verified Gateway deployment before model lookup. |
 | `ModelVerification.Policy.Deployment` | Receives the requested model ID and each verified model deployment. Requires model evidence. |
-| `GoldenMeasurements` | Optional verifier for the Gateway and all verified model reports. Requires at least one verified model. |
+| `GoldenMeasurements` | Optional verifier for the Gateway and the returned model reports. Encrypted ML-DSA returns the selected model only. |
 
 ## Deployments and receipts
 
@@ -378,6 +385,11 @@ and the same trusted identity.
 
 The encryption helpers take a `ModelKey` and return a `*PreparedE2EERequest`.
 Send its `Request` and call `DecryptJSON` or `DecryptSSE` on the response.
+With ML-DSA, `ModelKey.PublicKey` is the signing key, `EncryptionPublicKey`
+is the X-Wing key and `ModelKeyID` binds both to the model name. For manual
+verification, save the encrypted request and response bytes. Pass
+`prepared.ResponseContext()` as the final argument to `VerifyModelResponse`.
+For plaintext ML-DSA, pass the lookup ID to `VerifyGatewayResponse`.
 
 - `PrepareE2EEChatRequest` encrypts Chat requests. Select a version with `PrepareE2EEChatRequestWithVersion`.
 - `PrepareE2EEV4Request` encrypts supported v4 requests, including Chat and Embeddings.
@@ -394,7 +406,10 @@ describe the failure. `PartialResult` can hold verified evidence for diagnostics
 
 Replace `E2EEModelKey` with `ModelKey` and `PreparedE2EEChatRequest` with
 `PreparedE2EERequest`. The old names remain deprecated aliases and require
-no conversion.
+no conversion. Use named fields when constructing `ModelKey` because
+the struct now includes key mode and X-Wing fields. `VerifyModelResponse`
+and `VerifyGatewayResponse` accept additional variadic context. Existing
+calls still compile, but function values with a fixed signature need a wrapper.
 
 Use `VerifyDeployment` in place of `Verify` and `VerifyWithOptions`. The standalone
 fetch functions replace `NewAttestationClient` for reports and signatures. Prefer the

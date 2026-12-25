@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TypedDict, Unpack, overload
 
 import anthropic as ant
@@ -24,12 +25,13 @@ from ..transport.retry import (
     read_rejection_body,
     retry_inference,
 )
+from ..types.attestation_common import is_pq
 from ..types.systemone import SystemOneDecision
 from ..utils.errors import api_failure
 from ..utils.json import parse_json
 from .endpoints import SYSTEM_ONE, create_router
 from .options import ClientOptions
-from .protocol import Operation, Reply, Route, StandaloneRoute
+from .protocol import Operation, Reply, StandaloneRoute
 from .request import parse_json_request
 from .systemone import send_system_one
 
@@ -50,7 +52,7 @@ class _InferenceTransport(httpx.AsyncBaseTransport):
         return await self._client.send(request)
 
 
-async def _key_rejected(response: httpx.Response) -> bool:
+async def _key_rejected(response: httpx.Response, *, pq: bool) -> bool:
     if response.status_code not in (409, 429, 503):
         return False
     body = await read_rejection_body(response)
@@ -59,7 +61,15 @@ async def _key_rejected(response: httpx.Response) -> bool:
     except ValueError:
         return False
     error = data.get('error') if isinstance(data, dict) else None
-    return isinstance(error, dict) and error.get('code') in (
+    if not isinstance(error, dict):
+        return False
+    if pq:
+        return error.get('code') == (
+            'stale_model_key'
+            if response.status_code == 409
+            else 'ephemeral_replica_unavailable'
+        )
+    return error.get('code') in (
         'stale_model_key',
         'ephemeral_replica_unavailable',
     )
@@ -82,7 +92,8 @@ class Inference:
         self._e2ee = options.e2ee
         self._ohttp = isinstance(connection, Sessions) and connection.options.ohttp
         self.max_retries = options.max_retries if max_retries is None else max_retries
-        self._route = create_router(self.base_url)
+        self._pq = is_pq(options.signing_algo)
+        self._route = create_router(self.base_url, pq=self._pq)
         self._openai: openai.AsyncOpenAI | None = None
         self._anthropic: ant.AsyncAnthropic | None = None
 
@@ -131,25 +142,30 @@ class Inference:
             self.receipts,
             generation,
             expected_stream=operation.stream if provider else None,
+            pq=self._pq,
         )
 
     async def exchange(
         self, operation: Operation, max_retries: int | None = None
     ) -> Reply:
-        async def send_to(route: Route) -> Reply:
-            wire, decrypt = operation.prepare(route)
-            response = await dispatch(route.http_client, wire, operation.resource)
-            return Reply(response, route, wire, decrypt)
-
         async def send_once() -> Reply:
-            if isinstance(self.connection, StandaloneRoute):
-                return await send_to(self.connection)
-            session = await self.connection.for_request(
-                operation.model, pin_model_key=operation.pin_model_key
-            )
-            reply = await send_to(session)
-            if session.ephemeral and await _key_rejected(reply.response):
-                self.connection.reject_key(operation.model, session)
+            route = self.connection
+            if isinstance(route, Sessions):
+                route = await route.for_request(
+                    operation.model, pin_model_key=operation.pin_model_key
+                )
+            wire, encrypted = operation.prepare(route)
+            response = await dispatch(route.http_client, wire, operation.resource)
+            reply = Reply(response, route, wire, encrypted)
+            if (
+                route.ephemeral
+                and (self._pq or isinstance(self.connection, Sessions))
+                and await _key_rejected(response, pq=self._pq)
+            ):
+                if isinstance(self.connection, Sessions):
+                    self.connection.reject_key(operation.model, route)
+                if self._pq:
+                    return replace(reply, replay=False)
             return reply
 
         return await retry_inference(
@@ -173,6 +189,18 @@ class Inference:
             headers.pop('authorization', None)
         if self._api_key is not None:
             headers.pop('api-key', None)
+        if self._pq and self._e2ee:
+            # Forward credentials only from the configured Gateway connection.
+            for name in (
+                'api-key',
+                'x-api-key',
+                'proxy-authorization',
+                'cookie',
+                'host',
+            ):
+                headers.pop(name, None)
+                if name in self._headers:
+                    headers[name] = self._headers[name]
         # HTTPX stores headers without checking the syntax sent on the wire.
         for name, value in headers.raw:
             if (

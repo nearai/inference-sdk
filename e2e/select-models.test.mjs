@@ -150,10 +150,10 @@ test('the production model configuration preserves required endpoint and provide
   );
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
-    'chat:near', 'chat:near', 'chat:near', 'chat:external',
+    'chat:near', 'chat:near', 'chat:external',
     'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'systemone:external',
   ]);
-  for (const flag of ['amd', 'ephemeral']) {
+  for (const flag of ['amd', 'ephemeral', 'pq']) {
     const tagged = result.filter(m => m[flag]);
     assert.ok(tagged.length > 0, `Missing ${flag} coverage`);
     assert.ok(tagged.every(m => m.endpoint === 'chat' && m.provider === 'near'));
@@ -274,5 +274,23 @@ test('requires a hosted Typesafe decision model for System One', async t => {
     { architecture: { inputModalities: ['text'], outputModalities: ['text'] } },
   ]) {
     await assert.rejects(runSelector(t, withMetadata('typesafe/jev-1.13', metadata)), /Expected a hosted Jev decision model/);
+  }
+});
+
+test('only opted-in NEAR Chat entries select post-quantum cases', async t => {
+  const config = fixtureConfig.map(m => m.endpoints.includes('responses') ? { ...m, pq: true } : m);
+  const { result } = await runSelector(t, catalog, { config });
+  assert.deepEqual(result.filter(m => m.pq), [{ ...expected[0], pq: true }]);
+});
+
+test('both ML-DSA profiles cover plaintext and encrypted Chat without OHTTP', async () => {
+  const { chat } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  const pq = chat.filter(mode => mode.signing_algo.startsWith('ml-dsa-'));
+  assert.equal(pq.length, 4);
+  assert.ok(pq.every(mode => mode.id.startsWith('pq_') && mode.version === 4 && mode.ohttp === false));
+  for (const e2ee of [true, false]) {
+    const modes = pq.filter(mode => mode.e2ee === e2ee);
+    assert.deepEqual(new Set(modes.map(mode => mode.signing_algo)), new Set(['ml-dsa-65', 'ml-dsa-87']));
+    assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]));
   }
 });

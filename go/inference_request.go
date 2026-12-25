@@ -53,6 +53,16 @@ func (c *inference) parseRequest(req *http.Request) (*inferenceRequest, error) {
 		return nil, err
 	}
 	input.model, _ = parsed["model"].(string)
+	if value, present := parsed["stream"]; present && c.options.SigningAlgo.isMLDSA() {
+		_, valid := value.(bool)
+		if endpoint.headerReceipt {
+			// Plain JSON routes only reject streaming. Encrypted JSON omits the field entirely.
+			valid = !c.options.E2EE && value != true
+		}
+		if !valid {
+			return nil, invalidOption("stream", "unsupported_value")
+		}
+	}
 	if endpoint == embeddingsEndpoint {
 		return input, validateEmbeddingRequest(parsed, c.options)
 	}
@@ -64,11 +74,14 @@ func (r *inferenceRequest) validate(o InferenceOptions) error {
 		return detail("api.invalid_input", "field", "model")
 	}
 	switch r.endpoint {
-	case responsesEndpoint, messagesEndpoint:
+	case responsesEndpoint, messagesEndpoint, textEndpoint:
 		if o.E2EE {
 			return detail("api.invalid_input", "field", "E2EE")
 		}
 	case systemOneEndpoint:
+		if o.SigningAlgo.isMLDSA() {
+			return invalidDecisionInput("System One requires a classical signing algorithm")
+		}
 		if o.E2EE || o.OHTTP {
 			return invalidDecisionInput("System One requires E2EE and OHTTP disabled")
 		}
@@ -121,8 +134,8 @@ func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
 		return nil, failure("policy.model_attestation_required", nil)
 	}
 	var err error
-	if input.endpoint == embeddingsEndpoint {
-		x.encryption, err = PrepareE2EEV4Request(req, *x.modelKey, "/v1/embeddings")
+	if input.endpoint.headerReceipt {
+		x.encryption, err = PrepareE2EEV4Request(req, *x.modelKey, "/v1/"+input.endpoint.path)
 	} else {
 		x.encryption, err = PrepareE2EEChatRequestWithVersion(req, *x.modelKey, c.options.E2EEVersion, c.options.ModelKeyMode)
 	}

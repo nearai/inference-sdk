@@ -27,6 +27,8 @@ type responseCapture struct {
 	bodyErr              error
 	ready                chan struct{}
 	modelKey             *ModelKey
+	algo                 SigningAlgo
+	original             ModelResponseContext
 	modelKeyMode         string
 	requireGatewaySigner bool
 }
@@ -154,9 +156,9 @@ func (r *responseRecord) check(lifetime context.Context, id string, p *pendingRe
 	ctx, cancel := context.WithTimeout(lifetime, 2*time.Minute)
 	defer cancel()
 	var value VerifiedCompletionResult
-	sig, err := r.binding.api.fetchCompletionSignature(ctx, id, r.binding.algo)
+	sig, err := r.fetchSignature(ctx, r.binding.api, id, r.binding.algo)
 	if err == nil {
-		value, err = r.binding.verify(id, r.request, r.response, sig)
+		value, err = r.binding.verify(id, r.responseCapture, sig)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

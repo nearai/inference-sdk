@@ -76,6 +76,7 @@ pub fn boot_events() -> Vec<serde_json::Value> {
 pub fn model_attestation(nvidia_payload: Option<&str>) -> ModelAttestation {
     let report_data = hex::encode(model_quote(TcbStatus::UpToDate).report_data);
     ModelAttestation {
+        encryption_public_key: None,
         dstack_attestation: None,
         key_mode: None,
         model_name: None,
@@ -101,6 +102,7 @@ pub fn gateway_attestation() -> GatewayAttestation {
     let quote = gateway_tls_quote(TcbStatus::UpToDate);
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
+        signing_public_key: None,
         evidence: AttestationEvidence {
             vm_config: None,
             nonce: NONCE.to_owned(),
@@ -121,6 +123,7 @@ pub fn gateway_attestation_without_tls_binding() -> GatewayAttestation {
     let quote = model_quote(TcbStatus::UpToDate);
     let reported_quote_data = hex::encode(&quote.report_data);
     GatewayAttestation {
+        signing_public_key: None,
         evidence: AttestationEvidence {
             vm_config: None,
             nonce: NONCE.to_owned(),
@@ -192,6 +195,7 @@ pub fn verified_model_attestation(signer: SigningIdentity) -> VerifiedModelAttes
     let mut report = model_attestation(None);
     report.evidence.signer = signer.clone();
     VerifiedModelAttestation {
+        model_key_id: None,
         report: report.into(),
         signing_public_key: None,
         evidence: verified_evidence(signer),
