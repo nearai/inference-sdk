@@ -1,8 +1,10 @@
 # Following a TypeScript request
 
 Start with the [SDK flow diagrams](../../ARCHITECTURE.md) for the public operations.
-[Node](../src/node.ts) and [browser](../src/browser.ts) bind the runtime-specific
-Gateway transport. Both export the [same standalone operations](../src/public.ts).
+The [Node](../src/node.ts) and [browser](../src/browser.ts) entry points re-export
+the [shared API](../src/public.ts). Both use the same [deployment verification](../src/deployment/verify.ts).
+[Node](../src/node/deployment.ts) pins the Gateway TLS key by default.
+[Browsers](../src/browser/deployment.ts) use standard Fetch.
 
 ## How a request gets its destination
 

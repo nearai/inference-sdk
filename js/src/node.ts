@@ -1,10 +1,3 @@
-import { bindVerifyDeployment } from './deployment/verify';
-import {
-  createGatewayTransport,
-  type GatewayVerificationOptions,
-} from './node/gateway';
-import type * as standalone from './types/deployment';
-
 export * from './public';
 
 export {
@@ -15,15 +8,10 @@ export {
   fetchGatewayAttestation,
   type FetchGatewayAttestationParams,
   type GatewayVerificationOptions,
-} from './node/gateway';
+  verifyDeployment,
+  type VerifyDeployment,
+  type VerifyDeploymentOptions,
+} from './node/deployment';
 export { createPinnedTlsFetch } from './node/https';
-
-// Standalone deployment verification
-export type VerifyDeploymentOptions =
-  standalone.VerifyDeploymentOptions<GatewayVerificationOptions>;
-export type VerifyDeployment =
-  standalone.VerifyDeployment<VerifyDeploymentOptions>;
-export const verifyDeployment: VerifyDeployment =
-  /* @__PURE__ */ bindVerifyDeployment(createGatewayTransport);
 
 export { AttestationClient } from './compat/node-attestation-client';

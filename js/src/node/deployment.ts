@@ -4,16 +4,17 @@ import {
   resolveCloudApiOptions,
 } from '../cloud-api/connection';
 import type { GatewayTransport } from '../deployment/gateway';
+import { bindVerifyDeployment } from '../deployment/verify';
 import type {
   FetchedGatewayAttestation,
   GatewayAttestationQuery,
   GatewayRequestOptions,
 } from '../types/cloud-api';
-import type { GatewaySettings } from '../types/deployment';
+import type * as deployment from '../types/deployment';
 import { VerificationError } from '../utils/errors';
 import { createPinnedTlsFetch, requestGatewayAttestation } from './https';
 
-export type GatewayVerificationOptions = GatewaySettings & {
+export type GatewayVerificationOptions = deployment.GatewaySettings & {
   /**
    * Request and verify the Gateway TLS SPKI fingerprint. Defaults to `true`.
    * Set this to `false` when using an aggregator or proxy.
@@ -66,3 +67,10 @@ export function createGatewayTransport(
     },
   };
 }
+
+export type VerifyDeploymentOptions =
+  deployment.VerifyDeploymentOptions<GatewayVerificationOptions>;
+export type VerifyDeployment =
+  deployment.VerifyDeployment<VerifyDeploymentOptions>;
+export const verifyDeployment: VerifyDeployment =
+  /* @__PURE__ */ bindVerifyDeployment(createGatewayTransport);

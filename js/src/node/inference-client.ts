@@ -3,7 +3,7 @@ import type { InferenceConfigInput } from '../types/client';
 import {
   createGatewayTransport,
   type GatewayVerificationOptions,
-} from './gateway';
+} from './deployment';
 import { createPinnedTlsFetch } from './https';
 
 export type InferenceClientOptions =

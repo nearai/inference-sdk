@@ -1,15 +1,16 @@
 import { getGatewayAttestation } from '../cloud-api/attestation';
 import { resolveCloudApiOptions } from '../cloud-api/connection';
 import type { GatewayTransport } from '../deployment/gateway';
+import { bindVerifyDeployment } from '../deployment/verify';
 import type {
   FetchedGatewayAttestation,
   GatewayAttestationQuery,
   GatewayRequestOptions,
 } from '../types/cloud-api';
-import type { GatewaySettings } from '../types/deployment';
+import type * as deployment from '../types/deployment';
 import { invalidInput } from '../utils/errors';
 
-export type GatewayVerificationOptions = GatewaySettings & {
+export type GatewayVerificationOptions = deployment.GatewaySettings & {
   /** Browser Fetch cannot read the Gateway TLS peer certificate. */
   readonly includeSpkiFingerprint?: false;
 };
@@ -41,3 +42,10 @@ export function createGatewayTransport(
     connect: () => globalThis.fetch.bind(globalThis),
   };
 }
+
+export type VerifyDeploymentOptions =
+  deployment.VerifyDeploymentOptions<GatewayVerificationOptions>;
+export type VerifyDeployment =
+  deployment.VerifyDeployment<VerifyDeploymentOptions>;
+export const verifyDeployment: VerifyDeployment =
+  /* @__PURE__ */ bindVerifyDeployment(createGatewayTransport);

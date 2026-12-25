@@ -11,7 +11,7 @@ import {
   type VerifyDeploymentOptions,
   verifyDeployment,
 } from '../src/browser';
-import { createGatewayTransport } from '../src/browser/gateway';
+import { createGatewayTransport } from '../src/browser/deployment';
 import { Deployments } from '../src/client/deployments';
 import { resolveClientOptions } from '../src/client/options';
 import { bindReceipt } from '../src/client/target';

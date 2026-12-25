@@ -1,10 +1,3 @@
-import { bindVerifyDeployment } from './deployment/verify';
-import {
-  createGatewayTransport,
-  type GatewayVerificationOptions,
-} from './browser/gateway';
-import type * as standalone from './types/deployment';
-
 export * from './public';
 
 export {
@@ -15,14 +8,9 @@ export {
   fetchGatewayAttestation,
   type FetchGatewayAttestationParams,
   type GatewayVerificationOptions,
-} from './browser/gateway';
-
-// Standalone deployment verification
-export type VerifyDeploymentOptions =
-  standalone.VerifyDeploymentOptions<GatewayVerificationOptions>;
-export type VerifyDeployment =
-  standalone.VerifyDeployment<VerifyDeploymentOptions>;
-export const verifyDeployment: VerifyDeployment =
-  /* @__PURE__ */ bindVerifyDeployment(createGatewayTransport);
+  verifyDeployment,
+  type VerifyDeployment,
+  type VerifyDeploymentOptions,
+} from './browser/deployment';
 
 export { AttestationClient } from './compat/browser-attestation-client';
