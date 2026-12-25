@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InferenceClient } from '../dist/node.js';
-import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
+import {
+  cases,
+  modelVerification,
+  requiredEnv,
+  retryReceipt,
+  selectedModels,
+} from './helpers.ts';
 
 const models = selectedModels('responses');
 
-for (const { id: model } of models) {
+for (const { id: model, amd } of models) {
   for (const { id, signing_algo: signingAlgo, ohttp } of cases.receipts) {
     test(`responses/${id}/${model}`, {
       timeout: 180_000,
@@ -16,6 +22,7 @@ for (const { id: model } of models) {
         maxRetries: 2,
         apiKey,
         baseUrl,
+        modelVerification: modelVerification(amd),
         ...(ohttp
           ? { ohttp: true as const, signingAlgo: 'ed25519' as const }
           : { signingAlgo }),

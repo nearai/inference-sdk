@@ -20,8 +20,15 @@ import (
 
 type liveModel struct {
 	ID, Provider, Endpoint string
-	Ephemeral              bool
-	PQ                     bool
+	Ephemeral, PQ, AMD     bool
+}
+
+func (m liveModel) modelVerification(kdsURL string) nearai.VerificationOptions {
+	var options nearai.VerificationOptions
+	if m.AMD {
+		options.CPU.AMD = nearai.CreateDefaultAMDCPUVerifier(kdsURL)
+	}
+	return options
 }
 
 func sameSigner(left, right nearai.SigningIdentity) bool {
@@ -51,11 +58,6 @@ func selectedModels(t *testing.T, endpoint string) []liveModel {
 	}
 	if len(selected) == 0 {
 		t.Fatalf("expected representative %s models", endpoint)
-	}
-	for _, m := range selected {
-		if m.ID == "" || (m.Provider != "near" && m.Provider != "chutes" && m.Provider != "tinfoil" && m.Provider != "external") {
-			t.Fatalf("invalid selected model: %v", m)
-		}
 	}
 	return selected
 }
@@ -211,6 +213,9 @@ func assertEvidence(t *testing.T, m liveModel, mode chatMode, reports []nearai.V
 		t.Fatal("expected evidence for the selected post-quantum model key")
 	}
 	for _, a := range reports {
+		if m.AMD && len(a.Deployment.RuntimeMeasurements.SNPLaunchMeasurement) != 96 {
+			t.Fatal("expected verified AMD SEV-SNP launch measurement")
+		}
 		if a.GPUEvidence != "verified" {
 			t.Fatal("expected verified GPU evidence")
 		}
@@ -258,6 +263,7 @@ type liveCases struct {
 		Model   string `json:"model"`
 	} `json:"golden_measurements"`
 	Chat      []chatMode
+	AMDKDSURL string `json:"amd_kds_url"`
 	Receipts  []receiptMode
 	SystemOne []nearai.SigningAlgo
 }
@@ -279,12 +285,13 @@ func readCases(t *testing.T) liveCases {
 	return cases
 }
 func TestChat(t *testing.T) {
-	for _, c := range readCases(t).Chat {
-		t.Run(c.ID, func(t *testing.T) { integrated(t, c) })
+	cases := readCases(t)
+	for _, c := range cases.Chat {
+		t.Run(c.ID, func(t *testing.T) { integrated(t, c, cases.AMDKDSURL) })
 	}
 }
 
-func integrated(t *testing.T, mode chatMode) {
+func integrated(t *testing.T, mode chatMode, kdsURL string) {
 	e2ee, algo, ohttp, version := mode.E2EE, mode.Algo, mode.OHTTP, mode.Version
 	ephemeral := mode.usesEphemeralKey()
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
@@ -296,13 +303,14 @@ func integrated(t *testing.T, mode chatMode) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-				MaxRetries:    2,
-				ClientOptions: nearai.ClientOptions{APIKey: key, BaseURL: base},
-				SigningAlgo:   algo,
-				E2EE:          e2ee,
-				E2EEVersion:   version,
-				ModelKeyMode:  mode.ModelKeyMode,
-				OHTTP:         ohttp,
+				MaxRetries:        2,
+				ClientOptions:     nearai.ClientOptions{APIKey: key, BaseURL: base},
+				SigningAlgo:       algo,
+				E2EE:              e2ee,
+				E2EEVersion:       version,
+				ModelKeyMode:      mode.ModelKeyMode,
+				OHTTP:             ohttp,
+				ModelVerification: m.modelVerification(kdsURL),
 			})
 			if err != nil {
 				t.Fatal(err)

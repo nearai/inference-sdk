@@ -13,6 +13,7 @@ pub(super) async fn verify_chat(
     mode: &ChatMode,
     e2ee_version: E2eeVersion,
     primary: bool,
+    kds_url: &str,
 ) -> Result<(), Box<dyn Error>> {
     let e2ee = mode.e2ee;
     let signing_algo = mode.receipt.signing_algo;
@@ -35,6 +36,7 @@ pub(super) async fn verify_chat(
         signing_algo,
         ohttp,
         max_retries: 2,
+        model_verification: model.model_verification(kds_url),
         ..Default::default()
     })?;
 
@@ -92,6 +94,13 @@ pub(super) async fn verify_chat(
                 assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
                 for report in &verified.models {
                     assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
+                    if model.amd {
+                        let measurements = &report.evidence.deployment.runtime_measurements;
+                        assert_eq!(
+                            measurements.snp_launch_measurement.as_deref().map(str::len),
+                            Some(96)
+                        );
+                    }
 
                     if ephemeral {
                         assert_eq!(report.report.key_mode.as_deref(), Some("ephemeral"));

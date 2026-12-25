@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isApiError as isGenericApiError } from '../dist/index.js';
 import type { SigningIdentity } from '../dist/node.js';
-import { isApiError } from '../dist/node.js';
+import { createDefaultAmdCpuVerifier, isApiError } from '../dist/node.js';
 
 type ReceiptMode = { id: string } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
@@ -24,11 +24,18 @@ export const cases: {
     model_key_mode?: 'ephemeral';
     verify_first: boolean;
   })[];
+  amd_kds_url: string;
   receipts: ReceiptMode[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(
   readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),
 );
+
+export function modelVerification(amd?: boolean) {
+  if (!amd) return undefined;
+  const verifier = createDefaultAmdCpuVerifier({ kdsUrl: cases.amd_kds_url });
+  return { verifiers: { cpu: { amd: verifier } } };
+}
 
 export function sameSigner(
   left: SigningIdentity,
@@ -86,6 +93,7 @@ export function selectedModels(
   ephemeral?: boolean;
   pq?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
+  amd?: boolean;
   endpoint: 'chat' | 'systemone' | 'responses' | 'messages' | 'embeddings';
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));

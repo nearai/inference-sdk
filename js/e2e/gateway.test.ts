@@ -10,6 +10,7 @@ import type {
 import { InferenceClient } from '../dist/node.js';
 import {
   cases,
+  modelVerification,
   requiredEnv,
   retryReceipt,
   sameSigner,
@@ -19,10 +20,10 @@ import {
 const BASE_URL = `${requiredEnv('NEARAI_BASE_URL').replace(/\/+$/, '')}/`;
 const API_KEY = requiredEnv('NEARAI_API_KEY');
 const MODELS = selectedModels('chat');
-const MODEL = MODELS.find(({ provider }) => provider === 'near')?.id;
-assert.ok(MODEL, 'Expected a NEAR model for the E2EE/OHTTP client cases');
+const primary = MODELS.find(({ provider }) => provider === 'near');
+assert.ok(primary, 'Expected a NEAR model for the E2EE/OHTTP client cases');
 const CHAT_REQUEST = {
-  model: MODEL,
+  model: primary.id,
   messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
   // Reasoning tokens share this budget; leave room for a visible answer.
   max_completion_tokens: 1024,
@@ -36,7 +37,7 @@ assert.ok(
   MODELS.some((m) => m.provider === 'near' && m.pq),
   'Expected a NEAR Chat model for post-quantum cases',
 );
-for (const { id: model, provider, ephemeral, pq } of MODELS) {
+for (const { id: model, provider, ephemeral, pq, amd } of MODELS) {
   for (const mode of cases.chat) {
     const postQuantum = isPostQuantum(mode.signing_algo);
     if (postQuantum && (!pq || provider !== 'near')) continue;
@@ -50,6 +51,7 @@ for (const { id: model, provider, ephemeral, pq } of MODELS) {
         maxRetries: 2,
         e2ee: mode.e2ee,
         modelKeyMode: mode.model_key_mode,
+        modelVerification: modelVerification(amd),
         ...(mode.version === undefined ? {} : { e2eeVersion: mode.version }),
         ...(mode.ohttp
           ? { ohttp: true as const, signingAlgo: mode.signing_algo }
@@ -62,12 +64,13 @@ for (const { id: model, provider, ephemeral, pq } of MODELS) {
         expectsModel,
         tlsBinding: 'attested',
         model,
+        amd,
         signingAlgo: mode.signing_algo,
         streaming: provider !== 'chutes',
         expectedSignatureKind: !expectsModel
           ? 'gateway'
           : (mode.version ?? 4) === 4 ||
-              (model === MODEL &&
+              (model === primary.id &&
                 mode.e2ee &&
                 mode.signing_algo === 'ed25519' &&
                 !mode.ohttp)
@@ -80,7 +83,7 @@ for (const { id: model, provider, ephemeral, pq } of MODELS) {
 
 // The generic entry runs in Node without access to the peer TLS certificate.
 for (const e2eeVersion of [3, 4] as const) {
-  test(`browser-entry/chat/v${e2eeVersion}/${MODEL}`, {
+  test(`browser-entry/chat/v${e2eeVersion}/${primary.id}`, {
     timeout: 180_000,
   }, async () => {
     const inferenceClient = new GenericInferenceClient({
@@ -90,10 +93,12 @@ for (const e2eeVersion of [3, 4] as const) {
       e2ee: true,
       e2eeVersion,
       signingAlgo: 'ed25519',
+      modelVerification: modelVerification(primary.amd),
     });
     await verifyClientCompletions({
       inferenceClient,
-      model: CHAT_REQUEST.model,
+      model: primary.id,
+      amd: primary.amd,
       signingAlgo: 'ed25519',
       streaming: true,
       verifyFirst: true,
@@ -117,6 +122,7 @@ type VerifyClientCompletionsParams = {
   signingAlgo: SigningAlgo;
   streaming: boolean;
   model: string;
+  amd?: boolean;
   expectedSignatureKind?: 'gateway' | 'provider_tee';
 };
 
@@ -128,6 +134,7 @@ async function verifyClientCompletions({
   tlsBinding,
   signingAlgo,
   model,
+  amd,
   streaming,
   expectedSignatureKind,
 }: VerifyClientCompletionsParams): Promise<void> {
@@ -158,6 +165,12 @@ async function verifyClientCompletions({
       }
       for (const report of preflight.models) {
         assert.equal(report.gpuEvidence, 'verified');
+        if (amd) {
+          assert.equal(
+            report.deployment.runtimeMeasurements.snpLaunchMeasurement?.length,
+            96,
+          );
+        }
         if (ephemeral) {
           assert.equal(report.report.keyMode, 'ephemeral');
           assert.equal(report.report.modelName, model);
