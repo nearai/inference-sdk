@@ -371,7 +371,7 @@ test('PQ retires a rejected key without replaying the prompt, including standalo
   expect(posts).toBe(2);
 });
 
-test.each(['embeddings', 'rerank', 'score', 'images/generations'])(
+test.each(['embeddings', 'images/generations'])(
   'PQ plaintext %s verifies the header ID',
   async (endpoint) => {
     const v = vectors[0];

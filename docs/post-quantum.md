@@ -35,12 +35,12 @@ receipt on the same client.
 | Mode | Endpoints | Receipt lookup ID |
 | --- | --- | --- |
 | Plaintext | Chat Completions, Text Completions, Responses, Messages | Response or stream ID |
-| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` response header, even if the body has an ID |
-| E2EE v4 | Chat Completions, Embeddings, Rerank, Score, Image Generations | Decrypted response or stream ID |
+| Plaintext | Embeddings, Image Generations | `Inference-Id` response header, even if the body has an ID |
+| E2EE v4 | Chat Completions, Embeddings, Image Generations | Decrypted response or stream ID |
 
-Use the HTTP adapter for Text Completions, Rerank, Score and Image
-Generations. Send JSON POST requests without query parameters. Only Chat
-supports encrypted streaming. Omit `stream` for other encrypted endpoints.
+Use the HTTP adapter for Text Completions and Image Generations.
+Send JSON POST requests without query parameters. Only Chat supports
+encrypted streaming. Omit `stream` for other encrypted endpoints.
 ML-DSA excludes OHTTP, E2EE v3 and System One.
 
 For encrypted Chat, the first stream event can lack an ID. Wait for the

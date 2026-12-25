@@ -60,15 +60,13 @@ const pqRoutes: Endpoint[] = [
     signerPolicy: 'gatewayOnly',
     parse: parseChat,
   },
-  ...(['rerank', 'score', 'images/generations'] as const).map(
-    (path): Endpoint => ({
-      path,
-      encryptedPath: `/v1/${path}`,
-      pinModelKey: true,
-      signerPolicy: 'gatewayOrModel',
-      parse: parseJsonResult,
-    }),
-  ),
+  {
+    path: 'images/generations',
+    encryptedPath: '/v1/images/generations',
+    pinModelKey: true,
+    signerPolicy: 'gatewayOrModel',
+    parse: parseJsonResult,
+  },
 ];
 
 export function createRouter({

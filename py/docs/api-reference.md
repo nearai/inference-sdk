@@ -133,15 +133,15 @@ and System One are unavailable with these profiles.
 | Mode | Endpoints | Signature lookup ID | Signer |
 | --- | --- | --- | --- |
 | Plaintext | Chat, Text Completions, Responses, Messages | Response or stream ID | Gateway |
-| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` response header | Gateway |
-| E2EE v4 | Chat, Embeddings, Rerank, Score, Image Generations | Decrypted response or stream ID | Selected model |
+| Plaintext | Embeddings, Image Generations | `Inference-Id` response header | Gateway |
+| E2EE v4 | Chat, Embeddings, Image Generations | Decrypted response or stream ID | Selected model |
 
-Use `client.send(request)` for Text Completions, Rerank, Score and Image
-Generations. For plaintext ML-DSA embeddings, read the header from the HTTP
-response or use the standalone `receipt.id`. A body ID can differ.
+Use `client.send(request)` for Text Completions and Image Generations.
+For plaintext ML-DSA embeddings, read the header from the HTTP response
+or use the standalone `receipt.id`. A body ID can differ.
 
-Embeddings, Rerank, Score and Image Generations accept `stream=False` in
-plaintext. Omit `stream` when encrypting requests to these endpoints.
+Embeddings and Image Generations accept `stream=False` in plaintext.
+Omit `stream` when encrypting requests to these endpoints.
 
 ## Inference endpoints
 

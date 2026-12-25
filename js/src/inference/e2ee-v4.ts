@@ -124,8 +124,6 @@ export const E2EE_V4_SUPPORTED_ENDPOINTS: readonly E2eeV4EndpointPath[] = [
   '/v1/chat/completions',
   '/v1/completions',
   '/v1/embeddings',
-  '/v1/rerank',
-  '/v1/score',
   '/v1/images/generations',
 ];
 

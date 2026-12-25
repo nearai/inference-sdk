@@ -1717,8 +1717,8 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
             "/v1/embeddings",
             "/v1/messages",
             "/v1/responses",
-            "/v1/rerank",
-            "/v1/score",
+            "/v1/completions",
+            "/v1/images/generations",
         ] {
             let request = reqwest::Client::new()
                 .post(format!("https://example.test{endpoint}"))

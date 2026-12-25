@@ -127,10 +127,10 @@ defer client.Close()
 | ML-DSA mode | Endpoints | Receipt lookup ID | Signer |
 | --- | --- | --- | --- |
 | Plaintext | Chat, Text Completions, Responses, Messages | Response or stream ID | Gateway |
-| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` header | Gateway |
-| E2EE v4 | Chat, Embeddings, Rerank, Score, Image Generations | Decrypted ID | Selected model |
+| Plaintext | Embeddings, Image Generations | `Inference-Id` header | Gateway |
+| E2EE v4 | Chat, Embeddings, Image Generations | Decrypted ID | Selected model |
 
-Use the HTTP adapter for Text Completions, Rerank, Score and Image Generations.
+Use the HTTP adapter for Text Completions and Image Generations.
 Only Chat supports encrypted streaming. ML-DSA excludes OHTTP, E2EE v3
 and System One. Plaintext verifies only the Gateway, so a model policy
 or Golden Measurements prevents the call. Encrypted inference selects an

@@ -84,8 +84,6 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
         "messages",
         "responses",
         "embeddings",
-        "score",
-        "rerank",
         "images/generations",
     ] {
         let path_name = format!("/v1/{route}");
@@ -95,10 +93,7 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
             .build()
             .unwrap();
         let id = route.replace('/', "-");
-        let from_header = matches!(
-            route,
-            "embeddings" | "score" | "rerank" | "images/generations"
-        );
+        let from_header = matches!(route, "embeddings" | "images/generations");
         let response = format!(
             r#"{{ "id": "{}", "data": [1] }}"#,
             if from_header { "ignore" } else { &id }

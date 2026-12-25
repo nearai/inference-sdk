@@ -5,8 +5,6 @@ use crate::transport::{retry::retryable_status, sse::SseMode};
 pub(crate) enum Endpoint {
     Chat,
     Text,
-    Rerank,
-    Score,
     Images,
     Embeddings,
     Responses,
@@ -19,8 +17,6 @@ impl Endpoint {
         match self {
             Self::Chat => "chat/completions",
             Self::Text => "completions",
-            Self::Rerank => "rerank",
-            Self::Score => "score",
             Self::Images => "images/generations",
             Self::Embeddings => "embeddings",
             Self::Responses => "responses",
@@ -46,8 +42,6 @@ impl Endpoint {
         [
             Self::Chat,
             Self::Text,
-            Self::Rerank,
-            Self::Score,
             Self::Images,
             Self::Embeddings,
             Self::Responses,
@@ -75,9 +69,7 @@ impl Endpoint {
             };
         }
         match self {
-            Self::Text | Self::Rerank | Self::Score | Self::Images => {
-                Err(input("request.url", "endpoint requires ML-DSA"))
-            }
+            Self::Text | Self::Images => Err(input("request.url", "endpoint requires ML-DSA")),
             Self::Embeddings => embeddings::validate_options(options),
             Self::Responses | Self::Messages if options.e2ee => Err(input(
                 "e2ee",
@@ -94,8 +86,6 @@ impl Endpoint {
         match self {
             Self::Chat => Ok("/v1/chat/completions"),
             Self::Embeddings => Ok("/v1/embeddings"),
-            Self::Rerank => Ok("/v1/rerank"),
-            Self::Score => Ok("/v1/score"),
             Self::Images => Ok("/v1/images/generations"),
             _ => Err(input("e2ee", "unsupported endpoint")),
         }
@@ -106,10 +96,7 @@ impl Endpoint {
     }
 
     pub(super) fn non_streaming(self) -> bool {
-        matches!(
-            self,
-            Self::Embeddings | Self::Rerank | Self::Score | Self::Images
-        )
+        matches!(self, Self::Embeddings | Self::Images)
     }
 
     pub(super) fn header_receipt_id(

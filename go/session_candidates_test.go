@@ -357,7 +357,7 @@ func TestManualEphemeralECDSAPinAndEndpoints(t *testing.T) {
 	}
 	for _, encoded := range []string{public, "04" + public} {
 		key := ModelKey{SigningAlgo: ECDSA, PublicKey: encoded}
-		for _, endpoint := range []string{"/v1/chat/completions", "/v1/embeddings", "/v1/messages", "/v1/responses", "/v1/rerank", "/v1/score"} {
+		for _, endpoint := range []string{"/v1/chat/completions", "/v1/embeddings", "/v1/messages", "/v1/responses", "/v1/completions", "/v1/images/generations"} {
 			request, _ := http.NewRequest(http.MethodPost, "https://example.test"+endpoint, bytes.NewBufferString(`{"model":"model","messages":[]}`))
 			prepared, err := PrepareE2EEV4Request(request, key, "", "ephemeral")
 			if endpoint != "/v1/chat/completions" {

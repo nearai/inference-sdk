@@ -56,22 +56,6 @@ TEXT = Endpoint(
     requires_gateway_signature=True,
     pq_only=True,
 )
-RERANK = Endpoint(
-    path='rerank',
-    pin_model_key=True,
-    requires_gateway_signature=False,
-    encrypted_path='/v1/rerank',
-    pq_only=True,
-    non_streaming=True,
-)
-SCORE = Endpoint(
-    path='score',
-    pin_model_key=True,
-    requires_gateway_signature=False,
-    encrypted_path='/v1/score',
-    pq_only=True,
-    non_streaming=True,
-)
 IMAGES = Endpoint(
     path='images/generations',
     pin_model_key=True,
@@ -93,8 +77,6 @@ def create_router(base_url: str, *, pq: bool = False):
             MESSAGES,
             SYSTEM_ONE,
             TEXT,
-            RERANK,
-            SCORE,
             IMAGES,
         )
         if (pq and endpoint is not SYSTEM_ONE) or (not pq and not endpoint.pq_only)

@@ -159,7 +159,7 @@ func (f *pqCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 		} else {
 			id := "body-id"
 			switch path {
-			case "/v1/embeddings", "/v1/rerank", "/v1/score", "/v1/images/generations":
+			case "/v1/embeddings", "/v1/images/generations":
 				id = "header-id"
 			}
 			text, _ = pqJSON([]string{"nearai-gateway-receipt-v1", string(f.algo), pqDigest(signer.PublicKey().Bytes()), id, hashText(request), hashText(response)})
@@ -289,7 +289,7 @@ func TestPQRawHTTPReceipts(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer c.Close()
-		for _, path := range []string{"completions", "responses", "messages", "embeddings", "rerank", "score", "images/generations"} {
+		for _, path := range []string{"completions", "responses", "messages", "embeddings", "images/generations"} {
 			streamRoute := path == "completions" || path == "responses" || path == "messages"
 			body := `{"model":"canonical/model"}`
 			if !encrypted && !streamRoute {
@@ -425,9 +425,9 @@ func TestPQUnsupportedModesFailBeforeIO(t *testing.T) {
 			requireCode(t, err, "api.invalid_input")
 		}
 		reject("chat/completions?q=1", `{"model":"canonical/model"}`)
-		reject("rerank", `{"model":"canonical/model","stream":true}`)
+		reject("images/generations", `{"model":"canonical/model","stream":true}`)
 		if encrypted {
-			reject("rerank", `{"model":"canonical/model","stream":false}`)
+			reject("images/generations", `{"model":"canonical/model","stream":false}`)
 			for _, path := range []string{"completions", "responses", "messages"} {
 				reject(path, `{"model":"canonical/model"}`)
 			}

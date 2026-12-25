@@ -9,8 +9,6 @@ export type E2eeV4EndpointPath =
   | '/v1/chat/completions'
   | '/v1/completions'
   | '/v1/embeddings'
-  | '/v1/rerank'
-  | '/v1/score'
   | '/v1/images/generations';
 
 export type PrepareE2eeChatRequestParams = {

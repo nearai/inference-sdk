@@ -190,7 +190,7 @@ export async function prepareDecodedRequest(
 
 /**
  * Prepare any supported E2EE v4 JSON request (chat/text completions,
- * embeddings, rerank, score, or image generation) using the verified model key.
+ * embeddings, or image generation) using the verified model key.
  */
 export async function prepareE2eeV4Request({
   request,

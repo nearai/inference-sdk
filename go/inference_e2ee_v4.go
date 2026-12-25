@@ -32,8 +32,6 @@ var e2eeV4SupportedEndpoints = []string{
 	"/v1/chat/completions",
 	"/v1/completions",
 	"/v1/embeddings",
-	"/v1/rerank",
-	"/v1/score",
 	"/v1/images/generations",
 }
 

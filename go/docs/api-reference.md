@@ -133,9 +133,9 @@ Check `stream.Err()` after iteration, even for an empty stream, then close it.
 ## Inference endpoints
 
 For [ML-DSA](./verification-guide.md#post-quantum-signatures-and-encryption),
-`client.HTTPClient()` also accepts POST requests to `completions`, `rerank`,
-`score` and `images/generations` under `client.BaseURL()`. Use the table in
-the verification guide to choose the encryption mode and receipt ID.
+`client.HTTPClient()` also accepts POST requests to `completions` and
+`images/generations` under `client.BaseURL()`. Use the table in the
+verification guide to choose the encryption mode and receipt ID.
 
 ### Chat Completions
 

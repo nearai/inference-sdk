@@ -20,8 +20,6 @@ var (
 	chatEndpoint       = inferenceEndpoint{path: "chat/completions", pinModelKey: true, requireGatewaySigner: false}
 	embeddingsEndpoint = inferenceEndpoint{path: "embeddings", pinModelKey: true, headerReceipt: true}
 	textEndpoint       = inferenceEndpoint{path: "completions", pqOnly: true, requireGatewaySigner: true}
-	rerankEndpoint     = inferenceEndpoint{path: "rerank", pqOnly: true, pinModelKey: true, headerReceipt: true}
-	scoreEndpoint      = inferenceEndpoint{path: "score", pqOnly: true, pinModelKey: true, headerReceipt: true}
 	imagesEndpoint     = inferenceEndpoint{path: "images/generations", pqOnly: true, pinModelKey: true, headerReceipt: true}
 	responsesEndpoint  = inferenceEndpoint{path: "responses", pinModelKey: true, requireGatewaySigner: true}
 	messagesEndpoint   = inferenceEndpoint{path: "messages", pinModelKey: false, requireGatewaySigner: true}
@@ -29,7 +27,7 @@ var (
 
 	inferenceEndpoints = [...]inferenceEndpoint{
 		chatEndpoint, embeddingsEndpoint, responsesEndpoint, messagesEndpoint, systemOneEndpoint,
-		textEndpoint, rerankEndpoint, scoreEndpoint, imagesEndpoint,
+		textEndpoint, imagesEndpoint,
 	}
 )
 

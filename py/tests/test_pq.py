@@ -169,7 +169,7 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
         assert 'x-encryption-version' not in request.headers
         route = request.url.path.removeprefix('/v1/')
         receipt_id = f'item-{len(receipts)}'
-        if route in ('embeddings', 'score', 'rerank', 'images/generations'):
+        if route in ('embeddings', 'images/generations'):
             response = httpx.Response(
                 200,
                 json={'id': 'unrelated', 'data': [{'embedding': [0.5]}]},
@@ -216,8 +216,6 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
             'responses',
             'messages',
             'embeddings',
-            'score',
-            'rerank',
             'images/generations',
         ):
             response = await send(route)
@@ -476,7 +474,7 @@ async def test_wire_receipt_retries_only_the_signature(monkeypatch, case):
         assert verified.signature_kind == 'provider_tee'
         for nonce, path in [
             (bytes(16), case['path']),
-            (frame.request_nonce, '/v1/score'),
+            (frame.request_nonce, '/v1/embeddings'),
         ]:
             with pytest.raises(VerificationError, match='signature.payload_mismatch'):
                 verify_model_response(
@@ -724,12 +722,8 @@ async def test_receipt_lookup_budget_is_not_multiplied_by_client_retries(
     'e2ee,path,stream',
     [
         (False, 'embeddings', True),
-        (False, 'rerank', True),
-        (False, 'score', True),
         (False, 'images/generations', True),
         (True, 'embeddings', False),
-        (True, 'rerank', True),
-        (True, 'score', True),
         (True, 'images/generations', True),
         (True, 'chat/completions', 1),
     ],
@@ -752,8 +746,8 @@ async def test_invalid_stream_rejected_before_verification(
 @pytest.mark.parametrize(
     'path,body,header',
     [
-        ('rerank', b'[]', True),
-        ('score', b'null', True),
+        ('images/generations', b'[]', True),
+        ('images/generations', b'null', True),
         ('images/generations', b'bad', True),
         ('embeddings', b'{"data":[]}', True),
         ('embeddings', b'{"id":"body","data":[{}]}', False),

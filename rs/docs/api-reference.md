@@ -131,8 +131,8 @@ OHTTP, E2EE v3 and System One. [Client and standalone examples](verification-gui
 | Mode | Endpoint | Receipt ID | Required signer |
 | --- | --- | --- | --- |
 | Plaintext | Chat, Text Completions, Responses, Messages | Reply or stream ID | Gateway |
-| Plaintext | Embeddings, Rerank, Score, Image Generations | `Inference-Id` response header | Gateway |
-| E2EE v4 | Chat, Embeddings, Rerank, Score, Image Generations | Decrypted reply or stream ID | Selected model |
+| Plaintext | Embeddings, Image Generations | `Inference-Id` response header | Gateway |
+| E2EE v4 | Chat, Embeddings, Image Generations | Decrypted reply or stream ID | Selected model |
 
 For plaintext standalone calls, set `signing_algo: Some(SigningAlgo::MlDsa65)`
 or `Some(SigningAlgo::MlDsa87)`. For encrypted calls, pass the selected
@@ -157,8 +157,8 @@ Build a `reqwest::Request` with `client.chat_request(body)`,
 `client.message_request(body)`. Pass it to `client.send(request).await?`.
 You can also supply a buffered POST to `chat/completions`, `embeddings`,
 `responses`, `messages` or `systemone` under `client.base_url()`. ML-DSA
-also accepts `completions`, `rerank`, `score` and `images/generations`
-through `send` in the modes above. Omit the query string for ML-DSA.
+also accepts `completions` and `images/generations` through `send` in the modes
+above. Omit the query string for ML-DSA.
 
 Set credentials on the client. Include `model` in the JSON body and set
 `"stream": true` for streaming. System One also accepts TypeSafe multipart

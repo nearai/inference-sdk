@@ -359,7 +359,7 @@ Both E2EE helpers return a `PreparedE2eeRequest` with the encrypted `request`
 and its matching `decryptResponse` function for JSON or SSE.
 
 - `prepareE2eeChatRequest({ request, modelKey })` encrypts the full Chat payload by default. Set `version: 3` for classical field encryption.
-- `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
+- `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, and image generation.
 
 ### Gateway transport
 
