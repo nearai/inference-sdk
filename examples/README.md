@@ -1,8 +1,10 @@
 # NEAR AI Inference SDK examples
 
 The inference examples verify the deployment before sending a request.
-Embeddings examples use E2EE v4 and print the vector size. Other inference
-examples check the receipt before printing JSON or after the stream ends.
+They check the receipt before printing JSON or after the stream ends.
+
+The embeddings examples use E2EE v4 with ML-DSA-65. Ed25519 and ECDSA
+receipt lookups can return HTTP 404 even when the vectors have an ID.
 
 ## Configuration
 

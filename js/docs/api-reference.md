@@ -37,15 +37,20 @@ verified model key. With `stream: true`, take the ID from a completion chunk.
 
 `POST /v1/embeddings`
 
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+
 ```ts
+const client = new InferenceClient({ apiKey, e2ee: true, signingAlgo: 'ml-dsa-65' });
 const result = await client.embeddings.create({ model, input: ['hello', 'world'] });
 if (result.id) await client.verifyResponse(result.id);
 const vector = result.data[0].embedding;
 ```
 
-Embeddings return all vectors at once. Use E2EE v4 to encrypt the request.
-When present, `result.id` is the receipt ID. For plaintext ML-DSA requests, the
-client takes it from the `Inference-Id` header. Other requests use the response body.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
 [Embeddings example](../../examples/example-js/gateway/embeddings.ts)
 
 ## Responses

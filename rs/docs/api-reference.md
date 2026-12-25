@@ -40,7 +40,20 @@ Chat supports optional E2EE to a verified model key. For streaming, call
 
 `POST /v1/embeddings`
 
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+
 ```rust
+use nearai_inference_sdk::{InferenceClientOptions, SigningAlgo};
+
+let client = InferenceClient::with_options(InferenceClientOptions {
+    api_key: Some(api_key),
+    e2ee: true,
+    signing_algo: SigningAlgo::MlDsa65,
+    ..Default::default()
+})?;
+
 let result = client.create_embedding(serde_json::json!({
     "model": model, "input": ["hello", "world"]
 })).await?;
@@ -50,17 +63,11 @@ if let Some(id) = result["id"].as_str() {
 let vector = &result["data"][0]["embedding"];
 ```
 
-Each item in the non-empty `data` array must include an `embedding` with
-a non-empty numeric vector or encoded string. Streaming is unsupported.
+For plaintext ML-DSA, the SDK takes `result["id"]` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+For raw HTTP, pass `client.embedding_request(body)?` to `client.send`
+and read plaintext ML-DSA receipt IDs from `response.headers["inference-id"]`.
 
-For encryption, use E2EE v4 and leave `model_key_mode` unset. The result
-may omit `id` when there is no receipt. For plaintext ML-DSA requests, the
-client sets `id` from the required `Inference-Id` header, even if the body
-has a different ID. For encrypted requests, use the decrypted ID.
-
-For raw HTTP, pass `client.embedding_request(body)?` to `client.send`.
-The response preserves the original JSON bytes after any decryption.
-For plaintext ML-DSA, read the receipt ID from `response.headers["inference-id"]`.
 [Embeddings example](../../examples/example-rs/src/gateway/embeddings.rs)
 
 ## Responses

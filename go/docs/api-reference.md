@@ -52,24 +52,34 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 
 `POST /v1/embeddings`
 
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+
 ```go
+client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+    E2EE:          true,
+    SigningAlgo:   nearai.MLDSA65,
+})
+if err != nil { return err }
+defer client.Close()
+
 result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
     Model: model,
     Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
 })
 if err != nil { return err }
+if result.ID != "" {
+    if _, err := client.VerifyResponse(ctx, result.ID); err != nil { return err }
+}
 vector := result.Data[0].Embedding
 ```
 
-Embeddings are non-streaming. Each item in `result.Data` must contain a
-non-empty number vector or a non-blank encoded string.
-The client rejects invalid data with `api.invalid_response` before storing a receipt.
+For plaintext ML-DSA, the SDK takes `result.ID` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+`result.RawJSON()` preserves the original JSON body.
 
-When `result.ID` is non-empty, pass it to `client.VerifyResponse(ctx, result.ID)`.
-Plaintext ML-DSA uses the required `Inference-Id` header. Other responses use
-the optional JSON `id` after decryption, if applicable. `result.RawJSON()`
-preserves the JSON body even when its ID differs from the header.
-For E2EE, use v4 and leave `ModelKeyMode` unset. ML-DSA selects ephemeral keys automatically.
 [Embeddings example](../../examples/example-go/gateway/embeddings/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/embeddings-with-openai-sdk/main.go)
 
 ## Responses

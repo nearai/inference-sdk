@@ -33,7 +33,7 @@ async function main() {
     assert.ok(page.models.length > 0, 'Model catalog pagination made no progress');
   }
 
-  const endpoints = ['chat', 'responses', 'messages', ...(needsSystemOne ? ['systemone'] : [])];
+  const endpoints = ['chat', 'responses', 'messages', 'embeddings', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
       .map(({ id, provider, ephemeral, pq }) => ({
@@ -58,6 +58,14 @@ async function main() {
         provider === 'near',
         `Unexpected attestation support for E2E model: ${id}`,
       );
+    }
+
+    if (endpoint === 'embeddings') {
+      assert.ok(
+        metadata.architecture?.outputModalities?.includes('embedding'),
+        `Expected embedding output for E2E model: ${id}`,
+      );
+      continue;
     }
 
     if (endpoint === 'systemone') {

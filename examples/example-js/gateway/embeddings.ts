@@ -1,5 +1,4 @@
 import { InferenceClient } from '@nearai/inference-sdk/node';
-import { transportOptions } from '../utils/transport-options.ts';
 
 const API_KEY = process.env.NEARAI_API_KEY;
 const BASE_URL = process.env.NEARAI_BASE_URL ?? 'https://cloud-api.near.ai/v1/';
@@ -11,7 +10,7 @@ async function main(): Promise<void> {
   const inferenceClient = new InferenceClient({
     apiKey: API_KEY,
     baseUrl: BASE_URL,
-    ...transportOptions(),
+    signingAlgo: 'ml-dsa-65',
     e2ee: true,
   });
   await inferenceClient.verify(MODEL);
@@ -21,6 +20,10 @@ async function main(): Promise<void> {
     input: ['hello', 'world'],
     encoding_format: 'float',
   });
+  if (result.id) {
+    const receipt = await inferenceClient.verifyResponse(result.id);
+    console.log(`Verified ${receipt.signatureKind} response.`);
+  }
   for (const { index, embedding } of result.data) {
     console.log(`Embedding ${index}: ${embedding.length} dimensions`);
   }

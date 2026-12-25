@@ -6,8 +6,6 @@ from openai import AsyncOpenAI
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'Qwen/Qwen3-Embedding-0.6B')
-SIGNING_ALGO = os.environ.get('NEARAI_SIGNING_ALGO', 'ed25519')
-OHTTP = os.environ.get('NEARAI_OHTTP') == 'true'
 
 
 async def main() -> None:
@@ -16,9 +14,8 @@ async def main() -> None:
         InferenceClient(
             api_key,
             base_url=BASE_URL,
-            signing_algo=SIGNING_ALGO,
+            signing_algo='ml-dsa-65',
             e2ee=True,
-            ohttp=OHTTP,
         ) as inference_client,
         AsyncOpenAI(
             api_key=api_key,
@@ -33,7 +30,8 @@ async def main() -> None:
             encoding_format='float',
         )
         if receipt_id := getattr(result, 'id', None):
-            await inference_client.verify_response(receipt_id)
+            receipt = await inference_client.verify_response(receipt_id)
+            print(f'Verified {receipt.signature_kind} response.')
         for item in result.data:
             print(f'Embedding {item.index}: {len(item.embedding)} dimensions')
 

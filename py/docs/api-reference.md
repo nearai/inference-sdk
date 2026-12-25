@@ -37,22 +37,23 @@ verified model key. With `stream=True`, take the ID from a completion chunk.
 
 `POST /v1/embeddings` · `EmbeddingCreateParams` → `CreateEmbeddingResponse` or `Base64EmbeddingResponse`
 
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+Install the [Python `pq` extra](../../docs/post-quantum.md) for ML-DSA.
+
 ```python
-result = await client.embeddings.create(model=model, input=['hello', 'world'])
-if result.id:
-    await client.verify_response(result.id)
-vector = result.data[0].embedding
+async with InferenceClient(api_key=api_key, e2ee=True, signing_algo='ml-dsa-65') as client:
+    result = await client.embeddings.create(model=model, input=['hello', 'world'])
+    if result.id:
+        await client.verify_response(result.id)
+    vector = result.data[0].embedding
 ```
 
-Embeddings return all vectors at once. The default is a list of floats per
-item. Set `encoding_format='base64'` to receive encoded strings. Use E2EE v4
-for encrypted requests. With Ed25519 or ECDSA, leave `model_key_mode` unset.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response. Set
+`encoding_format='base64'` to receive encoded vectors.
 
-`result.id` is the receipt ID. Plaintext ML-DSA uses the required `Inference-Id`
-header, even when the body includes a different ID. Other profiles use the
-optional response ID, read after decryption when E2EE is enabled. If it is
-absent, the vectors are available without a receipt. Raw HTTP responses retain
-their original body ID.
 [Embeddings example](../../examples/example-py/gateway/embeddings.py)
 
 ## Responses

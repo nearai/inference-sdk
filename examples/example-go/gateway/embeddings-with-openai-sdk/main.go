@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -20,8 +21,7 @@ func run() error {
 
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions: nearai.ClientOptions{APIKey: c.Key, BaseURL: c.BaseURL},
-		SigningAlgo:   c.Algo,
-		OHTTP:         c.OHTTP,
+		SigningAlgo:   nearai.MLDSA65,
 		E2EE:          true,
 	})
 	if err != nil {
@@ -43,6 +43,17 @@ func run() error {
 	})
 	if err != nil {
 		return err
+	}
+	if field, ok := result.JSON.ExtraFields["id"]; ok {
+		var id string
+		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
+			return err
+		}
+		receipt, err := client.VerifyResponse(ctx, id)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Verified %s response.\n", receipt.SignatureKind)
 	}
 	for _, item := range result.Data {
 		fmt.Printf("Embedding %d: %d dimensions\n", item.Index, len(item.Embedding))

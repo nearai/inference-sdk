@@ -1,5 +1,5 @@
 use example_rs::utils::*;
-use nearai_inference_sdk::{InferenceClient, InferenceClientOptions};
+use nearai_inference_sdk::{InferenceClient, InferenceClientOptions, SigningAlgo};
 use serde_json::json;
 
 #[tokio::main]
@@ -9,9 +9,8 @@ async fn main() -> Result<()> {
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(api_key()?),
         base_url: gateway(),
-        signing_algo: algo()?,
+        signing_algo: SigningAlgo::MlDsa65,
         e2ee: true,
-        ohttp: ohttp(),
         ..Default::default()
     })?;
 
