@@ -1,4 +1,4 @@
-use super::fixture::{ohttp_config, setup, Fixture};
+use super::fixture::{ohttp_config, post_json, setup, Fixture};
 use futures_util::{StreamExt, TryStreamExt};
 use nearai_inference_sdk::*;
 use serde_json::{json, Value};
@@ -12,6 +12,20 @@ pub(super) fn message_request_body(streaming: bool) -> Value {
             {"role":"user", "content":[{"type":"tool_result", "tool_use_id":"prior", "content":"{\"temperature\":20}"}]}
         ]
     })
+}
+
+async fn read_message(client: &InferenceClient, streaming: bool) -> Result<(), InferenceError> {
+    let body = message_request_body(false);
+    if streaming {
+        client
+            .create_message_stream(body)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+    } else {
+        client.create_message(body).await?;
+    }
+    Ok(())
 }
 
 #[tokio::test]
@@ -81,7 +95,7 @@ async fn messages_custom_prefix_and_protocol_headers() {
             .await;
         let client = InferenceClient::with_options(options).unwrap();
         if request_override {
-            let mut request = client.message_request(message_request_body(false)).unwrap();
+            let mut request = post_json(&client, "messages", &message_request_body(false));
             request
                 .headers_mut()
                 .insert("anthropic-version", "2023-06-01".parse().unwrap());
@@ -193,17 +207,7 @@ async fn messages_reject_tampering_and_provider_receipts() {
             .await;
             let client = InferenceClient::with_options(options).unwrap();
 
-            client
-                .send(
-                    client
-                        .message_request(message_request_body(streaming))
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap();
+            read_message(&client, streaming).await.unwrap();
 
             assert_eq!(
                 client
@@ -236,17 +240,8 @@ async fn messages_missing_ids_and_http_errors_are_not_receipts() {
         .await;
         let client = InferenceClient::with_options(options).unwrap();
 
-        let result = client
-            .send(
-                client
-                    .message_request(message_request_body(streaming))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
         assert_eq!(
-            result.bytes().await.unwrap_err().code(),
+            read_message(&client, streaming).await.unwrap_err().code(),
             "api.invalid_response"
         );
     }
@@ -302,8 +297,11 @@ async fn messages_unsupported_modes_are_rejected_before_deployment_verification(
             .code(),
         "api.invalid_input"
     );
-    let mut request = client.message_request(message_request_body(false)).unwrap();
-    request.url_mut().set_path("/v1/messages/resp_fixture");
+    let request = post_json(
+        &client,
+        "messages/resp_fixture",
+        &message_request_body(false),
+    );
 
     assert_eq!(
         client.send(request).await.err().unwrap().code(),
@@ -318,7 +316,7 @@ async fn messages_dropped_stream_has_no_receipt() {
     let (_server, f, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
     let mut response = client
-        .send(client.message_request(message_request_body(true)).unwrap())
+        .send(post_json(&client, "messages", &message_request_body(true)))
         .await
         .unwrap();
     let keepalive = response.body.next().await.unwrap().unwrap();
@@ -356,7 +354,7 @@ async fn messages_stream_contract() {
         .await;
         let client = InferenceClient::with_options(options).unwrap();
         let response = client
-            .send(client.message_request(message_request_body(true)).unwrap())
+            .send(post_json(&client, "messages", &message_request_body(true)))
             .await
             .unwrap();
         let body = response.bytes().await;
@@ -395,20 +393,11 @@ async fn messages_duplicate_id_preserves_original_receipt() {
     for streaming in [false, true] {
         let (_server, fixture, options) = setup(Fixture::default()).await;
         let client = InferenceClient::with_options(options).unwrap();
-        let request = client
-            .message_request(message_request_body(streaming))
-            .unwrap();
-
-        let response = client.send(request).await.unwrap();
-        response.bytes().await.unwrap();
+        read_message(&client, streaming).await.unwrap();
         let receipt = client.verify_response("msg_fixture").await.unwrap();
         assert_eq!(receipt.id, "msg_fixture");
 
-        let duplicate = client
-            .message_request(message_request_body(streaming))
-            .unwrap();
-        let response = client.send(duplicate).await.unwrap();
-        let error = response.bytes().await.unwrap_err();
+        let error = read_message(&client, streaming).await.unwrap_err();
         assert_eq!(error.code(), "api.duplicate_completion_id");
         assert_eq!(
             client.verify_response("msg_fixture").await.unwrap().id,
@@ -427,11 +416,7 @@ async fn messages_zero_response_ttl_disables_retention() {
         let client = InferenceClient::with_options(options).unwrap();
 
         for _ in 0..2 {
-            let request = client
-                .message_request(message_request_body(streaming))
-                .unwrap();
-            let response = client.send(request).await.unwrap();
-            response.bytes().await.unwrap();
+            read_message(&client, streaming).await.unwrap();
 
             let error = client.verify_response("msg_fixture").await.unwrap_err();
             assert_eq!(error.code(), "api.completion_not_found");
@@ -447,10 +432,7 @@ async fn messages_expired_id_can_be_reused() {
         options.response_cache_ttl = Duration::from_secs(1);
         let client = InferenceClient::with_options(options).unwrap();
         for index in 0..2 {
-            let request = client
-                .message_request(message_request_body(streaming))
-                .unwrap();
-            client.send(request).await.unwrap().bytes().await.unwrap();
+            read_message(&client, streaming).await.unwrap();
             client.verify_response("msg_fixture").await.unwrap();
             if index == 0 {
                 tokio::time::sleep(Duration::from_secs(1)).await;

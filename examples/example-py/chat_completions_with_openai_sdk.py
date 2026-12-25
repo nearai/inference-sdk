@@ -4,8 +4,6 @@ import os
 from nearai_inference_sdk import InferenceClient
 from openai import AsyncOpenAI
 
-from utils.config import required
-
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
 
@@ -48,7 +46,7 @@ async def run_streaming_example(
 
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     async with (
         InferenceClient(
             api_key=api_key, base_url=BASE_URL, e2ee=True

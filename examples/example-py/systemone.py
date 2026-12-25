@@ -6,13 +6,11 @@ from pathlib import Path
 
 from nearai_inference_sdk import InferenceClient, SystemOneParams, typesafe
 
-from utils.config import required
-
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
-    model = required('NEARAI_MODEL')
+    model = os.environ['NEARAI_MODEL']
     image_path = os.environ.get('NEARAI_IMAGE_PATH')
 
     request: SystemOneParams = {

@@ -43,13 +43,11 @@ async fn gateway_stream_receipt_keeps_gateway_evidence_with_attested_models() {
     let client = InferenceClient::with_options(options).unwrap();
     let deployment = client.verify_deployment("vendor/model").await.unwrap();
     assert_eq!(deployment.models.len(), 2);
-    let mut request = body();
-    request["stream"] = json!(true);
     client
-        .send(client.chat_request(request).unwrap())
+        .create_chat_completion_stream(body())
         .await
         .unwrap()
-        .bytes()
+        .try_collect::<Vec<_>>()
         .await
         .unwrap();
     let receipt = client.verify_response("chat-0").await.unwrap();

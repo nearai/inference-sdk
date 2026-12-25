@@ -4,11 +4,9 @@ import os
 from nearai_inference_sdk import InferenceClient
 from openai import AsyncOpenAI
 
-from utils.config import required
-
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     async with (
         InferenceClient(
             api_key,

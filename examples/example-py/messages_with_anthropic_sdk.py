@@ -4,8 +4,6 @@ import os
 from anthropic import AsyncAnthropic
 from nearai_inference_sdk import InferenceClient
 
-from utils.config import required
-
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'anthropic/claude-haiku-4-5')
 
@@ -48,7 +46,7 @@ async def run_streaming_example(
 
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     async with (
         asyncio.timeout(120),
         InferenceClient(api_key, base_url=BASE_URL) as inference_client,

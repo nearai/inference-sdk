@@ -1,7 +1,21 @@
-use super::fixture::{ohttp_config, response_request_body, setup, Fixture};
+use super::fixture::{ohttp_config, post_json, response_request_body, setup, Fixture};
 use futures_util::{StreamExt, TryStreamExt};
 use nearai_inference_sdk::*;
 use std::sync::atomic::Ordering;
+
+async fn read_response(client: &InferenceClient, streaming: bool) -> Result<(), InferenceError> {
+    let body = response_request_body(false);
+    if streaming {
+        client
+            .create_response_stream(body)
+            .await?
+            .try_collect::<Vec<_>>()
+            .await?;
+    } else {
+        client.create_response(body).await?;
+    }
+    Ok(())
+}
 
 #[tokio::test]
 async fn responses_json_and_sse_retain_exact_gateway_receipts() {
@@ -78,11 +92,11 @@ async fn responses_stream_receipt() {
         .await;
         let client = InferenceClient::with_options(options).unwrap();
         let mut response = client
-            .send(
-                client
-                    .response_request(response_request_body(true))
-                    .unwrap(),
-            )
+            .send(post_json(
+                &client,
+                "responses",
+                &response_request_body(true),
+            ))
             .await
             .unwrap();
         if let Some(expected) = error.as_deref() {
@@ -147,17 +161,7 @@ async fn responses_reject_tampering_and_provider_receipts() {
             .await;
             let client = InferenceClient::with_options(options).unwrap();
 
-            client
-                .send(
-                    client
-                        .response_request(response_request_body(streaming))
-                        .unwrap(),
-                )
-                .await
-                .unwrap()
-                .bytes()
-                .await
-                .unwrap();
+            read_response(&client, streaming).await.unwrap();
 
             assert_eq!(
                 client
@@ -190,17 +194,8 @@ async fn responses_missing_ids_and_http_errors_are_not_receipts() {
         .await;
         let client = InferenceClient::with_options(options).unwrap();
 
-        let result = client
-            .send(
-                client
-                    .response_request(response_request_body(streaming))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
         assert_eq!(
-            result.bytes().await.unwrap_err().code(),
+            read_response(&client, streaming).await.unwrap_err().code(),
             "api.invalid_response"
         );
     }
@@ -256,10 +251,11 @@ async fn responses_unsupported_modes_are_rejected_before_deployment_verification
             .code(),
         "api.invalid_input"
     );
-    let mut request = client
-        .response_request(response_request_body(false))
-        .unwrap();
-    request.url_mut().set_path("/v1/responses/resp_fixture");
+    let request = post_json(
+        &client,
+        "responses/resp_fixture",
+        &response_request_body(false),
+    );
 
     assert_eq!(
         client.send(request).await.err().unwrap().code(),

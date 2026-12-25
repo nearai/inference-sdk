@@ -3,8 +3,6 @@ import os
 
 from nearai_inference_sdk import InferenceClient
 
-from utils.config import required
-
 BASE_URL = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
 MODEL = os.environ.get('NEARAI_MODEL', 'z-ai/glm-5.3-flash')
 
@@ -44,7 +42,7 @@ async def run_streaming_example(client: InferenceClient) -> None:
 
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     # E2EE and Gateway TLS pinning are enabled. Attestations and response records
     # each have a 60-minute TTL; the response TTL starts when its body finishes.
     async with InferenceClient(

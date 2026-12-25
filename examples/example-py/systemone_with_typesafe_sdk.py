@@ -7,13 +7,11 @@ from urllib.parse import urljoin, urlsplit
 from nearai_inference_sdk import InferenceClient
 from typesafe_sdk import AsyncTypeSafeClient, Choice, Noul, RetryPolicy, Score
 
-from utils.config import required
-
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     base_url = os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/')
-    model = required('NEARAI_MODEL')
+    model = os.environ['NEARAI_MODEL']
     if not urlsplit(base_url).path.rstrip('/').endswith('/v1'):
         raise ValueError(
             'The System One example requires a NEAR base URL ending in /v1/.'

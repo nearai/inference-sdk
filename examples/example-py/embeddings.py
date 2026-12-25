@@ -3,12 +3,10 @@ import os
 
 from nearai_inference_sdk import InferenceClient
 
-from utils.config import required
-
 
 async def main() -> None:
     async with InferenceClient(
-        required('NEARAI_API_KEY'),
+        os.environ['NEARAI_API_KEY'],
         base_url=os.environ.get('NEARAI_BASE_URL', 'https://cloud-api.near.ai/v1/'),
         e2ee=True,
     ) as client:

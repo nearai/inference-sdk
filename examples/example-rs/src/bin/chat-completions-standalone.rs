@@ -1,5 +1,7 @@
 use example_rs::utils::*;
+use futures_util::TryStreamExt;
 use nearai_inference_sdk::*;
+use std::io::{self, Write};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -75,11 +77,17 @@ async fn run_streaming_example(
     verification: VerifyResponseOptions<'_>,
 ) -> Result<()> {
     let receipt = ResponseReceipt::new();
-    let stream =
+    let mut stream =
         create_chat_completion_stream(chat_params_for(model), options.with_receipt(&receipt))
             .await?;
     // Streamed text is provisional until the stream ends and the receipt verifies.
-    display_chat_stream(stream).await?;
+    while let Some(chunk) = stream.try_next().await? {
+        if let Some(text) = chunk["choices"][0]["delta"]["content"].as_str() {
+            print!("{text}");
+            io::stdout().flush()?;
+        }
+    }
+    println!();
     let verified = verify_response(&receipt, verification).await?;
     println!(
         "Verified {:?} streaming response.",

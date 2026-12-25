@@ -165,11 +165,9 @@ headers for one request. [Request and answer types](../src/inference/systemone/t
 
 ## Native HTTP
 
-Build a `reqwest::Request` with `client.chat_request(body)`,
-`client.embedding_request(body)`, `client.response_request(body)` or
-`client.message_request(body)`. Pass it to `client.send(request).await?`.
-You can also supply a buffered POST to `chat/completions`, `embeddings`,
-`responses`, `messages` or `systemone` under `client.base_url()`. ML-DSA
+Pass a buffered `reqwest::Request` to `client.send(request).await?`.
+Use POST to `chat/completions`, `embeddings`, `responses`, `messages` or
+`systemone` under `client.base_url()`. ML-DSA
 also accepts `completions` and `images/generations` through `send` in the modes
 above. Omit the query string for ML-DSA.
 
@@ -356,6 +354,9 @@ preserves the callback error in `source`. See [Error handling](verification-guid
 
 ## Migration
 
+- Replace the client's `*_request` builders with the corresponding `create_*`
+  methods. For [native HTTP](verification-guide.md#native-http), build a
+  `reqwest::Request` and pass it to `client.send`.
 - Replace `client.verify(model)` with `client.verify_deployment(model)`.
   For individual lookups, use the [standalone functions](#manual-verification)
   with `CloudApiOptions` in place of `AttestationClient`.

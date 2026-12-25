@@ -12,6 +12,11 @@
   `http_client=client.httpx2_client`. The [Anthropic example](examples/example-py/messages_with_anthropic_sdk.py)
   shows how to set the base URL and avoid a second layer of retries.
 - The **Go** module requires Go 1.27.3 or later.
+- In **Rust**, replace `chat_request`, `response_request` or `message_request`
+  followed by `send` with `create_chat_completion`, `create_response` or
+  `create_message`. Use the `_stream` variants for streaming. For raw HTTP,
+  [build a request with `reqwest`](rs/docs/verification-guide.md#native-http)
+  and pass it to `client.send`.
 
 ## Move inference to the Gateway
 

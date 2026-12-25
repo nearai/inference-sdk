@@ -693,6 +693,14 @@ pub(super) async fn setup_with_default_version(
     (server, fixture, options)
 }
 
+pub(super) fn post_json(client: &InferenceClient, path: &str, body: &Value) -> reqwest::Request {
+    reqwest::Client::new()
+        .post(format!("{}{path}", client.base_url()))
+        .json(body)
+        .build()
+        .unwrap()
+}
+
 pub(super) fn body() -> Value {
     json!({"model":"vendor/model","messages":[{"role":"user","content":"Hello"}]})
 }

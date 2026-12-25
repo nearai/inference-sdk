@@ -16,14 +16,12 @@ from nearai_inference_sdk import (
     verify_response,
 )
 
-from utils.config import required
-
 BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY')
+    api_key = os.environ['NEARAI_API_KEY']
     deployment = await verify_deployment(
         MODEL,
         options=VerifyDeploymentOptions(base_url=BASE_URL, golden_measurements=True),

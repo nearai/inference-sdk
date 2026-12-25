@@ -125,7 +125,7 @@ async fn reuses_candidates_and_preserves_gateway_limits() {
 
         for attempt in 1..=3 {
             let response = client
-                .send(client.chat_request(body()).unwrap())
+                .send(post_json(&client, "chat/completions", &body()))
                 .await
                 .unwrap();
             assert_eq!(response.status, case.status, "{}", case.name);
@@ -170,7 +170,7 @@ async fn stale_key_retires_even_when_the_gateway_forbids_replay() {
             .mount(&server)
             .await;
         let client = client.with_max_retries(1);
-        let send = || client.send(client.chat_request(body()).unwrap());
+        let send = || client.send(post_json(&client, "chat/completions", &body()));
         let first = send().await.unwrap();
         if forbid_replay {
             assert_eq!(first.status, 409);
@@ -220,7 +220,7 @@ async fn interrupted_rejection_retries_by_status_without_rotating() {
     input["stream"] = json!(true);
     let response = client
         .with_max_retries(case.max_retries)
-        .send(client.chat_request(input).unwrap())
+        .send(post_json(&client, "chat/completions", &input))
         .await
         .unwrap();
     assert_eq!(response.status, case.status);

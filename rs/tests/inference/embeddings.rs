@@ -1,4 +1,4 @@
-use super::fixture::{setup, Fixture};
+use super::fixture::{post_json, setup, Fixture};
 use nearai_inference_sdk::*;
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -103,7 +103,7 @@ async fn embeddings_reject_unsupported_modes_before_deployment_verification() {
         options.model_key_mode = mode;
         let client = InferenceClient::with_options(options).unwrap();
         let body = json!({"model":"vendor/model","input":"hello","stream":stream});
-        let request = client.embedding_request(body.clone()).unwrap();
+        let request = post_json(&client, "embeddings", &body);
         for error in [
             client.create_embedding(body).await.unwrap_err(),
             client.send(request).await.err().unwrap(),
@@ -152,11 +152,13 @@ async fn v4_raw_response_preserves_authenticated_json_and_verifies_wire_bytes() 
         .mount(&server)
         .await;
     let client = InferenceClient::with_options(options).unwrap();
-    let request = client
-        .embedding_request(json!({
+    let request = post_json(
+        &client,
+        "embeddings",
+        &json!({
             "model":"vendor/model","input":[[1,2]],"dimensions":2
-        }))
-        .unwrap();
+        }),
+    );
     let response = client.send(request).await.unwrap();
     assert_eq!(response.bytes().await.unwrap(), expected.as_bytes());
     assert_eq!(

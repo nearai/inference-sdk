@@ -198,7 +198,7 @@ async fn inference_retry_concurrent_limits() {
     }
     let client = InferenceClient::with_options(options).unwrap();
     let send = |client: InferenceClient, tag: &'static str| async move {
-        let mut req = client.chat_request(body()).unwrap();
+        let mut req = post_json(&client, "chat/completions", &body());
         req.headers_mut().insert(
             "x-test-call",
             reqwest::header::HeaderValue::from_static(tag),

@@ -34,7 +34,7 @@ mod systemone_input;
 
 use async_trait::async_trait;
 use fixture::{
-    body, ohttp_config, response_request_body, setup, systemone_request, Fixture, Quote,
+    body, ohttp_config, post_json, response_request_body, setup, systemone_request, Fixture, Quote,
 };
 use futures_util::{StreamExt, TryStreamExt};
 use nearai_inference_sdk::*;
@@ -354,15 +354,14 @@ async fn done_without_id_is_rejected_before_exposing_it() {
             .mount(&server)
             .await;
         let client = InferenceClient::with_options(options).unwrap();
-        let request = if endpoint == "responses" {
-            client
-                .response_request(response_request_body(true))
-                .unwrap()
+        let input = if endpoint == "responses" {
+            response_request_body(true)
         } else {
-            let mut request = body();
-            request["stream"] = json!(true);
-            client.chat_request(request).unwrap()
+            let mut input = body();
+            input["stream"] = json!(true);
+            input
         };
+        let request = post_json(&client, endpoint, &input);
         let mut response = client.send(request).await.unwrap();
         assert_eq!(
             response.body.next().await.unwrap().unwrap_err().code(),
@@ -381,7 +380,7 @@ async fn streaming_retains_tail_and_does_not_verify_partial_responses() {
     let client = InferenceClient::with_options(options).unwrap();
     let mut value = body();
     value["stream"] = json!(true);
-    let request = client.chat_request(value.clone()).unwrap();
+    let request = post_json(&client, "chat/completions", &value);
     let mut response = client.send(request).await.unwrap();
     let first = response.body.next().await.unwrap().unwrap();
     assert!(std::str::from_utf8(&first).unwrap().contains("Hello"));
@@ -392,7 +391,7 @@ async fn streaming_retains_tail_and_does_not_verify_partial_responses() {
     drop(response);
     pending.await.unwrap();
     let mut response = client
-        .send(client.chat_request(value).unwrap())
+        .send(post_json(&client, "chat/completions", &value))
         .await
         .unwrap();
     response.body.next().await.unwrap().unwrap();
@@ -416,7 +415,7 @@ async fn compressed_chat_responses_keep_receipts() {
             let mut request = body();
             request["stream"] = json!(streaming);
             let response = client
-                .send(client.chat_request(request).unwrap())
+                .send(post_json(&client, "chat/completions", &request))
                 .await
                 .unwrap();
             assert!(!response.headers.contains_key("content-encoding"));
@@ -431,7 +430,7 @@ async fn compressed_chat_responses_keep_receipts() {
 async fn owns_authentication_and_rejects_other_endpoints() {
     let (_server, f, options) = setup(Fixture::default()).await;
     let client = InferenceClient::with_options(options).unwrap();
-    let mut request = client.chat_request(body()).unwrap();
+    let mut request = post_json(&client, "chat/completions", &body());
     request
         .headers_mut()
         .insert("authorization", "Bearer wrong".parse().unwrap());
@@ -442,8 +441,7 @@ async fn owns_authentication_and_rejects_other_endpoints() {
         .headers_mut()
         .insert("x-encryption-version", "99".parse().unwrap());
     client.send(request).await.unwrap().bytes().await.unwrap();
-    let mut request = client.chat_request(body()).unwrap();
-    request.url_mut().set_path("/v1/responses/resp_fixture");
+    let request = post_json(&client, "responses/resp_fixture", &body());
     assert!(matches!(
         client.send(request).await,
         Err(InferenceError::Api(ApiError::InvalidInput { field, .. })) if field == "request.url"
@@ -463,7 +461,7 @@ async fn header_credentials_override_adapted_requests_and_disable_compression() 
         .headers
         .insert("api-key", "fixture".parse().unwrap());
     let client = InferenceClient::with_options(options).unwrap();
-    let mut request = client.chat_request(body()).unwrap();
+    let mut request = post_json(&client, "chat/completions", &body());
     request
         .headers_mut()
         .insert("api-key", "wrong".parse().unwrap());
@@ -619,7 +617,10 @@ async fn integrated_ohttp_authenticates_config_and_verifies_inner_receipts() {
                 let client = InferenceClient::with_options(options.clone())
                     .unwrap()
                     .with_max_retries(2);
-                let result = match client.send(client.chat_request(request).unwrap()).await {
+                let result = match client
+                    .send(post_json(&client, "chat/completions", &request))
+                    .await
+                {
                     Ok(r) => r.bytes().await,
                     Err(e) => Err(e),
                 };

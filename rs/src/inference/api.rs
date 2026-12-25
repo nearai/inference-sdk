@@ -153,7 +153,7 @@ impl Inference {
         Ok((response, capture))
     }
 
-    pub(crate) fn json_request(
+    fn json_request(
         &self,
         endpoint: Endpoint,
         body: Value,

@@ -123,26 +123,12 @@ impl InferenceClient {
         self.inference.create_stream(Endpoint::Chat, body).await
     }
 
-    pub fn chat_request(
-        &self,
-        body: CreateChatCompletionParams,
-    ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request(Endpoint::Chat, body)
-    }
-
     /// Create a non-streaming embedding list. Use its ID, when present, to verify the receipt.
     pub async fn create_embedding(
         &self,
         body: CreateEmbeddingParams,
     ) -> Result<CreateEmbeddingResponse, InferenceError> {
         self.inference.create_json(Endpoint::Embeddings, body).await
-    }
-
-    pub fn embedding_request(
-        &self,
-        body: CreateEmbeddingParams,
-    ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request(Endpoint::Embeddings, body)
     }
 
     pub async fn create_response(
@@ -162,13 +148,6 @@ impl InferenceClient {
             .await
     }
 
-    pub fn response_request(
-        &self,
-        body: CreateResponseParams,
-    ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request(Endpoint::Responses, body)
-    }
-
     pub async fn create_message(
         &self,
         body: CreateMessageParams,
@@ -182,13 +161,6 @@ impl InferenceClient {
         body: CreateMessageParams,
     ) -> Result<MessagesStream, InferenceError> {
         self.inference.create_stream(Endpoint::Messages, body).await
-    }
-
-    pub fn message_request(
-        &self,
-        body: CreateMessageParams,
-    ) -> Result<reqwest::Request, InferenceError> {
-        self.inference.json_request(Endpoint::Messages, body)
     }
 
     /// Send a decision request and return its answers and receipt ID.

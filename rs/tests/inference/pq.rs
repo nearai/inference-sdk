@@ -87,11 +87,7 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
         "images/generations",
     ] {
         let path_name = format!("/v1/{route}");
-        let raw = reqwest::Client::new()
-            .post(format!("{}{path_name}", server.uri()))
-            .json(&input)
-            .build()
-            .unwrap();
+        let raw = post_json(&client, route, &input);
         let id = route.replace('/', "-");
         let from_header = matches!(route, "embeddings" | "images/generations");
         let response = format!(
@@ -188,11 +184,11 @@ async fn an_inference_id_does_not_make_a_malformed_image_response_verifiable() {
         .with_priority(2)
         .mount(&server)
         .await;
-    let request = reqwest::Client::new()
-        .post(format!("{}/v1/images/generations", server.uri()))
-        .json(&json!({"model": MODEL, "prompt": "boat"}))
-        .build()
-        .unwrap();
+    let request = post_json(
+        &client,
+        "images/generations",
+        &json!({"model": MODEL, "prompt": "boat"}),
+    );
     let response = client.send(request).await.unwrap();
     assert_eq!(
         response.bytes().await.unwrap_err().code(),
@@ -270,7 +266,7 @@ async fn encrypted_rejections_rotate_only_matching_bundles_and_recheck_golden() 
             .mount(&server)
             .await;
         let response = client
-            .send(client.chat_request(body()).unwrap())
+            .send(post_json(&client, "chat/completions", &body()))
             .await
             .unwrap();
         assert_eq!(response.status, status);
@@ -329,11 +325,7 @@ async fn unsupported_modes_fail_before_any_network_request() {
         "messages",
         "chat/completions?q=1",
     ] {
-        let raw = reqwest::Client::new()
-            .post(format!("{}/v1/{endpoint}", server.uri()))
-            .json(&body())
-            .build()
-            .unwrap();
+        let raw = post_json(&client, endpoint, &body());
         assert_eq!(
             client.send(raw).await.err().unwrap().code(),
             "api.invalid_input"

@@ -65,7 +65,7 @@ jobs:
           uv pip check
           ../../py/.venv/bin/ruff format --check .
           ../../py/.venv/bin/ruff check .
-          npx --yes pyright@1.1.414 --pythonpath .venv/bin/python ./*.py utils
+          npx --yes pyright@1.1.414 --pythonpath .venv/bin/python ./*.py
           .venv/bin/python - <<'PY'
           from importlib import import_module
           from pathlib import Path

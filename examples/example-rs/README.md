@@ -27,7 +27,6 @@ apply to both Chat examples.
 | [Chat](src/bin/chat-completions.rs) | `cargo run --locked --bin chat-completions` |
 | [Standalone Chat](src/bin/chat-completions-standalone.rs) | `cargo run --locked --bin chat-completions-standalone` |
 | [Verify a Chat receipt offline](src/bin/verify-offline.rs) | `cargo run --locked --bin verify-offline -- --chat` |
-| [Chat with reqwest](src/bin/chat-http.rs) | `cargo run --locked --bin chat-http` |
 | [Embeddings](src/bin/embeddings.rs) | `cargo run --locked --bin embeddings` |
 | [Responses](src/bin/responses.rs) | `cargo run --locked --bin responses` |
 | [Messages](src/bin/messages.rs) | `cargo run --locked --bin messages` |

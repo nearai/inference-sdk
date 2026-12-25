@@ -40,5 +40,5 @@ apply to both Chat examples.
 ## Local checks
 
 ```sh
-uv run python -m compileall -q *.py utils
+uv run python -m compileall -q *.py
 ```

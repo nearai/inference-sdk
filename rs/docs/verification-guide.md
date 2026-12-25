@@ -170,13 +170,16 @@ For [System One](../../examples/example-rs/src/bin/systemone.rs), call
 
 ## Native HTTP
 
-Use `send` to inspect the response status, headers or byte stream while
-keeping the SDK's verification and encryption. The request builders return
-ordinary `reqwest::Request` values.
+Use `client.send` to read the HTTP status, headers and response bytes
+while keeping the SDK's deployment checks and encryption settings.
+Build the request with [the SDK's version of `reqwest`](../Cargo.toml)
+and its `json` feature.
 
 ```rust
-let mut http = client.chat_request(request)?;
-http.headers_mut().insert("accept", "application/json".parse()?);
+let http = reqwest::Client::new()
+    .post(format!("{}chat/completions", client.base_url()))
+    .json(&request)
+    .build()?;
 let response = client.send(http).await?;
 let status = response.status;
 if !status.is_success() {
@@ -189,12 +192,10 @@ client.verify_response(id).await?;
 println!("{}", reply["choices"][0]["message"]["content"]);
 ```
 
-For streaming, set `request["stream"] = json!(true)` on a mutable JSON
-request before building the POST. Read `response.body` through the end,
-parse the SSE records and verify the ID. HTTP chunks can split or combine
-events. Let the SDK retain the original signed bytes, including ciphertext
-when using E2EE. Re-encoding decoded JSON can change those bytes.
-[HTTP and streaming example](../../examples/example-rs/src/bin/chat-http.rs) · [Accepted requests](api-reference.md#native-http)
+For decoded events, use [`create_chat_completion_stream`](../../examples/example-rs/src/bin/chat-completions.rs).
+For raw SSE, set `"stream": true` in the JSON body and consume `response.body`
+before verifying the receipt. HTTP chunks can split or combine events.
+[Supported endpoints](api-reference.md#native-http)
 
 ## Encryption and TLS binding
 

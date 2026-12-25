@@ -29,14 +29,12 @@ from nearai_inference_sdk import (
     verify_response,
 )
 
-from utils.config import required
-
 BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
 MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 
 async def main() -> None:
-    api_key = required('NEARAI_API_KEY') if '--chat' in sys.argv[1:] else None
+    api_key = os.environ['NEARAI_API_KEY'] if '--chat' in sys.argv[1:] else None
     materials = await fetch_attestation_materials()
     gateway, models = await verify_attestations_offline(materials)
 
