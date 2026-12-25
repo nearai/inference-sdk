@@ -1,5 +1,4 @@
 import invalidRequests from '../../test-fixtures/e2ee-requests.json';
-import type { ClassicalSigningAlgo as SigningAlgo } from '../src/algorithms';
 import { decodeInferenceRequest } from '../src/boundaries/inference';
 import { prepareE2eeChatRequest, VerificationError } from '../src/browser';
 import { NO_ALIASING_HEADER } from '../src/cloud-api/connection';
@@ -15,6 +14,7 @@ import {
   captureCompletion,
   type RecordExchange,
 } from '../src/response/capture';
+import type { ClassicalSigningAlgo as SigningAlgo } from '../src/utils/algorithms';
 
 const endpoint = 'https://gateway.test/v1/chat/completions';
 // A, é, €, and 🌍 exercise 1-, 2-, 3-, and 4-byte UTF-8 sequences.

@@ -1,7 +1,6 @@
 import { sha256, sha512 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
-import { isPqAlgorithm } from '../algorithms';
 import { supportsPqEndpoint } from '../encryption/v4/protocol';
 import type { SigningIdentity } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
@@ -9,6 +8,7 @@ import type {
   VerifyGatewayResponseParams,
   VerifyModelResponseParams,
 } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 
 function payloadMismatch() {

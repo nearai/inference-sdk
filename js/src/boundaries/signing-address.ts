@@ -1,5 +1,5 @@
-import { signingAddressBytes } from '../algorithms';
 import type { SigningAlgo } from '../types/attestation-common';
+import { signingAddressBytes } from '../utils/algorithms';
 import { hexToBuffer } from '../utils/common';
 import { invalidInput } from '../utils/errors';
 

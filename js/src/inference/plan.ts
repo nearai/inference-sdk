@@ -1,7 +1,7 @@
-import { isPqAlgorithm } from '../algorithms';
 import type { StreamProtocol } from '../response/events';
 import type { SignerPolicy } from '../response/verify';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { invalidInput } from '../utils/errors';
 import type { Encryption, InferenceConfig } from './options';
 

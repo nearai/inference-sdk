@@ -1,10 +1,10 @@
-import { isPqAlgorithm } from '../algorithms';
 import { getCompletionSignature } from '../cloud-api/signature';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type { CompletionSignatureQuery } from '../types/cloud-api';
 import type { DeploymentEvidence } from '../types/deployment';
 import type { VerifiedModelAttestation } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { withPartialResult } from '../utils/errors';
 import { connectGateway, type GatewayTransport } from './gateway';
 import { verifyModels } from './models';

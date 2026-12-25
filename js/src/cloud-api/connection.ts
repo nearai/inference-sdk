@@ -1,4 +1,3 @@
-import { isPqAlgorithm } from '../algorithms';
 import { isNetworkFailure } from '../transport/backoff';
 import { limitResponseBody } from '../transport/body';
 import {
@@ -9,6 +8,7 @@ import {
   shouldRetryResponse,
 } from '../transport/retry';
 import type { CloudApiOptions } from '../types/cloud-api';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { parseJsonBytes } from '../utils/common';
 import {
   ApiError,

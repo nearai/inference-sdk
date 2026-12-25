@@ -1,6 +1,6 @@
-import { isPqAlgorithm } from '../algorithms';
 import type { ModelKey } from '../encryption/model-key';
 import type { VerifiedModelAttestation } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 import type { DeploymentConfig } from './options';
 

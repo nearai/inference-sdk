@@ -2,7 +2,6 @@ import { Buffer } from 'buffer';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import * as v from 'valibot';
-import { isPqAlgorithm } from '../algorithms';
 import { CompletionRequestModelSchema } from '../schemas/inference';
 import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
@@ -10,6 +9,7 @@ import type {
   VerifyGatewayResponseParams,
   VerifyModelResponseParams,
 } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { hexToBuffer, parseJsonBytes } from '../utils/common';
 import { type SdkErrorOptions, VerificationError } from '../utils/errors';
 import { verifyGatewayReceipt, verifyModelReceipt } from './pq';

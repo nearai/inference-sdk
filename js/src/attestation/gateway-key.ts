@@ -1,10 +1,10 @@
-import { isPqAlgorithm } from '../algorithms';
 import type { SigningIdentity } from '../types/attestation-common';
 import type { GatewayAttestation } from '../types/attestation-gateway';
 import type {
   GatewayClientBinding,
   GatewayTlsBinding,
 } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 import {
   verifyPeerSpkiFingerprint,

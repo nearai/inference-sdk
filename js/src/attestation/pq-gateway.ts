@@ -5,12 +5,12 @@ import {
   hexToBytes,
   utf8ToBytes,
 } from '@noble/hashes/utils.js';
-import { isPqAlgorithm, pqKeys } from '../algorithms';
 import type { GatewayAttestation } from '../types/attestation-gateway';
 import type {
   GatewayClientBinding,
   GatewayTlsBinding,
 } from '../types/verification';
+import { isPqAlgorithm, pqKeys } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 
 function invalid(): never {

@@ -1,8 +1,8 @@
-import { isPqAlgorithm } from '../algorithms';
 import type { CloudApiConnection } from '../cloud-api/connection';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { E2eeVersion } from '../types/e2ee';
 import type { E2eeOptions } from '../types/inference';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { invalidInput } from '../utils/errors';
 
 export type Encryption = { version: E2eeVersion; keyMode?: 'ephemeral' };

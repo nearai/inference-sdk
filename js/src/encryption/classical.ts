@@ -6,8 +6,8 @@ import { Buffer } from 'buffer';
 import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
-import type { ClassicalSigningAlgo as SigningAlgo } from '../algorithms';
-import { classicalKeys } from '../algorithms';
+import type { ClassicalSigningAlgo as SigningAlgo } from '../utils/algorithms';
+import { classicalKeys } from '../utils/algorithms';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 import {

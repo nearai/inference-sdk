@@ -1,4 +1,3 @@
-import { isPqAlgorithm } from '../algorithms';
 import type { DefaultVerifiers } from '../attestation/verifiers';
 import { validateModelKeyMode } from '../cloud-api/attestation';
 import {
@@ -17,6 +16,7 @@ import type {
   GatewaySettings,
   ModelVerificationOptions,
 } from '../types/deployment';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { invalidInput, VerificationError } from '../utils/errors';
 
 export type DeploymentConfig = {

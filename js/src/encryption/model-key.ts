@@ -5,7 +5,7 @@ import {
   classicalKeys,
   isPqAlgorithm,
   type PqSigningAlgo,
-} from '../algorithms';
+} from '../utils/algorithms';
 
 import { hexToBuffer } from '../utils/common';
 import { invalidInput, VerificationError } from '../utils/errors';

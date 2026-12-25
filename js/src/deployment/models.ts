@@ -1,4 +1,3 @@
-import { isPqAlgorithm } from '../algorithms';
 import { runDeploymentPolicy } from '../attestation/deployment';
 import { verifyModel } from '../attestation/model';
 import { getModelAttestations } from '../cloud-api/attestation';
@@ -8,6 +7,7 @@ import {
   supportsNearModelAttestation,
 } from '../cloud-api/metadata';
 import type { VerifiedModelAttestation } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 import type { DeploymentConfig } from './options';
 

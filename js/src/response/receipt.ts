@@ -1,4 +1,3 @@
-import { isPqAlgorithm } from '../algorithms';
 import { resolveCloudApiOptions } from '../cloud-api/connection';
 import { getCompletionSignature } from '../cloud-api/signature';
 import type { ModelKey } from '../encryption/model-key';
@@ -10,6 +9,7 @@ import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { ApiError, invalidInput, VerificationError } from '../utils/errors';
 import type { RecordExchange } from './capture';
 import {

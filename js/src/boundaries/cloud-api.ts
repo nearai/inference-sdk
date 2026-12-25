@@ -1,5 +1,4 @@
 import * as v from 'valibot';
-import { signingAddressBytes } from '../algorithms';
 import {
   CloudApiGatewayAttestationResponseSchema,
   CloudApiModelAttestationResponseSchema,
@@ -25,6 +24,7 @@ import type {
   OhttpAttestation,
   OhttpAttestationResponse,
 } from '../types/ohttp';
+import { signingAddressBytes } from '../utils/algorithms';
 import { trimHexPrefix } from '../utils/common';
 import { ApiError } from '../utils/errors';
 import { describeExpected, describeValue } from './issues';

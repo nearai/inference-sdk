@@ -1,5 +1,5 @@
 import * as v from 'valibot';
-import { classicalAlgorithms, pqAlgorithms } from '../algorithms';
+import { classicalAlgorithms, pqAlgorithms } from '../utils/algorithms';
 
 const SigningAlgoValues = [...classicalAlgorithms, ...pqAlgorithms] as const;
 export const SigningAlgoSchema = v.picklist(SigningAlgoValues);

@@ -2,15 +2,15 @@ import { sha512 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { Buffer } from 'buffer';
 import { computeAddress } from 'ethers';
+import type { SigningIdentity } from '../types/attestation-common';
+import type { ModelAttestation } from '../types/attestation-model';
+import type { ModelClientBinding } from '../types/verification';
 import {
   type ClassicalSigningAlgo,
   classicalKeys,
   isPqAlgorithm,
   type PqSigningAlgo,
-} from '../algorithms';
-import type { SigningIdentity } from '../types/attestation-common';
-import type { ModelAttestation } from '../types/attestation-model';
-import type { ModelClientBinding } from '../types/verification';
+} from '../utils/algorithms';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
 import {

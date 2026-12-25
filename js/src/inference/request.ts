@@ -1,10 +1,10 @@
-import { isPqAlgorithm } from '../algorithms';
 import { decodeInferenceRequest } from '../boundaries/inference';
 import { NO_ALIASING_HEADER } from '../cloud-api/connection';
 import type { ModelKey } from '../encryption/model-key';
 import { prepareDecodedRequest } from '../encryption/request';
 import { captureCompletion } from '../response/capture';
 import { removeE2eeHeaders } from '../transport/headers';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { invalidInput, VerificationError } from '../utils/errors';
 import { receiveJson } from './json';
 import type { Operation, RequestContext } from './protocol';

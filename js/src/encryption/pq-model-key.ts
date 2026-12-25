@@ -1,6 +1,6 @@
 import { sha512 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { type PqSigningAlgo, pqKeys } from '../algorithms';
+import { type PqSigningAlgo, pqKeys } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 
 export type PqModelKeys = {

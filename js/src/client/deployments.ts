@@ -1,4 +1,3 @@
-import { isPqAlgorithm } from '../algorithms';
 import type { GatewayTransport } from '../deployment/gateway';
 import {
   nextCandidate,
@@ -13,6 +12,7 @@ import {
 } from '../deployment/verify';
 import { canRefreshGolden } from '../golden';
 import { awaitWithAbort } from '../utils/abort';
+import { isPqAlgorithm } from '../utils/algorithms';
 import type { ClientConfig } from './options';
 
 type CachedDeployment = { session: Session; expiresAt: number };

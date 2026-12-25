@@ -1,10 +1,10 @@
 import { Buffer } from 'buffer';
-import { signingAddressBytes } from '../algorithms';
 import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type {
   AttestationEvidence,
   SigningIdentity,
 } from '../types/attestation-common';
+import { signingAddressBytes } from '../utils/algorithms';
 import {
   hexToBuffer,
   requireByteLength,

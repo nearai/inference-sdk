@@ -1,4 +1,3 @@
-import { isPqAlgorithm } from '../algorithms';
 import { isPqModelKey, type ModelKey } from '../encryption/model-key';
 import type { SigningAlgo } from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
@@ -9,6 +8,7 @@ import type {
   VerifiedGatewayAttestation,
   VerifiedModelAttestation,
 } from '../types/verification';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { VerificationError } from '../utils/errors';
 import { verifyGatewayResponse, verifyModelResponse } from './signatures';
 import { findModelAttestationsForSignature } from './signers';
