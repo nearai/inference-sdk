@@ -68,8 +68,10 @@ attestation policies and deployment checks.
 
 ## Documentation
 
+- [Post-quantum inference](../docs/post-quantum.md) covers encrypted requests, streaming, and receipt recovery.
+
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
   encryption, deployment policies, and standalone verification.
 - [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#rust-setup): Gateway and experimental Direct workflows.
+- [Runnable examples](../examples/README.md#rust-setup) for Gateway inference and standalone verification.
 - [Live E2E tests](../e2e/README.md).

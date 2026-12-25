@@ -91,12 +91,16 @@ def required_env(name: str) -> str:
     return value
 
 
-def live_models(endpoint: str, *, ephemeral: bool = False) -> list[dict]:
+def live_models(
+    endpoint: str, *, ephemeral: bool = False, pq: bool = False
+) -> list[dict]:
     selected = json.loads(required_env('NEARAI_E2E_MODELS'))
     models = [
         model
         for model in selected
-        if model['endpoint'] == endpoint and (not ephemeral or model.get('ephemeral'))
+        if model['endpoint'] == endpoint
+        and (not ephemeral or model.get('ephemeral'))
+        and (not pq or (model['provider'] == 'near' and model.get('pq')))
     ]
     assert models, f'Expected {endpoint} models from the catalog'
     return models

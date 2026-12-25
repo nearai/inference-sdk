@@ -14,9 +14,6 @@ See the [shared guide](../README.md) for setup.
 | `go run ./gateway/messages` | Native Messages JSON/SSE and Gateway receipts |
 | `go run ./gateway/messages-with-anthropic-sdk` | Official Anthropic Messages JSON/SSE and Gateway receipts |
 | `go run ./gateway/systemone` | Text decisions or PNG image/Box decisions with verified receipts |
-| `go run ./direct/chat-completions` | Experimental native direct Chat with E2EE and receipts |
-| `go run ./direct/chat-completions-bare` | Experimental standalone Direct verification of plaintext Chat bodies over HTTPS |
-| `go run ./direct/chat-completions-with-openai-sdk` | Experimental official OpenAI direct Chat with E2EE and receipts |
 
 For System One, set `NEARAI_MODEL` to your System One model ID. The example
 also accepts a [PNG image](../README.md#system-one-images).

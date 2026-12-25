@@ -26,6 +26,26 @@ type E2EEModelKey struct {
 	SigningAlgo SigningAlgo
 	PublicKey   string
 }
+
+// E2EEKeySource accepts an E2EEModelKey or the signing and encryption keys
+// from the same verified model report.
+type E2EEKeySource interface {
+	E2EEModelKey | E2EEModelKeys
+	modelKeys() (E2EEModelKey, string)
+}
+
+func (k E2EEModelKey) modelKeys() (E2EEModelKey, string) { return k, "" }
+
+// E2EEModelKeys supplies an independent encryption key for v4.
+type E2EEModelKeys struct {
+	E2EEModelKey
+	EncryptionPublicKey string
+}
+
+func (k E2EEModelKeys) modelKeys() (E2EEModelKey, string) {
+	return k.E2EEModelKey, k.EncryptionPublicKey
+}
+
 type e2eeKey struct {
 	algo   SigningAlgo
 	public string
@@ -38,10 +58,20 @@ type PreparedE2EEChatRequest struct {
 	Request       *http.Request
 	key           e2eeKey
 	version       E2EEVersion
+	pq            *pqExchange
 	v4Nonce       [16]byte
 	v4Shared      []byte
 	v4Endpoint    string
 	v4OuterStream bool
+}
+
+// ResponseContext returns the original inputs required by VerifyModelResponse
+// for v4 receipts. The nonce is a copy independent of the decryption state.
+func (p *PreparedE2EEChatRequest) ResponseContext() ModelResponseContext {
+	if p.version != E2EEVersion4 {
+		return ModelResponseContext{}
+	}
+	return ModelResponseContext{EndpointPath: p.v4Endpoint, RequestNonce: bytes.Clone(p.v4Nonce[:])}
 }
 
 func newE2EEKey(algo SigningAlgo) (e2eeKey, error) {
@@ -569,7 +599,7 @@ func decodeObject(b []byte) (map[string]any, error) {
 }
 
 // PrepareE2EEChatRequest encrypts a Chat request using the default E2EE version.
-func PrepareE2EEChatRequest(req *http.Request, key E2EEModelKey, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+func PrepareE2EEChatRequest[K E2EEKeySource](req *http.Request, key K, keyMode ...string) (*PreparedE2EEChatRequest, error) {
 	return PrepareE2EEChatRequestWithVersion(req, key, 0, keyMode...)
 }
 
@@ -629,6 +659,14 @@ func (p *PreparedE2EEChatRequest) DecryptJSON(wire []byte) ([]byte, error) {
 	if p.version == E2EEVersion4 {
 		if p.v4OuterStream {
 			return nil, failure("e2ee.decryption_failed", nil)
+		}
+		if p.pq != nil {
+			x := *p.pq
+			values, err := x.decode(bytes.NewReader(wire), nil)
+			if err != nil {
+				return nil, err
+			}
+			return values[0], nil
 		}
 		body, e := decodeObject(wire)
 		if e != nil {

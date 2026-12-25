@@ -85,6 +85,38 @@
       "version": 4,
       "model_key_mode": "ephemeral",
       "verify_first": true
+    },
+    {
+      "id": "pq_plaintext_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 4,
+      "verify_first": false
+    },
+    {
+      "id": "pq_plaintext_ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 4,
+      "verify_first": true
+    },
+    {
+      "id": "pq_e2ee_v4_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "verify_first": true
+    },
+    {
+      "id": "pq_e2ee_v4_ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "verify_first": false
     }
   ],
   "amd_kds_url": "https://cloud.near.ai/api/proxy/kds",

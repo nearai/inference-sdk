@@ -24,7 +24,9 @@ pub(super) async fn verify_chat(
         Some(other) => panic!("Unknown model key mode {other}"),
         None => None,
     };
-    let ephemeral = model_key_mode == Some(ModelKeyMode::Ephemeral);
+    let encrypted_pq = mode.is_pq() && e2ee;
+    let ephemeral = encrypted_pq || model_key_mode == Some(ModelKeyMode::Ephemeral);
+    let expects_model = model.provider == "near" && (!mode.is_pq() || e2ee);
 
     let mut options = InferenceClientOptions {
         api_key: Some(required_env("NEARAI_API_KEY")?),
@@ -84,7 +86,15 @@ pub(super) async fn verify_chat(
                 GatewayTlsBinding::Attested { .. }
             ));
 
-            if model.provider == "near" {
+            if mode.is_pq() {
+                assert_eq!(verified.gateway.evidence.signer.signing_algo, signing_algo);
+                assert!(verified.gateway.report.signing_public_key.is_some());
+            }
+            if encrypted_pq {
+                assert_eq!(verified.models.len(), 1);
+            }
+
+            if expects_model {
                 assert!(!verified.models.is_empty(), "Expected NEAR model evidence");
                 for report in &verified.models {
                     assert_eq!(report.gpu_evidence, GpuEvidenceStatus::Verified);
@@ -102,6 +112,11 @@ pub(super) async fn verify_chat(
                         assert_eq!(report.evidence.signer.signing_algo, signing_algo);
                         assert!(report.signing_public_key.is_some());
                     }
+
+                    if encrypted_pq {
+                        assert!(report.report.encryption_public_key.is_some());
+                        assert!(report.model_key_id.is_some());
+                    }
                 }
             } else {
                 assert!(
@@ -111,7 +126,11 @@ pub(super) async fn verify_chat(
             }
 
             let again = client.verify(&model.id).await?;
-            assert_eq!(again.verified_at, verified.verified_at);
+
+            if !encrypted_pq {
+                assert_eq!(again.verified_at, verified.verified_at);
+            }
+
             assert_eq!(again.gateway, verified.gateway);
             assert_eq!(again.models, verified.models);
         }
@@ -122,15 +141,19 @@ pub(super) async fn verify_chat(
         assert_eq!(receipt.id, id);
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
 
-        if e2ee_version == E2eeVersion::V4
+        if !expects_model {
+            assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
+            assert!(super::same_signer(
+                &verified.gateway.evidence.signer,
+                &receipt.signature.signer,
+            ));
+        } else if e2ee_version == E2eeVersion::V4
             || (primary && e2ee && signing_algo == SigningAlgo::Ed25519 && !ohttp)
         {
             assert_eq!(
                 receipt.signature_kind(),
                 CompletionSignatureKind::ProviderTee
             );
-        } else if model.provider != "near" {
-            assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
         }
 
         if receipt.signature_kind() == CompletionSignatureKind::ProviderTee {

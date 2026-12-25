@@ -101,7 +101,7 @@ export type InferenceClientCommonOptions = {
   readonly responseCacheTimeToLiveMs?: number;
   /**
    * Encrypt Chat payloads directly to the verified model key.
-   * Defaults to `false` in both Gateway and direct clients.
+   * Defaults to `false`.
    * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
    * deployments still use model verification and key routing with E2EE off.
    */
@@ -126,12 +126,12 @@ export type InferenceClientCommonOptions = {
   readonly modelVerification?: ModelVerificationOptions;
 };
 
-/** OHTTP key attestations are signed with Ed25519 on both endpoint types. */
+/** OHTTP key attestations are signed with Ed25519 by the Gateway. */
 export type InferenceEncryptionOptions =
   | {
       /** Encapsulate Chat requests with OHTTP. Defaults to false. Independent of Chat E2EE. */
       readonly ohttp?: false;
-      /** Signing and field-encryption algorithm. Defaults to ed25519. */
+      /** Defaults to ed25519. ML-DSA selects Gateway receipts for plaintext or X-Wing model receipts with E2EE v4. */
       readonly signingAlgo?: SigningAlgo;
     }
   | {

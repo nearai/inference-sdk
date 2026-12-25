@@ -14,6 +14,8 @@ Set `NEARAI_API_KEY` through your local secret manager or shell and set
 | Production | `https://cloud-api.near.ai/v1` |
 
 From the repository root, select the test models with Node.js 24.22.1+.
+To run one SDK, set `NEARAI_E2E_LANGUAGE` to `javascript`, `python`, `rust`
+or `go` before selecting models.
 
 ```sh
 export NEARAI_E2E_MODELS="$(node e2e/select-models.mjs)"
@@ -33,7 +35,7 @@ pnpm test:e2e
 ```sh
 # Python 3.12
 cd py
-uv sync --locked
+uv sync --locked --extra pq
 uv run --no-sync pytest e2e -v --tb=short
 ```
 
@@ -70,12 +72,12 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 ## Change a test model
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
-provider and endpoints. Chat entries with `"amd": true` require a verified
-SEV-SNP launch measurement on every model report. In both environments, these
-cases fetch AMD certificates and revocation lists through the KDS proxy configured
-by `amd_kds_url` in [live-cases.json](live-cases.json).
-The first NEAR Chat model is the default for shared
-encryption and client tests. Live runs skip Chutes and Tinfoil. Validate the new ID in both environments.
+provider and endpoints. The first NEAR Chat model is the default for shared
+encryption and client tests. Live runs skip Chutes and Tinfoil. Chat cases marked
+`"amd": true` check the SEV-SNP launch measurement on every model report and
+fetch AMD collateral through `amd_kds_url` in [live-cases.json](live-cases.json).
+
+Validate the new ID in both environments.
 
 ```sh
 node --test e2e/select-models.test.mjs
@@ -87,5 +89,20 @@ Set `ephemeral` to `true` on a NEAR Chat model in [models.json](models.json) to
 also test ephemeral keys. The E2EE v4 cases cover Ed25519, ECDSA and Ed25519
 over OHTTP. For both JSON and streaming responses, each SDK checks that the
 model signer matches a verified ephemeral key for the requested model.
+
+Set `pq` to `true` on a NEAR Chat model that supports both [post-quantum profiles](../docs/post-quantum.md).
+Each SDK tests ML-DSA-65 and ML-DSA-87 with JSON and streaming responses.
+Plaintext Chat requires a Gateway receipt and no model evidence. E2EE v4
+Chat requires an attested X-Wing key and a receipt signed by the selected model.
+These cases run without OHTTP. To run just these cases after selecting
+models and preparing the SDKs above, use the following commands from the
+repository root.
+
+```sh
+node --test --test-name-pattern='^chat/pq_' js/e2e/gateway.test.ts
+(cd py && uv run --no-sync pytest e2e/test_gateway.py -k pq_)
+CGO_ENABLED=0 go -C go test -tags=e2e ./e2e -run '^TestChat$/^pq_' -count=1
+(cd rs && cargo test --locked --test e2e -- --ignored --test-threads=1 chat/pq_)
+```
 
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

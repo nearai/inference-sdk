@@ -4,7 +4,7 @@ mod messages;
 mod responses;
 mod systemone;
 
-use nearai_inference_sdk::SigningIdentity;
+use nearai_inference_sdk::{SigningAlgo, SigningIdentity};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{env, error::Error, io};
@@ -12,7 +12,7 @@ use std::{env, error::Error, io};
 #[derive(Clone, Deserialize)]
 struct ReceiptMode {
     id: String,
-    signing_algo: nearai_inference_sdk::SigningAlgo,
+    signing_algo: SigningAlgo,
     ohttp: bool,
 }
 
@@ -24,6 +24,15 @@ struct ChatMode {
     version: Option<u8>,
     model_key_mode: Option<String>,
     verify_first: bool,
+}
+
+impl ChatMode {
+    fn is_pq(&self) -> bool {
+        matches!(
+            self.receipt.signing_algo,
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87
+        )
+    }
 }
 
 /*
@@ -40,7 +49,7 @@ struct LiveCases {
     chat: Vec<ChatMode>,
     amd_kds_url: String,
     receipts: Vec<ReceiptMode>,
-    systemone: Vec<nearai_inference_sdk::SigningAlgo>,
+    systemone: Vec<SigningAlgo>,
 }
 
 fn cases() -> LiveCases {
@@ -54,6 +63,8 @@ struct LiveModel {
     endpoint: String,
     #[serde(default)]
     ephemeral: bool,
+    #[serde(default)]
+    pq: bool,
     #[serde(default)]
     amd: bool,
 }
@@ -207,6 +218,7 @@ fn main() -> io::Result<()> {
                         "provider": model["provider"],
                         "endpoint": endpoint,
                         "ephemeral": model["ephemeral"].as_bool().unwrap_or(false),
+                        "pq": model["pq"].as_bool().unwrap_or(false),
                         "amd": model["amd"].as_bool().unwrap_or(false),
                     }));
                 }
@@ -244,6 +256,7 @@ fn main() -> io::Result<()> {
             .iter()
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
             .filter(|m| mode.model_key_mode.is_none() || m.ephemeral)
+            .filter(|m| !mode.is_pq() || (m.provider == "near" && m.pq))
             .collect();
         if selected.is_empty() {
             return Err(io::Error::other(format!(

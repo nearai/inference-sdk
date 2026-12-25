@@ -178,19 +178,15 @@ def test_shared_vectors_cover_algorithms_utf8_and_tls():
             vector['model'],
             vector['algorithm'],
         )
-        verify_ephemeral_model_report_data(
-            *args, tls_fingerprint=vector['tls_fingerprint']
-        )
-        with pytest.raises(VerificationError):
-            verify_ephemeral_model_report_data(
-                *args[:3],
-                'other-model',
-                args[4],
-                tls_fingerprint=vector['tls_fingerprint'],
-            )
         if vector['tls_fingerprint'] is not None:
-            with pytest.raises(VerificationError):
+            with pytest.raises(
+                VerificationError, match='binding.model_public_key_mismatch'
+            ):
                 verify_ephemeral_model_report_data(*args)
+            continue
+        verify_ephemeral_model_report_data(*args)
+        with pytest.raises(VerificationError):
+            verify_ephemeral_model_report_data(*args[:3], 'other-model', args[4])
 
 
 def _chat_error(status, code):

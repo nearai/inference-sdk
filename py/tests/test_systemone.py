@@ -809,3 +809,27 @@ async def test_typesafe_images_sent_as_json_and_box_receipt_verified(monkeypatch
         '<photo>': {'type': 'image', 'format': 'jpeg', 'data_base64': jpeg},
     }
     assert len(gateway.requests) == 1
+
+
+@pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
+async def test_system_one_rejects_ml_dsa_before_inference(monkeypatch, algorithm):
+    pytest.importorskip('nearai_inference_sdk.core.pq_e2ee_v4')
+    gateway = DecisionGateway()
+    gateway.install(monkeypatch)
+    async with gateway.client(
+        e2ee=False, e2ee_version=4, signing_algo=algorithm
+    ) as client:
+        with pytest.raises(ApiError) as failed:
+            await client.system_one(**REQUEST)
+        assert failed.value.failure.code == 'api.invalid_input'
+        with pytest.raises(ApiError) as legacy:
+            await client.systemone.create(REQUEST)
+        assert legacy.value.failure.code == 'api.invalid_input'
+        with pytest.raises(ApiError) as raw:
+            await client.send(
+                httpx.Request(
+                    'POST', httpx.URL(client.base_url).join('systemone'), json=REQUEST
+                )
+            )
+        assert raw.value.failure.code == 'api.invalid_input'
+    assert not gateway.requests

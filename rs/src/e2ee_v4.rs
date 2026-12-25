@@ -9,7 +9,7 @@ use crate::{
     e2ee::{
         canonical_reply_key, decrypt_symmetric, derive_hkdf_sha256,
         encrypt_bytes_with_aad_and_shared_secret, invalid, remove_body_headers,
-        remove_e2ee_headers, E2eeModelKey, PreparedE2eeChatRequest, ResponseContext, ResponseKey,
+        remove_e2ee_headers, E2eeModelKeys, PreparedE2eeChatRequest, ResponseContext, ResponseKey,
     },
     errors::protocol,
     util::decode_hex,
@@ -85,7 +85,7 @@ pub const E2EE_V4_SUPPORTED_ENDPOINTS: &[&str] = &[
     "/v1/images/generations",
 ];
 
-fn supports_stream(endpoint_path: &str) -> bool {
+pub(crate) fn supports_stream(endpoint_path: &str) -> bool {
     matches!(endpoint_path, "/v1/chat/completions" | "/v1/completions")
 }
 
@@ -137,6 +137,22 @@ pub(crate) fn build_request_aad(
     outer_stream: bool,
 ) -> Result<Vec<u8>, VerificationError> {
     let (suite, canonical) = canonical_reply_key(algo, reply_public)?;
+    Ok(request_aad(
+        suite,
+        &canonical,
+        endpoint_path,
+        outer_model,
+        outer_stream,
+    ))
+}
+
+pub(crate) fn request_aad(
+    suite: u8,
+    canonical: &[u8],
+    endpoint_path: &str,
+    outer_model: &str,
+    outer_stream: bool,
+) -> Vec<u8> {
     let mut aad = Vec::with_capacity(
         E2EE_V4_REQUEST_DOMAIN.len()
             + 1
@@ -149,14 +165,14 @@ pub(crate) fn build_request_aad(
     );
     aad.extend_from_slice(E2EE_V4_REQUEST_DOMAIN);
     aad.push(suite);
-    aad.extend_from_slice(&canonical);
+    aad.extend_from_slice(canonical);
     aad.push(0);
     aad.extend_from_slice(endpoint_path.as_bytes());
     aad.push(0);
     aad.extend_from_slice(outer_model.as_bytes());
     aad.push(0);
     aad.push(u8::from(outer_stream));
-    Ok(aad)
+    aad
 }
 
 pub(crate) fn derive_response_key(
@@ -190,6 +206,31 @@ pub(crate) fn build_response_aad(
     is_final: bool,
 ) -> Result<Vec<u8>, VerificationError> {
     let (suite, canonical) = canonical_reply_key(algo, reply_public)?;
+    Ok(response_aad(
+        suite,
+        &canonical,
+        request_nonce,
+        response_salt,
+        endpoint_path,
+        outer_stream,
+        frame_kind,
+        chunk_seq,
+        is_final,
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn response_aad(
+    suite: u8,
+    canonical: &[u8],
+    request_nonce: &[u8; 16],
+    response_salt: &[u8; 16],
+    endpoint_path: &str,
+    outer_stream: bool,
+    frame_kind: u8,
+    chunk_seq: u64,
+    is_final: bool,
+) -> Vec<u8> {
     let mut aad = Vec::with_capacity(
         E2EE_V4_RESPONSE_DOMAIN.len()
             + 1
@@ -206,7 +247,7 @@ pub(crate) fn build_response_aad(
     );
     aad.extend_from_slice(E2EE_V4_RESPONSE_DOMAIN);
     aad.push(suite);
-    aad.extend_from_slice(&canonical);
+    aad.extend_from_slice(canonical);
     aad.push(0);
     aad.extend_from_slice(request_nonce);
     aad.push(0);
@@ -216,7 +257,7 @@ pub(crate) fn build_response_aad(
     aad.extend_from_slice(&[0, u8::from(outer_stream), 0, frame_kind, 0]);
     aad.extend_from_slice(&chunk_seq.to_be_bytes());
     aad.push(u8::from(is_final));
-    Ok(aad)
+    aad
 }
 
 pub(crate) fn encode_request_frame(
@@ -302,7 +343,7 @@ pub(crate) fn decode_response_frame(frame: &[u8]) -> Result<&[u8], VerificationE
     Ok(&frame[RESPONSE_FRAME_HEADER_LEN..end])
 }
 
-pub(super) fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError> {
+pub(crate) fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError> {
     for &supported in E2EE_V4_SUPPORTED_ENDPOINTS {
         if path == supported || path.ends_with(supported) {
             return Ok(supported);
@@ -316,9 +357,10 @@ pub(super) fn resolve_endpoint_path(path: &str) -> Result<&'static str, ApiError
     })
 }
 
-pub fn prepare_e2ee_v4_request(
+/// Supply both verified public keys for ML-DSA. See [E2eeModelKeys].
+pub fn prepare_e2ee_v4_request<'a>(
     mut request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     endpoint_path: Option<&str>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     if request.method() != reqwest::Method::POST {
@@ -361,6 +403,20 @@ pub fn prepare_e2ee_v4_request(
             actual: None,
         })?
         .to_owned();
+    let keys = model.into();
+    if let Some(profile) = keys.signing.signing_algo.pq_profile() {
+        let encryption = decode_hex(keys.encryption.ok_or_else(invalid)?).map_err(|_| invalid())?;
+        let signing = decode_hex(&keys.signing.public_key).map_err(|_| invalid())?;
+        let (recipient, _) = profile.model_keys(&outer_model, &encryption, &signing)?;
+
+        let (request, pending) = recipient.prepare_at(request, resolved_path, &value)?;
+        return Ok(PreparedE2eeChatRequest {
+            request,
+            ctx: ResponseContext::V4(Box::new(pending)),
+        });
+    }
+
+    let model = keys.classical()?;
     let allow_stream = supports_stream(resolved_path);
     let outer_stream = if allow_stream {
         match value.get("stream") {
@@ -380,7 +436,7 @@ pub fn prepare_e2ee_v4_request(
         false
     };
 
-    let (key, public) = ResponseKey::generate(model.signing_algo);
+    let (_, public) = ResponseKey::generate(model.signing_algo)?;
     let mut request_nonce = [0u8; 16];
     OsRng.fill_bytes(&mut request_nonce);
     let now_secs = SystemTime::now()
@@ -424,23 +480,89 @@ pub fn prepare_e2ee_v4_request(
     *request.body_mut() = Some(Value::Object(outer).to_string().into());
     Ok(PreparedE2eeChatRequest {
         request,
-        ctx: ResponseContext {
-            key,
-            v4: Some(V4DecryptContext {
-                algo: model.signing_algo,
-                reply_public: public,
-                request_nonce,
-                request_shared_secret,
-                endpoint_path: resolved_path,
-                outer_stream,
-            }),
-        },
+        ctx: ResponseContext::V4(Box::new(V4DecryptContext {
+            algo: model.signing_algo,
+            reply_public: public,
+            request_nonce,
+            request_shared_secret,
+            endpoint_path: resolved_path,
+            outer_stream,
+        })),
     })
+}
+
+pub(crate) trait ResponseCipher {
+    fn response_context(&self) -> (&'static str, [u8; 16]);
+    fn streaming(&self) -> bool;
+    fn open_frame(
+        &self,
+        blob: &[u8],
+        response_salt: [u8; 16],
+        frame_kind: u8,
+        chunk_seq: u64,
+        is_final: bool,
+    ) -> Result<Vec<u8>, VerificationError>;
+}
+
+impl ResponseCipher for V4DecryptContext {
+    fn response_context(&self) -> (&'static str, [u8; 16]) {
+        (self.endpoint_path, self.request_nonce)
+    }
+
+    fn streaming(&self) -> bool {
+        self.outer_stream
+    }
+
+    fn open_frame(
+        &self,
+        blob: &[u8],
+        response_salt: [u8; 16],
+        frame_kind: u8,
+        chunk_seq: u64,
+        is_final: bool,
+    ) -> Result<Vec<u8>, VerificationError> {
+        let nonce_len = match self.algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => {
+                return Err(decryption_failed("invalid classical cipher"))
+            }
+            SigningAlgo::Ecdsa => 12,
+            SigningAlgo::Ed25519 => 24,
+        };
+        let header_len = RESPONSE_SALT_LEN + nonce_len;
+        if blob.len() < header_len + AUTH_TAG_LEN {
+            return Err(decryption_failed("ciphertext too short"));
+        }
+        let response_key = derive_response_key(
+            &self.request_shared_secret,
+            &response_salt,
+            self.algo,
+            &self.reply_public,
+            &self.request_nonce,
+        )?;
+        let aad = build_response_aad(
+            self.algo,
+            &self.reply_public,
+            &self.request_nonce,
+            &response_salt,
+            self.endpoint_path,
+            self.outer_stream,
+            frame_kind,
+            chunk_seq,
+            is_final,
+        )?;
+        decrypt_symmetric(
+            self.algo,
+            &response_key,
+            &blob[RESPONSE_SALT_LEN..header_len],
+            &blob[header_len..],
+            &aad,
+        )
+    }
 }
 
 pub(crate) fn decrypt_payload(
     ciphertext: &str,
-    v4: &V4DecryptContext,
+    v4: &dyn ResponseCipher,
     frame_kind: u8,
     chunk_seq: u64,
     is_final: bool,
@@ -450,12 +572,7 @@ pub(crate) fn decrypt_payload(
         return Err(decryption_failed("empty ciphertext"));
     }
     let blob = decode_hex(ciphertext).map_err(|_| decryption_failed("invalid ciphertext hex"))?;
-    let nonce_len = match v4.algo {
-        SigningAlgo::Ecdsa => 12,
-        SigningAlgo::Ed25519 => 24,
-    };
-    let header_len = RESPONSE_SALT_LEN + nonce_len;
-    if blob.len() < header_len + AUTH_TAG_LEN {
+    if blob.len() < RESPONSE_SALT_LEN + AUTH_TAG_LEN {
         return Err(decryption_failed("ciphertext too short"));
     }
     let response_salt: [u8; 16] = blob[..RESPONSE_SALT_LEN].try_into().unwrap();
@@ -464,31 +581,7 @@ pub(crate) fn decrypt_payload(
             return Err(decryption_failed("response_salt mismatch"));
         }
     }
-    let response_key = derive_response_key(
-        &v4.request_shared_secret,
-        &response_salt,
-        v4.algo,
-        &v4.reply_public,
-        &v4.request_nonce,
-    )?;
-    let aad = build_response_aad(
-        v4.algo,
-        &v4.reply_public,
-        &v4.request_nonce,
-        &response_salt,
-        v4.endpoint_path,
-        v4.outer_stream,
-        frame_kind,
-        chunk_seq,
-        is_final,
-    )?;
-    let frame = decrypt_symmetric(
-        v4.algo,
-        &response_key,
-        &blob[RESPONSE_SALT_LEN..header_len],
-        &blob[header_len..],
-        &aad,
-    )?;
+    let frame = v4.open_frame(&blob, response_salt, frame_kind, chunk_seq, is_final)?;
     let inner = decode_response_frame(&frame)?;
     let text = std::str::from_utf8(inner).map_err(|_| decryption_failed("invalid utf-8"))?;
     let parsed: Value =
@@ -501,9 +594,9 @@ pub(crate) fn decrypt_payload(
 
 pub(crate) fn decrypt_response_json(
     value: &Value,
-    v4: &V4DecryptContext,
+    v4: &dyn ResponseCipher,
 ) -> Result<Value, VerificationError> {
-    if v4.outer_stream {
+    if v4.streaming() {
         return Err(decryption_failed("streaming request cannot decode JSON"));
     }
     let Some(obj) = value.as_object() else {
@@ -557,14 +650,21 @@ impl V4SseState {
     pub(crate) fn transform_event(
         &mut self,
         body: &mut Value,
-        v4: &V4DecryptContext,
+        v4: &dyn ResponseCipher,
     ) -> Result<bool, InferenceError> {
-        if !v4.outer_stream {
+        if !v4.streaming() {
             return Err(decryption_failed("non-streaming request cannot decode SSE").into());
         }
-        let Some(obj) = body.as_object() else {
+        let Some(obj) = body.as_object_mut() else {
             return Err(decryption_failed("expected sse json object").into());
         };
+        if obj
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.trim().is_empty())
+        {
+            obj.remove("id");
+        }
         validate_v4_outer_envelope(
             obj,
             &["encrypted_event", "encrypted_end", "encrypted_abort"],
@@ -586,7 +686,7 @@ impl V4SseState {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| decryption_failed("encrypted_event must be non-empty string"))?;
-            let (payload, salt) = decrypt_payload(
+            let (mut payload, salt) = decrypt_payload(
                 ct,
                 v4,
                 FRAME_KIND_STREAM_EVENT,
@@ -596,6 +696,13 @@ impl V4SseState {
             )?;
             if self.pinned_salt.is_none() {
                 self.pinned_salt = Some(salt);
+            }
+            if payload
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.trim().is_empty())
+            {
+                payload.remove("id");
             }
             let inner_id = match payload.get("id") {
                 None | Some(Value::Null) => None,
@@ -719,7 +826,7 @@ mod tests {
     use super::*;
     use crate::e2ee::{
         encrypt_symmetric, prepare_e2ee_chat_request, prepare_e2ee_chat_request_with_version,
-        E2eeVersion,
+        E2eeModelKey, E2eeVersion,
     };
     use futures_util::StreamExt;
     use serde_json::json;
@@ -728,6 +835,7 @@ mod tests {
     fn response_key_from_secret(algo: SigningAlgo, secret_hex: &str) -> ResponseKey {
         let seed: [u8; 32] = hex::decode(secret_hex).unwrap().try_into().unwrap();
         match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ecdsa => ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap()),
             SigningAlgo::Ed25519 => {
                 let hash = Sha512::digest(seed);
@@ -973,6 +1081,55 @@ mod tests {
                 .unwrap();
                 assert_eq!(Value::Object(got), fv["plaintext"]);
             }
+        }
+    }
+
+    #[test]
+    fn sse_waits_for_the_first_usable_id_and_rejects_changes() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/e2ee-v4.json")).unwrap();
+        let suite = &fixture["suites"]["ed25519"];
+        let ctx = V4DecryptContext {
+            algo: SigningAlgo::Ed25519,
+            reply_public: suite["client_public_key_header_hex"]
+                .as_str()
+                .unwrap()
+                .into(),
+            request_nonce: [1; 16],
+            request_shared_secret: [2; 32],
+            endpoint_path: "/v1/chat/completions",
+            outer_stream: true,
+        };
+        let event = |payload: Value, seq| {
+            let ciphertext = encrypt_v4_blob(
+                &payload,
+                ctx.algo,
+                &ctx.reply_public,
+                &ctx.request_shared_secret,
+                &ctx.request_nonce,
+                &[3; 16],
+                ctx.endpoint_path,
+                true,
+                FRAME_KIND_STREAM_EVENT,
+                seq,
+                false,
+            );
+            let mut outer = payload;
+            outer["encrypted_event"] = Value::String(ciphertext);
+            outer
+        };
+
+        for first in [json!({}), json!({"id": ""}), json!({"id": "  "})] {
+            let mut state = V4SseState::default();
+            let mut leading = event(first, 0);
+            let mut identified = event(json!({"id": "a"}), 1);
+            let mut conflicting = event(json!({"id": "b"}), 2);
+
+            assert!(state.transform_event(&mut leading, &ctx).unwrap());
+            assert!(leading.get("id").is_none());
+            assert!(state.transform_event(&mut identified, &ctx).unwrap());
+            assert_eq!(identified["id"], "a");
+            assert!(state.transform_event(&mut conflicting, &ctx).is_err());
         }
     }
 

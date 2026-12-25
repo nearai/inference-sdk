@@ -455,38 +455,22 @@ test.each(fixture.vectors)(
   async (vector) => {
     const algo = vector.algorithm as 'ed25519' | 'ecdsa';
     const report = Buffer.from(vector.report_data, 'hex');
-    const tls = vector.tls_fingerprint ?? undefined;
-    await expect(
+    const verify = (model: string) =>
       verifyEphemeralModelReportData(
         report,
         fixture.nonce,
         vector.public_key,
-        vector.model,
+        model,
         algo,
-        tls,
-      ),
-    ).resolves.toBeUndefined();
-    await expect(
-      verifyEphemeralModelReportData(
-        report,
-        fixture.nonce,
-        vector.public_key,
-        'other-model',
-        algo,
-        tls,
-      ),
-    ).rejects.toThrow();
-    if (tls !== undefined) {
-      await expect(
-        verifyEphemeralModelReportData(
-          report,
-          fixture.nonce,
-          vector.public_key,
-          vector.model,
-          algo,
-        ),
-      ).rejects.toThrow();
+      );
+    if (vector.tls_fingerprint) {
+      await expect(verify(vector.model)).rejects.toMatchObject({
+        failure: { code: 'binding.model_public_key_mismatch' },
+      });
+      return;
     }
+    await expect(verify(vector.model)).resolves.toBeUndefined();
+    await expect(verify('other-model')).rejects.toThrow();
   },
 );
 

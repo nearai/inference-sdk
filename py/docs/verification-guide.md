@@ -500,6 +500,9 @@ Your application must retain:
 
 ### Encrypt a standalone request
 
+For ML-DSA, keep the endpoint and request nonce alongside the encrypted bytes.
+See [standalone ML-DSA receipts](./api-reference.md#standalone-ml-dsa-receipts).
+
 After verifying all model attestations, select a public key from a verified result before
 Chat. `find_model_attestations_for_signature` is used later, when the response
 signature is available; it is not the encryption-key selector.
@@ -693,9 +696,9 @@ verifiers = ModelAttestationVerifiers(cpu=cpu, gpu=gpu)
 gateway_verifiers = AttestationVerifiers(cpu=cpu)
 ```
 
-Pass `verifiers` to `verify_model_attestation`, `verify_direct_model_attestations`,
-or `ModelVerificationOptions`. The Intel callback also verifies any Compose
-Manager quote. Pass `gateway_verifiers` to `verify_gateway_attestation` or
+Pass `verifiers` to `verify_model_attestation` or `ModelVerificationOptions`.
+The Intel callback also verifies any Compose Manager quote.
+Pass `gateway_verifiers` to `verify_gateway_attestation` or
 `GatewayVerificationOptions` as the `verifiers` argument. Gateway quotes use
 only the Intel CPU verifier.
 
@@ -725,15 +728,6 @@ the SDK can reuse those certificates and revocation lists for up to 30 seconds.
 It verifies each report separately. On HTTP 429, it waits for the delay in
 `Retry-After`, or 10 seconds if the header is unavailable. It retries once if
 the wait fits within the original 15-second timeout.
-
-## Direct model endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-py/direct/chat_completions.py) · [Standalone verification example](../../examples/example-py/direct/chat_completions_bare.py)
 
 ## Signature lookup access and retries
 

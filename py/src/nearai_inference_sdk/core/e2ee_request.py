@@ -59,7 +59,7 @@ async def prepare_e2ee_chat_request(
 ) -> PreparedE2eeChatRequest:
     """Encrypt Chat requests for an already-verified key; perform no network I/O.
 
-    Every call creates a fresh response key. The returned decryptor handles JSON
+    Every call creates a fresh encryption context. The returned decryptor handles JSON
     and streaming SSE without exposing that private key. Keep the original wire
     request and response bytes separately when verifying a completion signature.
     """
@@ -105,6 +105,11 @@ def prepare_decoded_chat_request(
 ) -> PreparedE2eeChatRequest:
     if version == 4:
         return _prepare_v4_body(request, model_key, body, '/v1/chat/completions')
+    if model_key.signing_algo not in ('ed25519', 'ecdsa'):
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'signing_algo', 'reason': 'unsupported_value'},
+        )
     client_key_pair = create_e2ee_client_key_pair(model_key.signing_algo)
     aad = build_e2ee_request_aad(
         E2eeModelKey(
@@ -144,7 +149,7 @@ async def prepare_e2ee_v4_request(
     endpoint_path: E2eeV4EndpointPath | None = None,
     key_mode: Literal['ephemeral'] | None = None,
 ) -> PreparedE2eeChatRequest:
-    """Prepare v4 JSON; ephemeral mode is limited to Gateway Chat Completions."""
+    """Prepare v4 JSON with the keys from a verified model report."""
 
     if request.method != 'POST':
         raise api_failure(
@@ -163,6 +168,13 @@ async def prepare_e2ee_v4_request(
     resolved_path = _resolve_v4_endpoint_path(
         endpoint_path if endpoint_path is not None else request.url.path
     )
+    if model_key.signing_algo in ('ml-dsa-65', 'ml-dsa-87'):
+        return await _prepare_xwing(request, model_key, resolved_path)
+    if model_key.signing_algo not in ('ed25519', 'ecdsa'):
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'signing_algo', 'reason': 'unsupported_value'},
+        )
     if key_mode == 'ephemeral' and resolved_path != '/v1/chat/completions':
         raise api_failure(
             'api.invalid_input',
@@ -186,6 +198,71 @@ async def prepare_e2ee_v4_request(
             },
         )
     return _prepare_v4_body(request, model_key, raw_body, resolved_path, key_mode)
+
+
+async def _prepare_xwing(
+    request: httpx.Request, key: E2eeModelKey, path: E2eeV4EndpointPath
+) -> PreparedE2eeChatRequest:
+    try:
+        from . import pq_e2ee_v4 as pq
+    except ImportError as exc:
+        raise ImportError(
+            'Install nearai-inference-sdk[pq] to use post-quantum profiles'
+        ) from exc
+    from .pq_model import _model_binding
+
+    raw = await request.aread()
+    try:
+        payload = pq._strict_json_loads(raw.decode())
+        model = payload.get('model') if isinstance(payload, dict) else None
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError('Expected a model name')
+    except ValueError as exc:
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'request body', 'reason': 'invalid_json'},
+            cause=exc,
+        ) from exc
+    stream = pq._validate_stream(path, payload)
+    headers = httpx.Headers(request.headers)
+    for name in _REPLACED_BODY_HEADERS:
+        headers.pop(name, None)
+    remove_e2ee_headers(headers)
+    try:
+        encryption = pq._decode(key.encryption_public_key or '')
+        signing = pq._decode(key.public_key)
+        _, pin = _model_binding(key.signing_algo, model, encryption, signing)
+        body, headers, state = pq._seal_request(
+            key.signing_algo, model, path, stream, raw, pin, encryption, headers
+        )
+    except (ValueError, TypeError) as exc:
+        raise api_failure(
+            'api.invalid_input',
+            {'field': 'model_key', 'reason': 'unsupported_value'},
+            cause=exc,
+        ) from exc
+    prepared = httpx.Request(
+        'POST',
+        request.url,
+        headers=headers,
+        content=body,
+        extensions=dict(request.extensions),
+    )
+
+    async def decrypt_response(response: httpx.Response) -> httpx.Response:
+        if not response.is_success:
+            return response
+        result = pq._decrypt_response(response, prepared, state)
+        if not stream:
+            await result.aread()
+        return result
+
+    return PreparedE2eeChatRequest(
+        request=prepared,
+        decrypt_response=decrypt_response,
+        endpoint_path=path,
+        request_nonce=state.nonce,
+    )
 
 
 def _prepare_v4_body(
@@ -239,6 +316,8 @@ def _prepare_v4_body(
             extensions=dict(request.extensions),
         ),
         decrypt_response=decrypt_response,
+        request_nonce=encrypted.request_nonce,
+        endpoint_path=resolved_path,
     )
 
 

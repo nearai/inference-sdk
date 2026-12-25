@@ -17,7 +17,6 @@ import (
 type session struct {
 	retiredKeys []string
 	result      AttestationVerificationResult
-	direct      *VerifiedDirectModelAttestations
 	selected    *VerifiedAttestation
 	api         *AttestationClient
 	transport   http.RoundTripper
@@ -29,6 +28,7 @@ type pendingSession struct {
 	err   error
 }
 type responseRecord struct {
+	verifyReceipt     func(context.Context) (VerifiedCompletionResult, error)
 	request, response []byte
 	session           *session
 	expires           time.Time
@@ -57,6 +57,9 @@ type inferenceClient struct {
 	ctx                         context.Context
 	cancel                      context.CancelFunc
 	mu                          sync.Mutex
+	pqClients                   map[pqClientKey]*pqClient
+	pqPending                   map[pqClientKey]*pqClient
+	pendingIDs                  map[string]uint64
 	sessions                    map[string]*session
 	pending                     map[string]*pendingSession
 	responses                   map[string]*responseRecord
@@ -68,33 +71,26 @@ type inferenceClient struct {
 }
 
 func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
-	core, err := newInferenceClient(o, false)
-	if err != nil {
-		return nil, err
-	}
-	c := &InferenceClient{inferenceClient: core, Chat: core.chatService()}
-	c.initGatewayServices()
-	return c, nil
-}
-
-func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, error) {
 	if o.MaxRetries < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
 	if o.SigningAlgo == "" {
 		o.SigningAlgo = Ed25519
 	}
-	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA) || (o.OHTTP && o.SigningAlgo != Ed25519) {
+	if o.SigningAlgo.isMLDSA() && (o.OHTTP || o.E2EEVersion == E2EEVersion3) {
+		return nil, detail("api.invalid_input", "field", "SigningAlgo")
+	}
+	if (o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA && !o.SigningAlgo.isMLDSA()) || (o.OHTTP && o.SigningAlgo != Ed25519) {
 		return nil, failure("api.invalid_input", nil)
 	}
-	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || direct || !o.E2EE ||
+	if o.ModelKeyMode != "" && (o.ModelKeyMode != "ephemeral" || !o.E2EE ||
 		(o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion4)) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if o.E2EEVersion != 0 && o.E2EEVersion != E2EEVersion3 && o.E2EEVersion != E2EEVersion4 {
 		return nil, failure("api.invalid_input", nil)
 	}
-	a, e := newAPIClient(o.ClientOptions, direct)
+	a, e := NewAttestationClient(o.ClientOptions)
 	if e != nil {
 		return nil, e
 	}
@@ -108,15 +104,13 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 	if at < 0 || rt < 0 {
 		return nil, failure("api.invalid_input", nil)
 	}
-	if direct && o.goldenMeasurements != nil {
-		return nil, failure("api.invalid_input", nil)
-	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &inferenceClient{
 		options:        o,
 		api:            a,
 		ctx:            ctx,
 		cancel:         cancel,
+		pqClients:      make(map[pqClientKey]*pqClient),
 		sessions:       map[string]*session{},
 		pending:        map[string]*pendingSession{},
 		responses:      map[string]*responseRecord{},
@@ -141,10 +135,17 @@ func newInferenceClient(o InferenceOptions, direct bool) (*inferenceClient, erro
 			}
 		}
 	}()
-	return c, nil
+	client := &InferenceClient{inferenceClient: c}
+	client.initGatewayServices()
+	return client, nil
 }
 
 func (c *inferenceClient) prune(now time.Time) {
+	for key, client := range c.pqClients {
+		if e := client.evidence.Load(); e == nil || now.Sub(e.started) >= c.attestationTTL {
+			delete(c.pqClients, key)
+		}
+	}
 	for k, v := range c.sessions {
 		if !now.Before(v.expires) {
 			delete(c.sessions, k)
@@ -170,6 +171,7 @@ func (c *inferenceClient) ClearResponseCache() {
 	defer c.mu.Unlock()
 	c.responseGeneration++
 	clear(c.responses)
+	clear(c.pendingIDs)
 }
 
 func (c *inferenceClient) responseCacheGeneration() uint64 {
@@ -185,6 +187,8 @@ func (c *inferenceClient) Close() error {
 		return nil
 	}
 	c.closed = true
+	clear(c.pqClients)
+	clear(c.pqPending)
 	c.cancel()
 	c.sessions = map[string]*session{}
 	c.responses = map[string]*responseRecord{}
@@ -242,6 +246,9 @@ func (c *InferenceClient) Verify(ctx context.Context, model string) (Attestation
 
 // VerifyWithOptions verifies a model's deployment with the requested cache behavior.
 func (c *InferenceClient) VerifyWithOptions(ctx context.Context, model string, options VerifyOptions) (AttestationVerificationResult, error) {
+	if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
+		return c.verifyPQ(ctx, model, options.ForceRefresh)
+	}
 	s, summary, e := c.preflight(ctx, model, options)
 	if e != nil {
 		return AttestationVerificationResult{}, e
@@ -260,11 +267,18 @@ func (c *inferenceClient) getSession(ctx context.Context, model string) (*sessio
 }
 
 func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model string, options VerifyOptions) (*session, error) {
-	key := model
-
 	if model == "" || model == "." || model == ".." {
 		return nil, failure("api.invalid_input", nil)
 	}
+	return c.loadSession(ctx, model, options.ForceRefresh, func(ctx context.Context) (*session, error) {
+		return c.createSession(ctx, model)
+	})
+}
+
+// The empty key is reserved for the pinned Gateway, independent of the model.
+const gatewaySessionKey = ""
+
+func (c *inferenceClient) loadSession(ctx context.Context, key string, refresh bool, load func(context.Context) (*session, error)) (*session, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -273,7 +287,7 @@ func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model strin
 		c.mu.Unlock()
 		return nil, failure("api.client_closed", nil)
 	}
-	if s := c.sessions[key]; !options.ForceRefresh && s != nil && time.Now().Before(s.expires) {
+	if s := c.sessions[key]; !refresh && s != nil && time.Now().Before(s.expires) {
 		c.mu.Unlock()
 		return s, nil
 	}
@@ -286,7 +300,7 @@ func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model strin
 			defer c.wg.Done()
 			ctx, cancel := context.WithTimeout(c.ctx, 2*time.Minute)
 			defer cancel()
-			s, e := c.createSession(ctx, model)
+			s, e := load(ctx)
 			c.mu.Lock()
 			defer c.mu.Unlock()
 			p.value, p.err = s, e
@@ -310,139 +324,131 @@ func (c *inferenceClient) getSessionWithOptions(ctx context.Context, model strin
 	}
 }
 
-func (c *inferenceClient) createSession(ctx context.Context, model string) (*session, error) {
+// Authenticate the Gateway before constructing a credential-bearing transport.
+func (c *inferenceClient) verifiedGateway(ctx context.Context) (*session, *OHTTPAttestation, error) {
 	o := c.options
-	s := &session{api: c.api}
 	transport := c.api.http.Transport
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	s.transport = transport
-	opts := o.ModelVerification
-	original := opts.DeploymentVerifier
-	if o.DeploymentPolicy != nil {
-		opts.DeploymentVerifier = func(ctx context.Context, d MeasuredDeployment) error {
-			if original != nil {
-				if e := original(ctx, d); e != nil {
-					return e
+	s := &session{api: c.api, transport: transport}
+	fetched, e := c.api.FetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
+	if e != nil {
+		return nil, nil, e
+	}
+	verified, e := VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, o.GatewayVerification)
+	if e != nil {
+		return nil, nil, e
+	}
+	if verified.Signer.SigningAlgo != o.SigningAlgo {
+		return nil, nil, failure("signature.signer_mismatch", nil)
+	}
+	s.result.Gateway = &verified
+	if !o.DisableTLSBinding {
+		base, ok := transport.(*http.Transport)
+		if !ok {
+			return nil, nil, detail("api.invalid_input", "reason", "TLS pinning requires *http.Transport")
+		}
+		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return nil, nil, failure("api.client_closed", nil)
+		}
+		pinned := c.transports[verified.SPKIFingerprint]
+		if pinned == nil {
+			pinned, e = newPinnedTransport(base, verified.SPKIFingerprint, func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				if cached := c.sessions[gatewaySessionKey]; cached != nil && cached.transport == pinned {
+					delete(c.sessions, gatewaySessionKey)
+				}
+			})
+			if e != nil {
+				c.mu.Unlock()
+				return nil, nil, e
+			}
+			// Bound pools across Gateway key rotations. Eviction closes idle
+			// sockets; sessions still holding a pool may finish normally.
+			if len(c.transports) >= 16 {
+				for key, old := range c.transports {
+					old.CloseIdleConnections()
+					delete(c.transports, key)
+					break
 				}
 			}
-			return o.DeploymentPolicy(ctx, model, d)
+			c.transports[verified.SPKIFingerprint] = pinned
 		}
+		c.mu.Unlock()
+		s.transport = pinned
+		api := *c.api
+		client := *c.api.http
+		client.Transport = pinned
+		api.http = &client
+		s.api = &api
 	}
-	configureOHTTP := func(attestation *OHTTPAttestation, signer SigningIdentity) error {
-		if !o.OHTTP {
-			return nil
-		}
+
+	return s, fetched.OHTTPAttestation, nil
+}
+
+func (c *inferenceClient) createSession(ctx context.Context, model string) (*session, error) {
+	o := c.options
+	opts := o.modelOptions(model)
+	s, attestation, e := c.verifiedGateway(ctx)
+	if e != nil {
+		return nil, e
+	}
+	if o.OHTTP {
 		if attestation == nil {
-			return failure("ohttp.attestation_required", nil)
+			return nil, failure("ohttp.attestation_required", nil)
 		}
-		config, e := VerifyOHTTPKeyConfig(*attestation, signer)
+		config, e := VerifyOHTTPKeyConfig(*attestation, s.result.Gateway.Signer)
 		if e != nil {
-			return e
+			return nil, e
 		}
 		s.transport, e = NewOHTTPTransport(config, c.BaseURL(), s.transport, headerNames(c.api.headers))
-		return e
+		if e != nil {
+			return nil, e
+		}
 	}
-	if c.api.direct {
-		fetched, e := c.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo})
-		if e != nil {
-			return nil, e
-		}
-		verified, e := verifyDirectModelAttestations(ctx, fetched, opts)
-		if e != nil {
-			return nil, e
-		}
-		s.direct = &verified
-		s.result.Models = verified.Attestations
-		if e := configureOHTTP(fetched.OHTTPAttestation, verified.ServingAttestation.Signer); e != nil {
-			return nil, e
-		}
-	} else {
-		fetched, e := c.api.FetchGatewayAttestation(ctx, FetchOptions{SigningAlgo: o.SigningAlgo, DisableTLSBinding: o.DisableTLSBinding})
-		if e != nil {
-			return nil, e
-		}
-		verified, e := VerifyGatewayAttestation(ctx, fetched.Attestation, fetched.ClientBinding, o.GatewayVerification)
-		if e != nil {
-			return nil, e
-		}
-		if verified.Signer.SigningAlgo != o.SigningAlgo {
-			return nil, failure("signature.signer_mismatch", nil)
-		}
-		s.result.Gateway = &verified
-		if !o.DisableTLSBinding {
-			base, ok := transport.(*http.Transport)
-			if !ok {
-				return nil, detail("api.invalid_input", "reason", "TLS pinning requires *http.Transport")
-			}
-			c.mu.Lock()
-			if c.closed {
-				c.mu.Unlock()
-				return nil, failure("api.client_closed", nil)
-			}
-			pinned := c.transports[verified.SPKIFingerprint]
-			if pinned == nil {
-				pinned, e = NewPinnedTransport(base, verified.SPKIFingerprint)
-				if e != nil {
-					c.mu.Unlock()
-					return nil, e
-				}
-				// Bound pools across Gateway key rotations. Eviction closes idle
-				// sockets; sessions still holding a pool may finish normally.
-				if len(c.transports) >= 16 {
-					for key, old := range c.transports {
-						old.CloseIdleConnections()
-						delete(c.transports, key)
-						break
-					}
-				}
-				c.transports[verified.SPKIFingerprint] = pinned
-			}
-			c.mu.Unlock()
-			s.transport = pinned
-			api := *c.api
-			client := *c.api.http
-			client.Transport = pinned
-			api.http = &client
-			s.api = &api
-		}
-		if e := configureOHTTP(fetched.OHTTPAttestation, verified.Signer); e != nil {
-			return nil, e
-		}
-		metadata, e := s.api.FetchModelMetadata(ctx, model)
-		if e != nil {
-			return nil, e
-		}
-		if SupportsNearModelAttestation(metadata) {
-			fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
-			if e != nil {
-				return nil, e
-			}
-			if len(fetchedModelAttestations.Attestations) == 0 {
-				return nil, failure("policy.model_attestation_required", nil)
-			}
-			var firstVerificationError error
-			for _, report := range fetchedModelAttestations.Attestations {
-				modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
-				if e != nil {
-					if o.ModelKeyMode != "ephemeral" {
-						return nil, e
-					}
-					if firstVerificationError == nil {
-						firstVerificationError = e
-					}
-					continue
-				}
-				s.result.Models = append(s.result.Models, modelReport)
-			}
-			if len(s.result.Models) == 0 {
-				return nil, firstVerificationError
-			}
-		} else if o.E2EE || o.goldenMeasurements != nil || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
-			opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
+	if o.SigningAlgo.isMLDSA() {
+		if opts.DeploymentVerifier != nil || opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
 			return nil, failure("policy.model_attestation_required", nil)
 		}
+		s.result.VerifiedAt = time.Now()
+		return s, nil
+	}
+	metadata, e := s.api.FetchModelMetadata(ctx, model)
+	if e != nil {
+		return nil, e
+	}
+	if SupportsNearModelAttestation(metadata) {
+		fetchedModelAttestations, e := s.api.FetchModelAttestations(ctx, model, FetchOptions{SigningAlgo: o.SigningAlgo, KeyMode: o.ModelKeyMode})
+		if e != nil {
+			return nil, e
+		}
+		if len(fetchedModelAttestations.Attestations) == 0 {
+			return nil, failure("policy.model_attestation_required", nil)
+		}
+		var firstVerificationError error
+		for _, report := range fetchedModelAttestations.Attestations {
+			modelReport, e := VerifyModelAttestation(ctx, report, fetchedModelAttestations.ClientBinding, opts)
+			if e != nil {
+				if o.ModelKeyMode != "ephemeral" {
+					return nil, e
+				}
+				if firstVerificationError == nil {
+					firstVerificationError = e
+				}
+				continue
+			}
+			s.result.Models = append(s.result.Models, modelReport)
+		}
+		if len(s.result.Models) == 0 {
+			return nil, firstVerificationError
+		}
+	} else if o.E2EE || o.goldenMeasurements != nil || o.DeploymentPolicy != nil || opts.DeploymentVerifier != nil ||
+		opts.Policy.AcceptedTCBStatuses != nil || opts.Policy.RequireGPUEvidence {
+		return nil, failure("policy.model_attestation_required", nil)
 	}
 	s.selected = selectModelAttestation(s, o, rand.IntN)
 
@@ -458,9 +464,6 @@ func selectModelAttestation(s *session, o InferenceOptions, choose func(int) int
 	for i := range s.result.Models {
 		candidate := &s.result.Models[i]
 		if candidate.Signer.SigningAlgo != o.SigningAlgo || candidate.SigningPublicKey == "" {
-			continue
-		}
-		if s.direct != nil && o.OHTTP && (candidate.Signer.SigningAlgo != s.direct.ServingAttestation.Signer.SigningAlgo || !sameHex(candidate.Signer.SigningAddress, s.direct.ServingAttestation.Signer.SigningAddress)) {
 			continue
 		}
 		retired := false
@@ -493,7 +496,15 @@ func headerNames(h http.Header) []string {
 	return out
 }
 
-// RoundTrip accepts POSTs to Chat Completions, Responses, and Messages creation.
+func headerReceiptRoute(path string) bool {
+	switch path {
+	case "embeddings", "score", "rerank", "images/generations":
+		return true
+	}
+	return false
+}
+
+// RoundTrip accepts POSTs to supported inference endpoints.
 func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	generation := c.responseCacheGeneration()
 	expected := *c.api.base
@@ -508,11 +519,31 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	responses := u.String() == responsesURL.String()
 	messages := u.String() == messagesURL.String()
 	gatewayOnly := responses || messages
+	if !c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
+		path := strings.TrimPrefix(u.Path, c.api.base.Path)
+		if path == "completions" || headerReceiptRoute(path) {
+			expected.Path = u.Path
+		}
+		if !strings.HasPrefix(u.Path, c.api.base.Path) || req.URL.RawQuery != "" {
+			return nil, failure("api.invalid_input", nil)
+		}
+	}
+	var modelPath string
+	if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
+		route, ok := strings.CutPrefix(req.URL.EscapedPath(), c.api.base.EscapedPath())
+		if !ok || (route != "chat/completions" && !headerReceiptRoute(route)) ||
+			req.URL.String() != c.api.endpoint(route, nil) {
+			return nil, failure("api.invalid_input", nil)
+		}
+		// Only the wire protocol uses the canonical path.
+		modelPath = "/v1/" + route
+		expected = u
+	}
 	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly) || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
 	defer req.Body.Close()
-	if gatewayOnly && (c.api.direct || c.options.E2EE) {
+	if gatewayOnly && c.options.E2EE {
 		return nil, detail("api.invalid_input", "expected", "Gateway Responses or Messages with field-level E2EE disabled")
 	}
 	body, e := io.ReadAll(req.Body)
@@ -528,12 +559,15 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	return c.retryInference(req.Context(), func() (*http.Response, error) {
+		if modelPath != "" {
+			return c.sendPQ(req, modelPath, model, body, generation)
+		}
 		return c.sendCompletion(req, model, body, messages, responses, generation)
 	})
 }
 
 func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, messages, responses bool, generation uint64) (*http.Response, error) {
-	gatewayOnly := messages || responses
+	gatewayOnly := messages || responses || c.options.SigningAlgo.isMLDSA()
 	s, e := c.getSession(req.Context(), model)
 	if e != nil {
 		return nil, e
@@ -555,6 +589,9 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		r.Header.Del("Api-Key")
 	}
 	removeE2EEHeaders(r.Header)
+	if c.options.SigningAlgo.isMLDSA() {
+		r.Header.Set("X-Signing-Algo", string(c.options.SigningAlgo))
+	}
 	if messages {
 		r.Header.Del("X-Api-Key")
 		if key := c.api.headers.Get("X-Api-Key"); key != "" {
@@ -650,6 +687,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			return nil, failure("e2ee.decryption_failed", nil)
 		}
 	}
+	if streaming && c.options.SigningAlgo.isMLDSA() && headerReceiptRoute(strings.TrimPrefix(req.URL.Path, c.api.base.Path)) {
+		source.Close()
+		return nil, failure("api.invalid_response", nil)
+	}
 	if !streaming {
 		defer source.Close()
 		wire, e := io.ReadAll(source)
@@ -667,8 +708,11 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		if e != nil {
 			return nil, e
 		}
-		id, ok := obj["id"].(string)
-		if !ok || id == "" {
+		id, _ := obj["id"].(string)
+		if c.options.SigningAlgo.isMLDSA() && headerReceiptRoute(strings.TrimPrefix(req.URL.Path, c.api.base.Path)) {
+			id = response.Header.Get("Inference-Id")
+		}
+		if strings.TrimSpace(id) == "" {
 			return nil, failure("api.invalid_response", nil)
 		}
 		if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
@@ -815,6 +859,35 @@ func (c *inferenceClient) register(id string, request, response []byte, s *sessi
 	})
 }
 
+// Reserve before delivering the first identified event. A pending stream
+// has no receipt to verify until its final authenticated frame arrives.
+func (c *inferenceClient) reserveID(id string, generation uint64) (func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, failure("api.client_closed", nil)
+	}
+	if c.responseTTL == 0 || c.responseGeneration != generation {
+		return func() {}, nil
+	}
+	if c.pendingIDs == nil {
+		c.pendingIDs = make(map[string]uint64)
+	}
+	_, pending := c.pendingIDs[id]
+	current := c.responses[id]
+	if pending || current != nil && time.Now().Before(current.expires) {
+		return nil, failure("api.duplicate_completion_id", nil)
+	}
+	c.pendingIDs[id] = generation
+	return func() {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if generation == c.responseGeneration {
+			delete(c.pendingIDs, id)
+		}
+	}, nil
+}
+
 func (c *inferenceClient) storeResponse(id string, generation uint64, record responseRecord) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -871,6 +944,7 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 			} else {
 				// Cached outcomes no longer need the captured wire bytes.
 				record.request, record.response, record.session = nil, nil, nil
+				record.verifyReceipt = nil
 			}
 			close(p.done)
 		}()
@@ -893,6 +967,9 @@ func (c *inferenceClient) VerifyResponse(ctx context.Context, id string) (Verifi
 }
 
 func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *responseRecord) (VerifiedCompletionResult, error) {
+	if r.verifyReceipt != nil {
+		return r.verifyReceipt(ctx)
+	}
 	sig, e := r.session.api.FetchCompletionSignature(ctx, id, c.options.SigningAlgo)
 	if e != nil {
 		return VerifiedCompletionResult{}, e
@@ -910,7 +987,7 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 	if sig.Kind == "gateway" {
 		a = r.session.result.Gateway
 		if a != nil {
-			e = VerifyGatewayResponse(r.request, r.response, sig, *a)
+			e = VerifyGatewayResponse(r.request, r.response, sig, *a, id)
 		}
 	} else {
 		a = r.session.selected
@@ -933,11 +1010,10 @@ func (c *inferenceClient) verifyRecord(ctx context.Context, id string, r *respon
 			return VerifiedCompletionResult{}, e
 		}
 	}
-	result := VerifiedCompletionResult{ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig, Attestations: attestations}
-	if !c.api.direct {
-		result.Attestation = a
-	}
-	return result, nil
+	return VerifiedCompletionResult{
+		ID: id, CompletionID: id, SignatureKind: sig.Kind, Signature: sig,
+		Attestation: a, Attestations: attestations,
+	}, nil
 }
 
 const staleModelKeyCode = "stale_model_key"
@@ -956,4 +1032,20 @@ func isEphemeralReplicaUnavailable(body []byte) bool {
 		} `json:"error"`
 	}
 	return json.Unmarshal(body, &parsed) == nil && parsed.Error.Code == "ephemeral_replica_unavailable"
+}
+
+func (o InferenceOptions) modelOptions(model string) VerificationOptions {
+	opts := o.ModelVerification
+	original := opts.DeploymentVerifier
+	if o.DeploymentPolicy != nil {
+		opts.DeploymentVerifier = func(ctx context.Context, d MeasuredDeployment) error {
+			if original != nil {
+				if e := original(ctx, d); e != nil {
+					return e
+				}
+			}
+			return o.DeploymentPolicy(ctx, model, d)
+		}
+	}
+	return opts
 }

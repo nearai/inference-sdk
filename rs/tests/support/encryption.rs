@@ -13,6 +13,7 @@ fn derived(shared: &[u8], algo: SigningAlgo) -> [u8; 32] {
     hkdf::Hkdf::<Sha256>::new(None, shared)
         .expand(
             match algo {
+                SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
                 SigningAlgo::Ed25519 => b"ed25519_encryption",
                 SigningAlgo::Ecdsa => b"ecdsa_encryption",
             },
@@ -32,6 +33,7 @@ pub fn decrypt_request(cipher: &str, algo: SigningAlgo, reply_public: &str) -> S
     aad.extend_from_slice(b"\0messages[].content");
     let cipher = hex::decode(cipher).unwrap();
     let plain = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
         SigningAlgo::Ed25519 => {
             let scalar: [u8; 32] = Sha512::digest([7; 32])[..32].try_into().unwrap();
             let secret = x25519_dalek::StaticSecret::from(scalar);
@@ -67,6 +69,7 @@ pub fn decrypt_request(cipher: &str, algo: SigningAlgo, reply_public: &str) -> S
 pub fn encrypt_response(public: &str, algo: SigningAlgo) -> String {
     let public = hex::decode(public).unwrap();
     let mut out = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
         SigningAlgo::Ed25519 => {
             let public = curve25519_dalek::edwards::CompressedEdwardsY(public.try_into().unwrap())
                 .decompress()
