@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -47,6 +47,40 @@ result, err := client.Chat.Completions.New(ctx, params)
 Send an OpenAI Chat request and read `result.ID` from the returned completion. Verify it with `client.VerifyResponse(ctx, id)`. Chat supports optional
 E2EE to a verified model key. For streaming, call `Chat.Completions.NewStreaming` and take the ID from a
 completion chunk. [Chat example](../../examples/example-go/gateway/chat-completions/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/chat-completions-with-openai-sdk/main.go)
+
+## Embeddings
+
+`POST /v1/embeddings`
+
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+
+```go
+client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+    ClientOptions: nearai.ClientOptions{APIKey: apiKey},
+    E2EE:          true,
+    SigningAlgo:   nearai.MLDSA65,
+})
+if err != nil { return err }
+defer client.Close()
+
+result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
+    Model: model,
+    Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
+})
+if err != nil { return err }
+if result.ID != "" {
+    if _, err := client.VerifyResponse(ctx, result.ID); err != nil { return err }
+}
+vector := result.Data[0].Embedding
+```
+
+For plaintext ML-DSA, the SDK takes `result.ID` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+`result.RawJSON()` preserves the original JSON body.
+
+[Embeddings example](../../examples/example-go/gateway/embeddings/main.go) · [OpenAI SDK example](../../examples/example-go/gateway/embeddings-with-openai-sdk/main.go)
 
 ## Responses
 
@@ -111,11 +145,11 @@ For per-request retry limits, import `github.com/openai/openai-go/v3/option` as
 
 | `InferenceOptions` field | Use |
 | --- | --- |
-| `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
+| `MaxRetries` | Extra inference attempts (default `0`). Use `openaioption.WithMaxRetries(n)` for Chat, Embeddings, and Responses or `antoption.WithMaxRetries(n)` for Messages. Use `nearai.WithMaxRetries(ctx, n)` for System One or raw HTTP requests. |
 | `ClientOptions.APIKey`, `ClientOptions.Headers` | Bearer credential and additional request headers. |
 | `ClientOptions.BaseURL`, `ClientOptions.HTTPClient` | API root and optional HTTP client. The root defaults to `https://cloud-api.near.ai/v1`. |
 | `SigningAlgo` | Defaults to `nearai.Ed25519`. Also accepts `nearai.ECDSA`, `nearai.MLDSA65` and `nearai.MLDSA87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
-| `E2EE`, `E2EEVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption. |
+| `E2EE`, `E2EEVersion` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `E2EEVersion: nearai.E2EEVersion3` for Chat field encryption only. |
 | `OHTTP` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `AttestationTTL` | How long verified deployments can be reused. Defaults to one hour. A pointer to zero verifies each request. |
 | `ResponseTTL` | How long a completed response can be verified. Defaults to one hour. A pointer to zero disables retention. |

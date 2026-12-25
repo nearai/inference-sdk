@@ -311,11 +311,15 @@ impl ResponseCipher for Pending {
 }
 
 impl Pending {
-    pub fn open_json(self, body: &[u8]) -> Result<(Value, ReceiptCheck), VerificationError> {
+    pub fn open_json(
+        self,
+        body: &[u8],
+    ) -> Result<(Value, bytes::Bytes, ReceiptCheck), VerificationError> {
         let outer = serde_json::from_slice(body).map_err(|_| invalid())?;
-        let value = v4::decrypt_response_json(&outer, &self)?;
+        let (value, raw) = v4::decrypt_response_json(&outer, &self)?;
         Ok((
             value,
+            raw,
             ReceiptCheck {
                 ctx: self.receipt,
                 response_hash: hex::encode(Sha512::digest(body)),

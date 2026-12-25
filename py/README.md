@@ -1,7 +1,8 @@
 # NEAR AI Inference SDK for Python
 
-`nearai-inference-sdk` provides Chat Completions, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+`nearai-inference-sdk` provides Chat Completions, Embeddings, Responses,
+Messages, and System One with deployment attestation, response signature
+verification, and optional encryption.
 
 ## Install
 
@@ -59,9 +60,9 @@ Use the client as an asynchronous context manager, or close it with
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat models | Disabled; enable with `e2ee=True` |
-| OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp=True`; requires Ed25519 |
+| Signing algorithm | Ed25519 by default. ECDSA and [ML-DSA](../docs/post-quantum.md) are also supported. |
+| E2EE for supported Chat and Embeddings models | Off by default. Enable with `e2ee=True` |
+| OHTTP for Chat, Embeddings, Responses and Messages | Off by default. Enable with `ohttp=True` and Ed25519 |
 
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.

@@ -46,9 +46,10 @@ type pendingResponse struct {
 // Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
 	*inferenceClient
-	Chat      ChatService
-	Responses ResponsesService
-	Messages  MessagesService
+	Chat       ChatService
+	Embeddings EmbeddingsService
+	Responses  ResponsesService
+	Messages   MessagesService
 }
 
 type inferenceClient struct {
@@ -496,9 +497,11 @@ func headerNames(h http.Header) []string {
 	return out
 }
 
+const embeddingsPath = "embeddings"
+
 func headerReceiptRoute(path string) bool {
 	switch path {
-	case "embeddings", "score", "rerank", "images/generations":
+	case embeddingsPath, "score", "rerank", "images/generations":
 		return true
 	}
 	return false
@@ -507,44 +510,27 @@ func headerReceiptRoute(path string) bool {
 // RoundTrip accepts POSTs to supported inference endpoints.
 func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	generation := c.responseCacheGeneration()
-	expected := *c.api.base
-	expected.Path += "chat/completions"
-	responsesURL := *c.api.base
-	responsesURL.Path += "responses"
-	messagesURL := *c.api.base
-	messagesURL.Path += "messages"
 	u := *req.URL
-	u.RawQuery = ""
-	u.ForceQuery = false
-	responses := u.String() == responsesURL.String()
-	messages := u.String() == messagesURL.String()
-	gatewayOnly := responses || messages
-	if !c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
-		path := strings.TrimPrefix(u.Path, c.api.base.Path)
-		if path == "completions" || headerReceiptRoute(path) {
-			expected.Path = u.Path
-		}
-		if !strings.HasPrefix(u.Path, c.api.base.Path) || req.URL.RawQuery != "" {
-			return nil, failure("api.invalid_input", nil)
-		}
+	pq := c.options.SigningAlgo.isMLDSA()
+	if !pq {
+		u.RawQuery = ""
+		u.ForceQuery = false
 	}
-	var modelPath string
-	if c.options.E2EE && c.options.SigningAlgo.isMLDSA() {
-		route, ok := strings.CutPrefix(req.URL.EscapedPath(), c.api.base.EscapedPath())
-		if !ok || (route != "chat/completions" && !headerReceiptRoute(route)) ||
-			req.URL.String() != c.api.endpoint(route, nil) {
-			return nil, failure("api.invalid_input", nil)
-		}
-		// Only the wire protocol uses the canonical path.
-		modelPath = "/v1/" + route
-		expected = u
-	}
-	if req.Method != "POST" || (u.String() != expected.String() && !gatewayOnly) || req.Body == nil {
+	route, ok := strings.CutPrefix(u.EscapedPath(), c.api.base.EscapedPath())
+	if req.Method != http.MethodPost || req.Body == nil || !ok || u.String() != c.api.endpoint(route, nil) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	defer req.Body.Close()
-	if gatewayOnly && c.options.E2EE {
-		return nil, detail("api.invalid_input", "expected", "Gateway Responses or Messages with field-level E2EE disabled")
+	switch route {
+	case "chat/completions", embeddingsPath:
+	case "responses", "messages":
+		if c.options.E2EE {
+			return nil, detail("api.invalid_input", "expected", "Gateway Responses or Messages with field-level E2EE disabled")
+		}
+	default:
+		if !pq || !(headerReceiptRoute(route) || route == "completions" && !c.options.E2EE) {
+			return nil, failure("api.invalid_input", nil)
+		}
 	}
 	body, e := io.ReadAll(req.Body)
 	if e != nil {
@@ -558,15 +544,22 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !ok || model == "" {
 		return nil, failure("api.invalid_input", nil)
 	}
-	return c.retryInference(req.Context(), func() (*http.Response, error) {
-		if modelPath != "" {
-			return c.sendPQ(req, modelPath, model, body, generation)
+	if route == embeddingsPath {
+		unsupportedE2EE := c.options.E2EE && (c.options.E2EEVersion == E2EEVersion3 || !pq && c.options.ModelKeyMode != "")
+		if parsed["stream"] == true || unsupportedE2EE {
+			return nil, detail("api.invalid_input", "expected", "non-streaming embeddings with E2EE disabled or v4")
 		}
-		return c.sendCompletion(req, model, body, messages, responses, generation)
+	}
+	return c.retryInference(req.Context(), func() (*http.Response, error) {
+		if pq && c.options.E2EE {
+			return c.sendPQ(req, "/v1/"+route, model, body, generation)
+		}
+		return c.sendCompletion(req, route, model, body, generation)
 	})
 }
 
-func (c *inferenceClient) sendCompletion(req *http.Request, model string, body []byte, messages, responses bool, generation uint64) (*http.Response, error) {
+func (c *inferenceClient) sendCompletion(req *http.Request, route, model string, body []byte, generation uint64) (*http.Response, error) {
+	messages, responses := route == "messages", route == "responses"
 	gatewayOnly := messages || responses || c.options.SigningAlgo.isMLDSA()
 	s, e := c.getSession(req.Context(), model)
 	if e != nil {
@@ -616,7 +609,12 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			cancel()
 			return nil, failure("policy.model_attestation_required", nil)
 		}
-		prepared, e = PrepareE2EEChatRequestWithVersion(r, E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}, c.options.E2EEVersion)
+		key := E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}
+		if route == embeddingsPath {
+			prepared, e = PrepareE2EEV4Request(r, key, "/v1/"+route)
+		} else {
+			prepared, e = PrepareE2EEChatRequestWithVersion(r, key, c.options.E2EEVersion)
+		}
 		if e != nil {
 			stop()
 			cancel()
@@ -676,6 +674,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 		return response, nil
 	}
 	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
+	if route == embeddingsPath && mediaType != "application/json" {
+		source.Close()
+		return nil, invalidEmbeddingResponse()
+	}
 	streaming := mediaType == "text/event-stream"
 	if prepared != nil && prepared.version == E2EEVersion4 {
 		if prepared.v4OuterStream && !streaming {
@@ -687,7 +689,8 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 			return nil, failure("e2ee.decryption_failed", nil)
 		}
 	}
-	if streaming && c.options.SigningAlgo.isMLDSA() && headerReceiptRoute(strings.TrimPrefix(req.URL.Path, c.api.base.Path)) {
+	headerReceipt := c.options.SigningAlgo.isMLDSA() && headerReceiptRoute(route)
+	if streaming && headerReceipt {
 		source.Close()
 		return nil, failure("api.invalid_response", nil)
 	}
@@ -704,19 +707,19 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 				return nil, e
 			}
 		}
-		obj, e := decodeObject(visible)
+		var headerID *string
+		if headerReceipt {
+			id := response.Header.Get("Inference-Id")
+			headerID = &id
+		}
+		id, e := responseReceiptID(route, visible, headerID)
 		if e != nil {
 			return nil, e
 		}
-		id, _ := obj["id"].(string)
-		if c.options.SigningAlgo.isMLDSA() && headerReceiptRoute(strings.TrimPrefix(req.URL.Path, c.api.base.Path)) {
-			id = response.Header.Get("Inference-Id")
-		}
-		if strings.TrimSpace(id) == "" {
-			return nil, failure("api.invalid_response", nil)
-		}
-		if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
-			return nil, e
+		if id != "" {
+			if e = c.register(id, body, wire, s, gatewayOnly, generation); e != nil {
+				return nil, e
+			}
 		}
 		response.Body = io.NopCloser(bytes.NewReader(visible))
 		removeBodyHeaders(response.Header)
@@ -836,6 +839,62 @@ func (c *inferenceClient) sendCompletion(req *http.Request, model string, body [
 	removeBodyHeaders(response.Header)
 	response.ContentLength = -1
 	return response, nil
+}
+
+func responseReceiptID(route string, raw []byte, headerID *string) (string, error) {
+	obj, err := decodeObject(raw)
+	if route == embeddingsPath && !validEmbeddingData(obj["data"]) {
+		return "", invalidEmbeddingResponse()
+	}
+	if err != nil {
+		return "", err
+	}
+	id, _ := obj["id"].(string)
+	if headerID != nil {
+		id = *headerID
+	} else if _, present := obj["id"]; route == embeddingsPath && !present {
+		return "", nil
+	}
+	if strings.TrimSpace(id) == "" {
+		if route == embeddingsPath {
+			return "", invalidEmbeddingResponse()
+		}
+		return "", failure("api.invalid_response", nil)
+	}
+	return id, nil
+}
+
+func validEmbeddingData(data any) bool {
+	items, _ := data.([]any)
+	for _, value := range items {
+		item, _ := value.(map[string]any)
+		switch vector := item["embedding"].(type) {
+		case []any:
+			if len(vector) == 0 {
+				return false
+			}
+			for _, value := range vector {
+				if _, ok := value.(json.Number); !ok {
+					return false
+				}
+			}
+		case string:
+			if strings.TrimSpace(vector) == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return len(items) != 0
+}
+
+func invalidEmbeddingResponse() error {
+	return &Error{Code: "api.invalid_response", Details: map[string]any{
+		"path":     embeddingsPath,
+		"expected": "non-empty embedding vectors or encoded strings and an optional non-empty ID",
+		"actual":   "missing or invalid",
+	}}
 }
 
 func mediaTypeEssence(contentType string) string {

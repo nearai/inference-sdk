@@ -17,8 +17,8 @@ import {
 import * as v from 'valibot';
 import { mapModelAttestation } from '../boundaries/cloud-api';
 import {
-  CloudApiUnavailableSignatureResponseSchema,
   CloudApiModelAttestationSchema,
+  CloudApiUnavailableSignatureResponseSchema,
 } from '../schemas';
 import type { E2eeV4EndpointPath } from '../types/e2ee';
 import type { SecureChatJsonObject } from '../types/inference-client';
@@ -27,8 +27,8 @@ import type {
   ModelAttestationVerifiers,
   VerifiedModelAttestation,
 } from '../types/verification';
-import { ApiError, VerificationError } from '../utils/errors';
 import { awaitWithAbort } from '../utils/abort';
+import { ApiError, VerificationError } from '../utils/errors';
 import {
   getSseEvent,
   getSseRecordData,
@@ -44,6 +44,7 @@ import {
   STREAM_ENDPOINTS,
   validateV4OuterEnvelope,
 } from './e2ee-v4';
+import { embeddingReceiptId } from './embedding-response';
 
 import { type PQModelBinding, verifyPQModelBinding } from './pq-model';
 import { dispatch, withRetryDelay } from './retry';
@@ -857,6 +858,7 @@ function decryptPQResponse(
       release?.();
       reader.releaseLock();
     }
+    if (path === '/v1/embeddings') embeddingReceiptId(value);
     const lookup = stream ? streamId : value?.id;
     if (
       lookup != null &&

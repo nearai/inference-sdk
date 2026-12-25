@@ -560,14 +560,14 @@ impl ResponseCipher for V4DecryptContext {
     }
 }
 
-pub(crate) fn decrypt_payload(
+fn decrypt_frame(
     ciphertext: &str,
     v4: &dyn ResponseCipher,
     frame_kind: u8,
     chunk_seq: u64,
     is_final: bool,
     expected_salt: Option<&[u8; 16]>,
-) -> Result<(Map<String, Value>, [u8; 16]), VerificationError> {
+) -> Result<(Vec<u8>, [u8; 16]), VerificationError> {
     if ciphertext.is_empty() {
         return Err(decryption_failed("empty ciphertext"));
     }
@@ -582,12 +582,34 @@ pub(crate) fn decrypt_payload(
         }
     }
     let frame = v4.open_frame(&blob, response_salt, frame_kind, chunk_seq, is_final)?;
-    let inner = decode_response_frame(&frame)?;
+    Ok((frame, response_salt))
+}
+
+fn decrypt_payload(
+    ciphertext: &str,
+    v4: &dyn ResponseCipher,
+    frame_kind: u8,
+    chunk_seq: u64,
+    is_final: bool,
+    expected_salt: Option<&[u8; 16]>,
+) -> Result<(Map<String, Value>, [u8; 16]), VerificationError> {
+    let (frame, salt) = decrypt_frame(
+        ciphertext,
+        v4,
+        frame_kind,
+        chunk_seq,
+        is_final,
+        expected_salt,
+    )?;
+    Ok((parse_payload(decode_response_frame(&frame)?)?, salt))
+}
+
+fn parse_payload(inner: &[u8]) -> Result<Map<String, Value>, VerificationError> {
     let text = std::str::from_utf8(inner).map_err(|_| decryption_failed("invalid utf-8"))?;
     let parsed: Value =
         serde_json::from_str(text).map_err(|_| decryption_failed("invalid decrypted json"))?;
     match parsed {
-        Value::Object(map) => Ok((map, response_salt)),
+        Value::Object(map) => Ok(map),
         _ => Err(decryption_failed("expected json object payload")),
     }
 }
@@ -595,7 +617,7 @@ pub(crate) fn decrypt_payload(
 pub(crate) fn decrypt_response_json(
     value: &Value,
     v4: &dyn ResponseCipher,
-) -> Result<Value, VerificationError> {
+) -> Result<(Value, bytes::Bytes), VerificationError> {
     if v4.streaming() {
         return Err(decryption_failed("streaming request cannot decode JSON"));
     }
@@ -610,13 +632,16 @@ pub(crate) fn decrypt_response_json(
     else {
         return Err(decryption_failed("missing encrypted_response"));
     };
-    let (inner, _) = decrypt_payload(ct, v4, FRAME_KIND_RESPONSE, 0, true, None)?;
+    let (frame, _) = decrypt_frame(ct, v4, FRAME_KIND_RESPONSE, 0, true, None)?;
+    let frame = bytes::Bytes::from(frame);
+    let raw = frame.slice_ref(decode_response_frame(&frame)?);
+    let inner = parse_payload(&raw)?;
     if let Some(outer_id) = obj.get("id").and_then(Value::as_str) {
         if inner.get("id").and_then(Value::as_str) != Some(outer_id) {
             return Err(decryption_failed("outer id does not match inner id"));
         }
     }
-    Ok(Value::Object(inner))
+    Ok((Value::Object(inner), raw))
 }
 
 #[derive(Default)]

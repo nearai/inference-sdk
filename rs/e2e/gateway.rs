@@ -1,4 +1,5 @@
 // mod golden_measurements;
+mod embeddings;
 mod integrated;
 mod messages;
 mod responses;
@@ -252,6 +253,13 @@ fn main() -> io::Result<()> {
         }));
     }
     */
+
+    for model in select_models(&catalog, "embeddings")? {
+        trials.push(live_test(
+            format!("embeddings/{}", model.id),
+            move || async move { embeddings::verify(&model.id).await },
+        ));
+    }
 
     for mode in cases.chat {
         let version = match mode.version {

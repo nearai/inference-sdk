@@ -716,12 +716,16 @@ pub(crate) fn decrypt_response_ctx(
     value: &mut Value,
     ctx: &ResponseContext,
     stream: bool,
-) -> Result<(), VerificationError> {
+) -> Result<Option<bytes::Bytes>, VerificationError> {
     match ctx {
-        ResponseContext::V3(key) => decrypt_response(value, key, stream),
+        ResponseContext::V3(key) => {
+            decrypt_response(value, key, stream)?;
+            Ok(None)
+        }
         ResponseContext::V4(cipher) => {
-            *value = v4::decrypt_response_json(value, cipher.as_ref())?;
-            Ok(())
+            let (inner, raw) = v4::decrypt_response_json(value, cipher.as_ref())?;
+            *value = inner;
+            Ok(Some(raw))
         }
     }
 }

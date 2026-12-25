@@ -9,6 +9,8 @@ See the [shared guide](../README.md) for setup.
 | `go run ./gateway/chat-completions` | Native Chat JSON/SSE, E2EE, and receipts |
 | `go run ./gateway/chat-completions-bare` | Standalone Gateway/model verification, pinned TLS, E2EE, and exact ciphertext receipts |
 | `go run ./gateway/chat-completions-with-openai-sdk` | Official OpenAI Chat JSON/SSE through the verified transport, with E2EE |
+| `go run ./gateway/embeddings` | Generate embeddings with E2EE and verify the receipt when present |
+| `go run ./gateway/embeddings-with-openai-sdk` | Official OpenAI embeddings through the verified transport, with E2EE |
 | `go run ./gateway/responses` | Native Responses JSON/SSE and Gateway receipts |
 | `go run ./gateway/responses-with-openai-sdk` | Official OpenAI Responses JSON/SSE and Gateway receipts |
 | `go run ./gateway/messages` | Native Messages JSON/SSE and Gateway receipts |

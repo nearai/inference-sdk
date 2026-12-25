@@ -14,8 +14,8 @@ import type {
   SecureChatCompletionResponse,
   SecureChatJsonObject,
 } from '../types/inference-client';
-import { hexToBuffer } from '../utils/common';
 import { awaitWithAbort } from '../utils/abort';
+import { hexToBuffer } from '../utils/common';
 import {
   ApiError,
   isApiError,
@@ -108,7 +108,7 @@ export async function prepareE2eeChatRequest({
       expected: 'ed25519 or ecdsa for E2EE v3',
     });
   }
-  return prepareDecodedChatRequest(
+  return prepareDecodedRequest(
     { request, modelKey, version },
     await decodeChatRequest({ request }),
   );
@@ -118,7 +118,7 @@ function isClassicalKey(key: E2eeModelKey): key is ClassicalE2eeModelKey {
   return key.signingAlgo === 'ed25519' || key.signingAlgo === 'ecdsa';
 }
 
-export function prepareDecodedChatRequest(
+export function prepareDecodedRequest(
   {
     request,
     modelKey,
@@ -126,12 +126,15 @@ export function prepareDecodedChatRequest(
     keyMode,
   }: PrepareE2eeChatRequestParams & { modelKey: ClassicalE2eeModelKey },
   decoded: { body: SecureChatCompletionRequest; rawBytes: Uint8Array },
+  endpointPath:
+    | '/v1/chat/completions'
+    | '/v1/embeddings' = '/v1/chat/completions',
 ): PreparedE2eeChatRequest {
   if (version === 4)
     return prepareV4Body(
       request,
       modelKey,
-      '/v1/chat/completions',
+      endpointPath,
       decoded.body,
       decoded.rawBytes,
       keyMode,

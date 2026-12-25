@@ -1,37 +1,38 @@
-import {
-  type PQModelBinding,
-  verifyPQModelBinding,
-} from '../src/core/pq-model';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
-import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
-import { decodeE2eeV4RequestFrame } from '../src/core/e2ee-v4';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
+import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
 import {
-  InferenceClient,
+  ApiError,
+  AttestationClient,
   type E2eeModelKey,
+  InferenceClient,
   prepareE2eeChatRequest,
   prepareE2eeV4Request,
-  ApiError,
   VerificationError,
-  verifyModelResponse,
-  verifyModelAttestation,
   verifyGatewayAttestation,
   verifyGatewayResponse,
+  verifyModelAttestation,
+  verifyModelResponse,
 } from '../src';
 import {
   decodeCompletionSignature,
   decodeGatewayAttestationReport,
 } from '../src/boundaries/cloud-api';
+import { decodeE2eeV4RequestFrame } from '../src/core/e2ee-v4';
 import {
-  verifyPQReceipt,
   checkPQStreamId,
   exchange,
   lookupPQReceipt,
   pqStreamData,
+  verifyPQReceipt,
 } from '../src/core/pq-e2ee-v4';
+import {
+  type PQModelBinding,
+  verifyPQModelBinding,
+} from '../src/core/pq-model';
 import { retryInference } from '../src/core/retry';
 import {
   appCompose,
@@ -183,7 +184,7 @@ for (const c of JSON.parse(
     'utf8',
   ),
 )) {
-  test(`gateway receipt ${c.algorithm}`, async () => {
+  function gatewayEvidence() {
     const report = decodeGatewayAttestationReport({
       gateway_attestation: {
         ...c.report,
@@ -193,7 +194,7 @@ for (const c of JSON.parse(
         info: { tcb_info: { app_compose: appCompose } },
       },
     });
-    const input = {
+    return {
       attestation: report,
       clientBinding: { nonce: c.nonce, spkiFingerprint: c.tls ?? undefined },
       verifiers: {
@@ -205,6 +206,51 @@ for (const c of JSON.parse(
         },
       },
     };
+  }
+
+  test(`embedding uses the ML-DSA Gateway receipt header (${c.algorithm})`, async () => {
+    const { attestation, clientBinding, verifiers } = gatewayEvidence();
+    jest
+      .spyOn(AttestationClient.prototype, 'fetchGatewayAttestation')
+      .mockResolvedValue({ attestation, clientBinding });
+    const client = new InferenceClient({
+      apiKey: 'test',
+      baseUrl: 'https://example.test/v1',
+      signingAlgo: c.algorithm,
+      gatewayVerification: { verifiers },
+    });
+    const model = 'test-model';
+    const headers = { 'Inference-Id': 'gateway-id' };
+    jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ data: [null] }, { headers }))
+      .mockResolvedValueOnce(
+        Response.json(
+          {
+            id: 'body-id',
+            data: [{ embedding: 'AACAPw==', object: 'embedding', index: 0 }],
+          },
+          { headers },
+        ),
+      );
+    try {
+      const send = () => client.embeddings.create({ model, input: ['hello'] });
+      await expect(send()).rejects.toMatchObject({
+        failure: { code: 'api.invalid_response' },
+      });
+      const result = await send();
+      expect(result.id).toBe('gateway-id');
+      await expect(client.verifyResponse('body-id')).rejects.toMatchObject({
+        failure: { code: 'api.completion_not_found' },
+      });
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
+
+  test(`gateway receipt ${c.algorithm}`, async () => {
+    const input = gatewayEvidence();
+    const report = input.attestation;
     const attestation = await verifyGatewayAttestation(input);
     await expect(
       verifyGatewayAttestation({

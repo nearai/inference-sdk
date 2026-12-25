@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -32,6 +32,26 @@ await client.verifyResponse(completion.id);
 Chat supports OpenAI messages, streaming, and optional E2EE to a
 verified model key. With `stream: true`, take the ID from a completion chunk.
 [Chat example](../../examples/example-js/gateway/chat-completions.ts)
+
+## Embeddings
+
+`POST /v1/embeddings`
+
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+
+```ts
+const client = new InferenceClient({ apiKey, e2ee: true, signingAlgo: 'ml-dsa-65' });
+const result = await client.embeddings.create({ model, input: ['hello', 'world'] });
+if (result.id) await client.verifyResponse(result.id);
+const vector = result.data[0].embedding;
+```
+
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
+[Embeddings example](../../examples/example-js/gateway/embeddings.ts)
 
 ## Responses
 
@@ -84,18 +104,18 @@ reads only `maxRetries` from the TypeSafe retry policy.
 
 | Option | Use |
 | --- | --- |
-| `maxRetries` | Extra inference attempts (default `0`). Chat, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
+| `maxRetries` | Extra inference attempts (default `0`). Chat, Embeddings, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | Defaults to `ed25519`. Also accepts `ecdsa`, `ml-dsa-65` and `ml-dsa-87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
-| `e2ee`, `e2eeVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2eeVersion: 3` to use v3 field encryption. |
+| `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full Chat or Embeddings request. Set `e2eeVersion: 3` for Chat field encryption only. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
-`timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
+`timeout` applies per attempt. Chat, Embeddings, Responses, and Messages retry timeouts only before
 response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
 
 For a proxy that terminates TLS, or an HTTP endpoint, set

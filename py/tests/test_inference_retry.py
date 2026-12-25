@@ -71,6 +71,8 @@ async def test_inference_retry_send_count(
                 await api.messages.create(
                     model=MODEL, stream=stream, messages=MESSAGES, max_tokens=128
                 )
+            elif endpoint == 'embeddings':
+                await api.embeddings.create(model=MODEL, input='Hello')
             elif endpoint == 'responses':
                 await api.responses.create(model=MODEL, stream=stream, input='Hello')
             else:

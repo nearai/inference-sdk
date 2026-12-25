@@ -16,8 +16,8 @@ import type {
 import type {
   AttestationVerificationResult,
   InferenceChat,
-  InferenceChatCompletions,
   InferenceClientOptions,
+  InferenceEmbeddings,
   InferenceMessages,
   InferenceResponses,
   NodeInferenceClientOptions,
@@ -65,12 +65,17 @@ import {
 } from './cloud-api';
 import {
   decodeChatRequest,
+  isJsonContentType,
   isServerSentEventResponse,
-  prepareDecodedChatRequest,
+  prepareDecodedRequest,
   removeE2eeHeaders,
   removeTransformedBodyHeaders,
 } from './e2ee-request';
 import { E2EE_V4_SUPPORTED_ENDPOINTS } from './e2ee-v4';
+import {
+  embeddingReceiptId,
+  invalidEmbeddingResponse,
+} from './embedding-response';
 import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
@@ -139,7 +144,8 @@ type CachedVerification = {
   readonly session: InferenceSession;
 };
 
-type CompletionProtocol = 'chat' | 'responses' | 'messages' | 'inference-id';
+type CompletionProtocol =
+  'chat' | 'embeddings' | 'responses' | 'messages' | 'inference-id';
 
 type ResponseRecord = {
   captured?: () => Promise<VerifiedCompletionResult>;
@@ -219,6 +225,7 @@ export abstract class InferenceClientBase {
   private readonly pendingResponseIds = new Set<string>();
   private readonly responseRecords = new Map<string, ResponseRecord>();
   readonly chat: InferenceChat;
+  readonly embeddings: InferenceEmbeddings;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
   protected readonly openai: openai.OpenAI;
@@ -316,19 +323,34 @@ export abstract class InferenceClientBase {
       requestConfiguration: this.requestConfiguration,
     });
     this.chat = {
-      completions: createOnly(
-        this.openai.chat.completions,
+      completions: {
+        create: withRetries(
+          this.openai.chat.completions.create.bind(
+            this.openai.chat.completions,
+          ),
+          this.openai,
+          this.maxRetries,
+          'chat/completions',
+        ),
+      },
+    };
+    this.embeddings = {
+      create: withRetries(
+        this.openai.embeddings.create.bind(this.openai.embeddings),
         this.openai,
         this.maxRetries,
-        'chat/completions',
+        'embeddings',
+        !!this.gatewayAlgorithm,
       ),
     };
-    this.responses = createOnly(
-      this.openai.responses,
-      this.openai,
-      this.maxRetries,
-      'responses',
-    );
+    this.responses = {
+      create: withRetries(
+        this.openai.responses.create.bind(this.openai.responses),
+        this.openai,
+        this.maxRetries,
+        'responses',
+      ),
+    };
     const anthropic = new ant.Anthropic({
       apiKey: '@nearai/inference-sdk-internal',
       defaultHeaders: {
@@ -350,12 +372,14 @@ export abstract class InferenceClientBase {
         return this.nativeFetch(new Request(url, request), init);
       },
     });
-    this.messages = createOnly(
-      anthropic.messages,
-      anthropic,
-      this.maxRetries,
-      'messages',
-    );
+    this.messages = {
+      create: withRetries(
+        anthropic.messages.create.bind(anthropic.messages),
+        anthropic,
+        this.maxRetries,
+        'messages',
+      ),
+    };
   }
 
   private get gatewayAlgorithm() {
@@ -490,7 +514,9 @@ export abstract class InferenceClientBase {
           responseBody,
           session: completion.session,
           gatewayOnly:
-            !!this.gatewayAlgorithm || completion.protocol !== 'chat',
+            !!this.gatewayAlgorithm ||
+            completion.protocol === 'messages' ||
+            completion.protocol === 'responses',
         },
         generation,
       );
@@ -501,19 +527,16 @@ export abstract class InferenceClientBase {
         completion.protocol,
         completion.wire,
         register,
+        completion.protocol === 'inference-id' ||
+          (completion.protocol === 'embeddings' && !!this.gatewayAlgorithm),
       );
     }
     const wire = new Uint8Array(await completion.response.arrayBuffer());
     const decrypted = await decryptJson(
       new Response(wire, completion.response),
     );
-    let id: string;
-    try {
-      id = parseCompletionId(await decrypted.clone().json());
-    } catch (cause) {
-      throw invalidCompletionId(cause);
-    }
-    register(id, Promise.resolve(wire));
+    const id = receiptId(await decrypted.clone().text(), completion.protocol);
+    if (id !== undefined) register(id, Promise.resolve(wire));
     return decrypted;
   };
 
@@ -650,7 +673,7 @@ export abstract class InferenceClientBase {
     }
     const prepared =
       this.e2eeEnabled && session.modelKey !== undefined
-        ? prepareDecodedChatRequest(
+        ? prepareDecodedRequest(
             {
               request: new Request(parsed.request, {
                 headers: this.createCompletionHeaders(parsed.request.headers),
@@ -662,6 +685,9 @@ export abstract class InferenceClientBase {
                 : { keyMode: this.modelKeyMode }),
             },
             parsed.decoded,
+            parsed.protocol === 'embeddings'
+              ? '/v1/embeddings'
+              : '/v1/chat/completions',
           )
         : {
             request: this.preparePlaintextRequest({
@@ -714,6 +740,15 @@ export abstract class InferenceClientBase {
       }
     }
 
+    if (
+      parsed.protocol === 'embeddings' &&
+      response.ok &&
+      (!response.body ||
+        !isJsonContentType(response.headers.get('content-type')))
+    ) {
+      await response.body?.cancel();
+      throw invalidEmbeddingResponse();
+    }
     let wire: Uint8Array[] | undefined;
     if (decryptResponse && response.ok && isServerSentEventResponse(response)) {
       const chunks: Uint8Array[] = [];
@@ -900,6 +935,13 @@ export abstract class InferenceClientBase {
       { request },
       this.e2eeEnabled && this.e2eeVersion === 4,
     );
+    if (protocol === 'embeddings' && decoded.body.stream === true) {
+      throw invalidInput({
+        field: 'stream',
+        reason: 'unsupported_value',
+        expected: 'non-streaming embeddings',
+      });
+    }
     return { decoded, request, protocol };
   }
 
@@ -912,29 +954,11 @@ export abstract class InferenceClientBase {
         reason: 'unsupported_value',
         expected: 'an inference URL without query parameters',
       });
-    if (
-      this.gatewayAlgorithm &&
-      request.method === 'POST' &&
-      url.origin === baseUrl.origin
-    ) {
-      if (
-        ['embeddings', 'rerank', 'score', 'images/generations'].some(
-          (path) => url.pathname === new URL(path, baseUrl).pathname,
-        )
-      )
-        return 'inference-id';
-      if (url.pathname === new URL('completions', baseUrl).pathname)
-        return 'chat';
-    }
-    const chatPath = new URL('chat/completions', this.baseUrl).pathname;
-    const responses =
-      url.pathname === new URL('responses', this.baseUrl).pathname;
-    const messages =
-      url.pathname === new URL('messages', this.baseUrl).pathname;
+    const protocol = this.protocolFor(url.pathname, baseUrl);
     if (
       request.method !== 'POST' ||
       url.origin !== baseUrl.origin ||
-      (url.pathname !== chatPath && !responses && !messages)
+      !protocol
     ) {
       throw invalidInput({
         field: 'request',
@@ -943,14 +967,39 @@ export abstract class InferenceClientBase {
         actual: `${request.method} ${url.pathname}`,
       });
     }
-    if ((responses || messages) && this.e2eeEnabled) {
+    if (!this.e2eeEnabled || protocol === 'chat') return protocol;
+    if (protocol === 'embeddings') {
+      if (this.e2eeVersion === 4 && this.modelKeyMode === undefined)
+        return protocol;
       throw invalidInput({
         field: 'e2ee',
         reason: 'unsupported_value',
-        expected: 'field-level E2EE disabled for Responses and Messages',
+        expected: 'E2EE v4 with the default model key for embeddings',
       });
     }
-    return messages ? 'messages' : responses ? 'responses' : 'chat';
+    throw invalidInput({
+      field: 'e2ee',
+      reason: 'unsupported_value',
+      expected: 'field-level E2EE disabled for Responses and Messages',
+    });
+  }
+
+  private protocolFor(
+    path: string,
+    baseUrl: URL,
+  ): CompletionProtocol | undefined {
+    if (path === new URL('chat/completions', baseUrl).pathname) return 'chat';
+    if (path === new URL('embeddings', baseUrl).pathname) return 'embeddings';
+    if (path === new URL('responses', baseUrl).pathname) return 'responses';
+    if (path === new URL('messages', baseUrl).pathname) return 'messages';
+    if (!this.gatewayAlgorithm) return;
+    if (path === new URL('completions', baseUrl).pathname) return 'chat';
+    if (
+      ['rerank', 'score', 'images/generations'].some(
+        (route) => path === new URL(route, baseUrl).pathname,
+      )
+    )
+      return 'inference-id';
   }
 
   private preparePlaintextRequest({
@@ -1119,6 +1168,15 @@ export abstract class InferenceClientBase {
       });
     }
     const { body: payload } = await decodeChatRequest({ request }, true);
+    if (path === '/v1/embeddings') {
+      if (payload.stream === true)
+        throw invalidInput({
+          field: 'stream',
+          reason: 'unsupported_value',
+          expected: 'non-streaming embeddings',
+        });
+      if (payload.stream === false) delete payload.stream;
+    }
     const headers = new Headers(request.headers);
     for (const name of [
       'authorization',
@@ -1569,87 +1627,78 @@ type NativeRequestInit = RequestInit & { [nativeAttempt]?: NativeAttempt };
 type ProviderCall = Promise<unknown> & { asResponse(): Promise<Response> };
 type ProviderClient = openai.OpenAI | ant.Anthropic;
 
-function createOnly(
-  resource: openai.OpenAI.Chat.Completions,
-  client: openai.OpenAI,
-  maxRetries: number,
-  path: string,
-): InferenceChatCompletions;
-function createOnly(
-  resource: openai.OpenAI.Responses,
-  client: openai.OpenAI,
-  maxRetries: number,
-  path: string,
-): InferenceResponses;
-function createOnly(
-  resource: ant.Anthropic.Messages,
-  client: ant.Anthropic,
-  maxRetries: number,
-  path: string,
-): InferenceMessages;
-function createOnly(
-  resource: {
-    create(
-      body: never,
-      options: {
-        maxRetries: number;
-        signal?: AbortSignal | null;
-        fetchOptions?: object;
-      },
-    ): ProviderCall;
+type ProviderMethod = (
+  body: never,
+  options: {
+    maxRetries: number;
+    signal?: AbortSignal | null;
+    fetchOptions?: object;
   },
+) => ProviderCall;
+
+// Keep the official SDK's overloads and APIPromise helpers.
+function withRetries<Method extends ProviderMethod>(
+  invoke: Method,
   client: ProviderClient,
   maxRetries: number,
   path: string,
-): { create(body: never, options?: object): unknown } {
-  return {
-    create: (
-      body: never,
-      options?: {
-        maxRetries?: number;
-        fetchOptions?: object;
-        signal?: AbortSignal | null;
-      },
-    ) => {
-      const count = retryCount(options?.maxRetries ?? maxRetries);
-      const single = { ...options, maxRetries: 0 };
-      if (!count) return resource.create(body, single);
-      const started = Date.now();
-      const controller = new AbortController();
-      const signals = [controller.signal];
-      if (options?.signal) signals.push(options.signal);
-      const fetchSignal = (options?.fetchOptions as RequestInit | undefined)
-        ?.signal;
-      if (fetchSignal) signals.push(fetchSignal);
-      const signal = AbortSignal.any(signals);
-      const result = nativeResponse(count, signal, (attempt) =>
-        resource.create(body, {
-          ...single,
-          signal,
-          fetchOptions: { ...options?.fetchOptions, [nativeAttempt]: attempt },
-        }),
-      ).catch((error: unknown) => {
-        if (signal.aborted)
-          throw client instanceof ant.Anthropic
-            ? new ant.APIUserAbortError()
-            : new openai.APIUserAbortError();
-        throw error;
+  useHeaderId?: boolean,
+): Method;
+function withRetries(
+  invoke: ProviderMethod,
+  client: ProviderClient,
+  maxRetries: number,
+  path: string,
+  useHeaderId = false,
+): ProviderMethod {
+  return (body, options) => {
+    const count = retryCount(options?.maxRetries ?? maxRetries);
+    const single = { ...options, maxRetries: 0 };
+    if (!count && !useHeaderId) return invoke(body, single);
+    const started = Date.now();
+    const controller = new AbortController();
+    const signals = [controller.signal];
+    if (options?.signal) signals.push(options.signal);
+    const fetchSignal = (options?.fetchOptions as RequestInit | undefined)
+      ?.signal;
+    if (fetchSignal) signals.push(fetchSignal);
+    const signal = AbortSignal.any(signals);
+    const result = nativeResponse(count, signal, (attempt) =>
+      invoke(body, {
+        ...single,
+        signal,
+        fetchOptions: { ...options?.fetchOptions, [nativeAttempt]: attempt },
+      }),
+    ).catch((error: unknown) => {
+      if (signal.aborted)
+        throw client instanceof ant.Anthropic
+          ? new ant.APIUserAbortError()
+          : new openai.APIUserAbortError();
+      throw error;
+    });
+    // Keep raw response access lazy. The successful native promise owns parsing,
+    // body deadlines, streaming, and response IDs.
+    const props = result.then(({ response }) => ({
+      response,
+      options: { ...single, method: 'post' as const, path, body, signal },
+      controller,
+      startTime: started,
+      requestLogID: path,
+      retryOfRequestLogID: undefined,
+    }));
+    const parse = () =>
+      result.then(async ({ call, response }) => {
+        const data = await call;
+        if (useHeaderId) {
+          // Expose the receipt ID without changing the signed response body.
+          (data as { id: string | null }).id =
+            response.headers.get('Inference-Id');
+        }
+        return data;
       });
-      // Keep raw response access lazy. The successful native promise owns parsing,
-      // body deadlines, streaming, and response IDs.
-      const props = result.then(({ response }) => ({
-        response,
-        options: { ...single, method: 'post' as const, path, body, signal },
-        controller,
-        startTime: started,
-        requestLogID: path,
-        retryOfRequestLogID: undefined,
-      }));
-      const parse = () => result.then(({ call }) => call);
-      return client instanceof ant.Anthropic
-        ? new ant.APIPromise(client, props, parse)
-        : new openai.APIPromise(client, props, parse);
-    },
+    return client instanceof ant.Anthropic
+      ? new ant.APIPromise(client, props, parse)
+      : new openai.APIPromise(client, props, parse);
   };
 }
 
@@ -1722,6 +1771,7 @@ function captureCompletionResponse(
   protocol: CompletionProtocol,
   wire: Uint8Array[] | undefined,
   register: (id: string, body: Promise<Uint8Array>) => void,
+  useHeaderId: boolean,
 ) {
   if (!response.body) return response;
   let resolveBody!: (body: Uint8Array) => void;
@@ -1734,11 +1784,10 @@ function captureCompletionResponse(
 
   const chunks = wire ?? [];
   const streaming = isServerSentEventResponse(response);
-  const headerId =
-    protocol === 'inference-id'
-      ? response.headers.get('Inference-Id')
-      : undefined;
-  if (protocol === 'inference-id' && (!headerId?.trim() || streaming))
+  const headerId = useHeaderId
+    ? response.headers.get('Inference-Id')
+    : undefined;
+  if (useHeaderId && (!headerId?.trim() || streaming))
     throw invalidCompletionId();
   const framing = new TextDecoder('latin1');
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -1817,14 +1866,11 @@ function captureCompletionResponse(
         if (id === undefined || (protocol === 'messages' && !terminal))
           return failStream(controller, invalidCompletionId());
       } else {
-        let jsonId: string;
-        try {
-          jsonId =
-            headerId ?? parseCompletionId(JSON.parse(decoder.decode(bytes)));
-        } catch (cause) {
-          throw invalidCompletionId(cause);
-        }
-        register(jsonId, responseBody);
+        const id =
+          protocol === 'inference-id'
+            ? headerId
+            : receiptId(decoder.decode(bytes), protocol, headerId);
+        if (id) register(id, responseBody);
       }
       resolveBody(bytes);
       if (terminal) controller.enqueue(terminal);
@@ -1908,6 +1954,23 @@ function observeReceiptEvent(
   if (previousId !== undefined && id !== previousId)
     throw invalidCompletionId();
   return { id, terminal };
+}
+
+function receiptId(
+  text: string,
+  protocol: CompletionProtocol,
+  headerId?: string | null,
+): string | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (cause) {
+    throw protocol === 'embeddings'
+      ? invalidEmbeddingResponse()
+      : invalidCompletionId(cause);
+  }
+  if (protocol === 'embeddings') return embeddingReceiptId(value, headerId);
+  return parseCompletionId(value);
 }
 
 function parseCompletionId(value: unknown): string {

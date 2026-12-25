@@ -1134,6 +1134,81 @@ async def test_pq_snp_model_policy(case):
     assert exc.value.failure.code == 'quote.verification_failed'
 
 
+def _embedding_payload():
+    return {
+        'data': [{'embedding': [1, -0.5], 'index': 0, 'object': 'embedding'}],
+        'object': 'list',
+        'model': 'm',
+        'usage': {'prompt_tokens': 1, 'total_tokens': 1},
+    }
+
+
+async def test_encrypted_embedding_receipt_uses_validated_inner_data(monkeypatch):
+    from types import SimpleNamespace
+
+    from nearai_inference_sdk.core import pq_e2ee_v4 as pq
+    from nearai_inference_sdk.core.e2ee_v4 import encode_e2ee_v4_response_frame
+
+    case = json.loads(CASES.with_name('pq-interop.json').read_text())[0]
+    payload = {'id': 'inner', **_embedding_payload()}
+
+    async def respond(request):
+        assert request.url.path == '/v1/embeddings'
+        assert 'x-stainless-raw-response' not in request.headers
+        return httpx.Response(
+            200,
+            headers={'Inference-Id': 'outer'},
+            json={'encrypted_response': '00' * 32},
+        )
+
+    # Substitute the authenticated frame to exercise the client's receipt boundary.
+    def decrypt(*args):
+        return encode_e2ee_v4_response_frame(json.dumps(payload).encode())
+
+    monkeypatch.setattr(pq, 'AESGCM', lambda key: SimpleNamespace(decrypt=decrypt))
+    async with (
+        InferenceClient(e2ee=True, signing_algo=case['algorithm']) as client,
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(respond), base_url=client.base_url
+        ) as transport,
+    ):
+
+        async def preflight(model):
+            selection = pq._Selection(
+                (
+                    bytes.fromhex(case['public_key']),
+                    bytes.fromhex(case['signing_key']),
+                    case['pin'],
+                    None,
+                ),
+                (client.base_url, model, case['algorithm'], False),
+                False,
+            )
+            return SimpleNamespace(client=transport, selection=selection), None
+
+        monkeypatch.setattr(client, '_pq_preflight', preflight)
+        payload['data'].append({})
+        request = httpx.Request(
+            'POST',
+            client.base_url + 'embeddings',
+            json={'model': 'm', 'input': 'hello'},
+        )
+        response = await client.send(request)
+        with pytest.raises(ApiError, match='api.invalid_response'):
+            await response.aread()
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response('inner')
+
+        payload['data'].pop()
+        result = await client.embeddings.create(
+            model='m', input='hello', encoding_format='float'
+        )
+        assert result.id == 'inner'
+        assert client._get_response_record(result.id) is not None
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response('outer')
+
+
 @pytest.mark.parametrize('algorithm', ['ml-dsa-65', 'ml-dsa-87'])
 async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
     from hashlib import sha256
@@ -1154,6 +1229,7 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
     address = sha512(public).hexdigest()
     receipts = {}
     missing_header = False
+    payload = _embedding_payload()
 
     async def handle(request):
         if request.method == 'GET':
@@ -1176,7 +1252,13 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
         receipt_id = f'item-{len(receipts)}'
         if route in ('embeddings', 'score', 'rerank', 'images/generations'):
             headers = {} if missing_header else {'Inference-Id': receipt_id}
-            response = httpx.Response(200, json={'id': 'unrelated'}, headers=headers)
+            body = {'id': 'unrelated'}
+            if route == 'embeddings':
+                assert 'x-stainless-raw-response' not in request.headers
+                body = payload.copy()
+                if algorithm == 'ml-dsa-65':
+                    body['id'] = 'unrelated'
+            response = httpx.Response(200, json=body, headers=headers)
         else:
             response = httpx.Response(200, json={'id': receipt_id})
         text = json.dumps(
@@ -1221,7 +1303,10 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
             'images/generations',
         ):
             response = await send(route)
-            receipt_id = response.headers.get('Inference-Id', response.json()['id'])
+            if route == 'embeddings':
+                expected_id = 'unrelated' if algorithm == 'ml-dsa-65' else None
+                assert response.json().get('id') == expected_id
+            receipt_id = response.headers.get('Inference-Id') or response.json()['id']
             verified = await client.verify_response(receipt_id)
             assert verified.signature_kind == 'gateway'
             assert verified.signature.signer.signing_algo == algorithm
@@ -1233,9 +1318,22 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
             await client.verify_response(receipt_id)
         assert error.value.failure.code == 'signature.kind_mismatch'
 
+        result = await client.embeddings.create(
+            model='m', input='hello', encoding_format='float'
+        )
+        assert result.id == f'item-{len(receipts) - 1}'
+        assert (await client.verify_response(result.id)).id == result.id
+
         missing_header = True
-        with pytest.raises(ApiError):
+        with pytest.raises(ApiError, match='api.invalid_response'):
             await send('embeddings')
+
+        missing_header = False
+        payload['data'].append({})
+        with pytest.raises(ApiError, match='api.invalid_response'):
+            await send('embeddings')
+        with pytest.raises(ApiError, match='api.completion_not_found'):
+            await client.verify_response(f'item-{len(receipts) - 1}')
 
 
 async def test_duplicate_stream_id_reservations():

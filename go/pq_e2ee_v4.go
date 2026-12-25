@@ -986,7 +986,12 @@ func (c *pqClient) decodeBody(wire io.Reader, out io.Writer, x *pqExchange, body
 		return invalidCiphertext()
 	}
 	id := x.streamID
-	if !x.stream {
+	if x.path == "/v1/"+embeddingsPath {
+		id, err = responseReceiptID(embeddingsPath, values[0], nil)
+		if err != nil {
+			return err
+		}
+	} else if !x.stream {
 		var response struct{ ID string }
 		if json.Unmarshal(values[0], &response) != nil {
 			return invalidCiphertext()

@@ -35,7 +35,10 @@ from ..types.cloud_api import (
 from ..types.e2ee import E2eeModelKey, E2eeVersion
 from ..types.inference_client import (
     AttestationVerificationResult,
+    Base64EmbeddingResponse,
+    CreateEmbeddingResponse,
     DeploymentPolicy,
+    EmbeddingCreate,
     GatewayVerificationOptions,
     ModelVerificationOptions,
     VerifiedCompletionResult,
@@ -74,11 +77,14 @@ from .cloud_api import (
 )
 from .e2ee_request import (
     decode_chat_request,
+    is_json_response,
     is_server_sent_event_response,
-    prepare_decoded_chat_request,
+    prepare_decoded_request,
+    reject_json_constant,
     remove_e2ee_headers,
     transformed_body_headers,
 )
+from .embeddings import embedding_receipt_id, invalid_embedding_response
 from .golden_measurements import GoldenMeasurementsVerifier, run_golden_preflight
 from .legacy_systemone import InferenceSystemOne
 from .ohttp import create_ohttp_client
@@ -101,11 +107,31 @@ class _Chat[Create]:
     completions: _CreateResource[Create]
 
 
+def _embedding_resource[**P](
+    create: Callable[P, Awaitable[Any]], *, gateway_receipt: bool
+) -> _CreateResource[EmbeddingCreate[P]]:
+    @wraps(create)
+    async def embed(
+        *args: P.args, **kwargs: P.kwargs
+    ) -> CreateEmbeddingResponse | Base64EmbeddingResponse:
+        response = await create(*args, **kwargs)
+        if kwargs.get('encoding_format') == 'base64':
+            result = response.parse(to=Base64EmbeddingResponse)
+        else:
+            result = response.parse(to=CreateEmbeddingResponse)
+        if gateway_receipt:
+            result.id = response.headers['Inference-Id']
+        return result
+
+    return _CreateResource(cast(EmbeddingCreate[P], embed))
+
+
 class _GatewayCalls:
     def __init__(self, owner: InferenceClient, max_retries: int):
         self._count = validate_retries(max_retries)
         self._setting = owner._max_retries
         self.chat = _Chat(_CreateResource(self._bind(owner.chat.completions.create)))
+        self.embeddings = _CreateResource(self._bind(owner.embeddings.create))
         self.send = self._bind(owner.send)
         self.verify_response = owner.verify_response
         self.responses = _CreateResource(self._bind(owner.responses.create))
@@ -273,6 +299,11 @@ class InferenceClient:
                 },
             )
         self.base_url = _validate_base_url(base_url).rstrip('/') + '/'
+        base = httpx.URL(self.base_url)
+        paths = {'chat/completions', 'responses', 'messages', 'embeddings'}
+        if self._gateway_receipt:
+            paths.update(('completions', 'images/generations', 'rerank', 'score'))
+        self._endpoints = {base.join(path): path for path in paths}
         self._api_key = api_key
         self._headers = httpx.Headers(headers)
         if api_key is not None:
@@ -338,6 +369,10 @@ class InferenceClient:
             max_retries=0,
         )
         self.chat = _Chat(_CreateResource(self._openai.chat.completions.create))
+        self.embeddings = _embedding_resource(
+            self._openai.embeddings.with_raw_response.create,
+            gateway_receipt=self._gateway_receipt,
+        )
         self.responses = _CreateResource(self._openai.responses.create)
         self._anthropic = ant.AsyncAnthropic(
             api_key='@nearai/inference-sdk-internal',
@@ -441,7 +476,7 @@ class InferenceClient:
         )
 
     async def send(self, request: httpx.Request) -> httpx.Response:
-        """Send verified Chat, Responses, Messages, or System One through the Gateway.
+        """Send a verified inference request through the Gateway.
 
         Consume or close the response and finish streaming before calling verify_response.
         """
@@ -474,6 +509,8 @@ class InferenceClient:
             _validate_stream(path, payload)
             headers = transformed_body_headers(request.headers)
             remove_e2ee_headers(headers)
+            if path == '/v1/embeddings':
+                headers.pop('x-stainless-raw-response', None)
             for name in (
                 'authorization',
                 'api-key',
@@ -540,25 +577,11 @@ class InferenceClient:
             return await send_system_one(self, request)
 
         generation = self._response_generation
-        expected = base.join('chat/completions')
-        responses = actual == base.join('responses')
-        messages = actual == base.join('messages')
-        additional = self._gateway_receipt and actual in {
-            base.join(path)
-            for path in (
-                'completions',
-                'embeddings',
-                'rerank',
-                'score',
-                'images/generations',
-            )
-        }
+        endpoint = self._endpoints.get(actual)
         if (
             request.method != 'POST'
             or (self._gateway_receipt and request.url.query)
-            or (
-                actual != expected and not additional and not responses and not messages
-            )
+            or endpoint is None
         ):
             raise api_failure(
                 'api.invalid_input',
@@ -568,7 +591,20 @@ class InferenceClient:
                     'expected': 'a POST to a supported inference creation endpoint',
                 },
             )
-        if (responses or messages) and self._e2ee:
+        if (
+            endpoint == 'embeddings'
+            and self._e2ee
+            and (self._e2ee_version != 4 or self._model_key_mode is not None)
+        ):
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'e2ee',
+                    'reason': 'unsupported_value',
+                    'expected': 'E2EE v4 with the default model key for embeddings',
+                },
+            )
+        if endpoint in ('responses', 'messages') and self._e2ee:
             raise api_failure(
                 'api.invalid_input',
                 {
@@ -579,20 +615,33 @@ class InferenceClient:
             )
         return await retry_inference(
             self._max_retries.get(),
-            lambda: self._send_completion(request, messages, responses, generation),
+            lambda: self._send_completion(request, endpoint, generation),
         )
 
     async def _send_completion(
         self,
         request: httpx.Request,
-        messages: bool,
-        responses: bool,
+        endpoint: str,
         generation: int,
     ) -> httpx.Response:
+        embeddings = endpoint == 'embeddings'
+        messages = endpoint == 'messages'
+        responses = endpoint == 'responses'
         # E2EE v3 transforms the parsed fields in place. Start each attempt from the buffered plaintext.
         parsed = await decode_chat_request(request)
+        if embeddings and parsed.get('stream', False) is not False:
+            raise api_failure(
+                'api.invalid_input',
+                {
+                    'field': 'stream',
+                    'reason': 'unsupported_value',
+                    'expected': 'non-streaming embeddings',
+                },
+            )
         body = request.content
         headers = self._request_headers(request.headers)
+        if embeddings:
+            headers.pop('x-stainless-raw-response', None)
         if messages:
             headers.pop('x-api-key', None)
             if 'x-api-key' in self._headers:
@@ -613,8 +662,12 @@ class InferenceClient:
         if self._e2ee:
             if session.model_key is None:
                 raise verification_failure('policy.model_attestation_required')
-            prepared = prepare_decoded_chat_request(
-                prepared_request, session.model_key, parsed, self._e2ee_version
+            prepared = prepare_decoded_request(
+                prepared_request,
+                session.model_key,
+                parsed,
+                self._e2ee_version,
+                '/v1/embeddings' if embeddings else '/v1/chat/completions',
             )
             prepared_request = prepared.request
             if self._model_key_mode == 'ephemeral':
@@ -669,10 +722,36 @@ class InferenceClient:
                 gateway_only=responses or messages or self._gateway_receipt,
             )
 
-        if self._gateway_receipt and request.url in {
-            httpx.URL(self.base_url).join(path)
-            for path in ('embeddings', 'rerank', 'score', 'images/generations')
-        }:
+        if embeddings:
+            if not is_json_response(response):
+                await response.aclose()
+                raise invalid_embedding_response()
+            visible = (
+                await prepared.decrypt_response(response) if prepared else response
+            )
+            try:
+                await visible.aread()
+                result = visible.json(parse_constant=reject_json_constant)
+            except ValueError:
+                raise invalid_embedding_response() from None
+            finally:
+                await visible.aclose()
+            gateway_id = (
+                response.headers.get('Inference-Id', '')
+                if self._gateway_receipt
+                else None
+            )
+            receipt_id = embedding_receipt_id(result, gateway_id=gateway_id)
+            if receipt_id is not None:
+                register(receipt_id)
+                response_body.set_result(response.content)
+            return visible
+
+        if self._gateway_receipt and endpoint in (
+            'images/generations',
+            'rerank',
+            'score',
+        ):
             receipt_id = response.headers.get('Inference-Id', '')
             if not receipt_id.strip() or is_server_sent_event_response(response):
                 await response.aclose()

@@ -9,7 +9,7 @@ use crate::{
 use futures_util::{
     future::{BoxFuture, Shared, WeakShared},
     stream::BoxStream,
-    FutureExt, Stream, StreamExt,
+    FutureExt, Stream, StreamExt, TryStreamExt,
 };
 use model_session::{CachedModelReceipt, EvidenceCache, Selection};
 use rand::Rng;
@@ -29,12 +29,17 @@ use std::{
 use tokio::sync::Mutex;
 
 pub type CreateChatCompletionParams = Value;
+pub type CreateEmbeddingParams = Value;
 pub type CreateResponseParams = Value;
 pub type CreateMessageParams = Value;
 
 pub type ChatCompletionsStream = BoxStream<'static, Result<Value, InferenceError>>;
 pub type ResponsesStream = BoxStream<'static, Result<Value, InferenceError>>;
 pub type MessagesStream = BoxStream<'static, Result<Value, InferenceError>>;
+
+/// Keep the authenticated JSON alongside the parsed value for raw HTTP callers.
+type DecodedJson = (Value, Option<bytes::Bytes>);
+type ModelValues = BoxStream<'static, Result<DecodedJson, InferenceError>>;
 
 pub type ByteStream = BoxStream<'static, Result<bytes::Bytes, InferenceError>>;
 /// Read a stream through its terminal event or EOF before verifying the receipt.
@@ -299,6 +304,7 @@ pub struct InferenceClient {
 }
 struct ResponseCapture {
     inference_id: Option<String>,
+    embeddings: bool,
     owner: InferenceClient,
     mode: crate::sse::SseMode,
     session: Arc<Session>,
@@ -390,28 +396,42 @@ impl ResponseCapture {
         }
     }
 
-    async fn read_json(
-        self,
-        mut source: ByteStream,
-    ) -> Result<(bytes::Bytes, Value), InferenceError> {
+    async fn read_json(self, mut source: ByteStream) -> Result<DecodedJson, InferenceError> {
         let mut wire = Vec::new();
         while let Some(chunk) = source.next().await {
             wire.extend_from_slice(&chunk?);
         }
-        let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid_response())?;
-        if let Some(ctx) = self.enc_ctx.as_ref() {
-            decrypt_response_ctx(&mut value, ctx, false)?;
+        let invalid = if self.embeddings {
+            invalid_embedding_response
+        } else {
+            invalid_response
+        };
+        let wire = bytes::Bytes::from(wire);
+        let mut value: Value = serde_json::from_slice(&wire).map_err(|_| invalid())?;
+        let raw = if let Some(ctx) = self.enc_ctx.as_ref() {
+            decrypt_response_ctx(&mut value, ctx, false)?.filter(|_| self.embeddings)
+        } else {
+            Some(wire.clone())
+        };
+        if self.embeddings {
+            // Only the parsed result exposes a plaintext ML-DSA header ID.
+            if let (Some(id), Some(obj)) = (&self.inference_id, value.as_object_mut()) {
+                obj.insert("id".into(), Value::String(id.clone()));
+            }
+            validate_embeddings(&value)?;
+            if value.get("id").is_none() {
+                return Ok((value, raw));
+            }
         }
         let id = self
             .inference_id
             .as_deref()
             .or_else(|| value.get("id").and_then(Value::as_str))
             .filter(|s| !s.trim().is_empty())
-            .ok_or_else(invalid_response)?
+            .ok_or_else(invalid)?
             .to_owned();
-        let wire = bytes::Bytes::from(wire);
-        self.register(id, wire.clone()).await?;
-        Ok((wire, value))
+        self.register(id, wire).await?;
+        Ok((value, raw))
     }
 }
 
@@ -609,10 +629,10 @@ impl InferenceClient {
     async fn model_values(
         &self,
         path: &str,
-        payload: Value,
+        mut payload: Value,
         profile: pq::Profile,
         request_headers: &HeaderMap,
-    ) -> Result<(StatusCode, HeaderMap, ChatCompletionsStream), InferenceError> {
+    ) -> Result<(StatusCode, HeaderMap, ModelValues), InferenceError> {
         // Keep the configured HTTP root out of the authenticated v4 path.
         let canonical = e2ee::v4::E2EE_V4_SUPPORTED_ENDPOINTS
             .iter()
@@ -620,6 +640,18 @@ impl InferenceClient {
             .find(|route| *route != "/v1/completions" && route.strip_prefix("/v1/") == Some(path))
             .ok_or_else(|| input("path", "expected an E2EE v4 model endpoint"))?;
 
+        let embeddings = path == "embeddings";
+        if embeddings {
+            if payload["stream"] == true {
+                return Err(input("stream", "embeddings do not support streaming").into());
+            }
+            // The ML-DSA v4 envelope omits the stream flag on non-streaming routes.
+            if let Some(fields) = payload.as_object_mut() {
+                if fields.get("stream") == Some(&Value::Bool(false)) {
+                    fields.remove("stream");
+                }
+            }
+        }
         let generation = self.inner.state.lock().await.response_generation;
         let model = payload["model"]
             .as_str()
@@ -671,15 +703,18 @@ impl InferenceClient {
                         if awaiting_id && !id.is_empty() {
                             reservation = owner.reserve_response_id(&id, generation).await?;
                         }
-                        yield event;
+                        yield (event, None);
                     }
                 }
                 (None, decoder.finish()?)
             } else {
                 let wire = cloud_api::bounded_body(response, ApiResource::Completion, 64 << 20).await?;
-                let (value, check) = pending.open_json(&wire)?;
+                let (value, raw, check) = pending.open_json(&wire)?;
+                if embeddings {
+                    validate_embeddings(&value)?;
+                }
                 bind_response_id(&mut id, &value)?;
-                (Some(value), check)
+                (Some((value, embeddings.then_some(raw))), check)
             };
 
             if !id.is_empty() {
@@ -738,11 +773,11 @@ impl InferenceClient {
         );
         let body = async_stream::try_stream! {
             while let Some(value) = values.next().await {
-                let value = value?;
+                let (value, raw) = value?;
                 if stream {
                     yield bytes::Bytes::from(format!("data: {value}\n\n"));
                 } else {
-                    yield bytes::Bytes::from(value.to_string());
+                    yield raw.unwrap_or_else(|| value.to_string().into());
                 }
             }
             if stream {
@@ -1176,6 +1211,21 @@ impl InferenceClient {
         self.json_request("chat/completions", &body)
     }
 
+    /// Create a non-streaming embedding list. Verify the receipt using the returned ID when present.
+    pub async fn create_embedding(
+        &self,
+        body: CreateEmbeddingParams,
+    ) -> Result<Value, InferenceError> {
+        self.create_json("embeddings", body).await
+    }
+
+    pub fn embedding_request(
+        &self,
+        body: CreateEmbeddingParams,
+    ) -> Result<reqwest::Request, InferenceError> {
+        self.json_request("embeddings", &body)
+    }
+
     pub async fn create_response(
         &self,
         body: CreateResponseParams,
@@ -1218,20 +1268,21 @@ impl InferenceClient {
     }
 
     async fn create_json(&self, path: &str, body: Value) -> Result<Value, InferenceError> {
-        if body.get("stream") == Some(&Value::Bool(true)) {
+        if path != "embeddings" && body.get("stream") == Some(&Value::Bool(true)) {
             return Err(input("stream", "use the streaming creation method").into());
         }
         if let Some(profile) = self.inner.model_profile {
             let (_, _, mut values) = self
                 .model_values(path, body, profile, &HeaderMap::new())
                 .await?;
-            return values.next().await.ok_or_else(invalid_response)?;
+            let (value, _) = values.next().await.ok_or_else(invalid_response)??;
+            return Ok(value);
         }
         let (response, capture) = self.send_creation(path, body).await?;
         if response.has_media_type("text/event-stream") {
             return Err(invalid_response().into());
         }
-        let (_, json) = capture.read_json(response.body).await?;
+        let (json, _) = capture.read_json(response.body).await?;
         Ok(json)
     }
 
@@ -1247,7 +1298,7 @@ impl InferenceClient {
             let (_, _, values) = self
                 .model_values(path, body, profile, &HeaderMap::new())
                 .await?;
-            return Ok(values);
+            return Ok(Box::pin(values.map_ok(|(value, _)| value)));
         }
         let (response, capture) = self.send_creation(path, body).await?;
         if !response.has_media_type("text/event-stream") {
@@ -1331,14 +1382,9 @@ impl InferenceClient {
             response.body = if response.has_media_type("text/event-stream") {
                 Box::pin(capture.records(response.body))
             } else {
-                let encrypted = capture.enc_ctx.is_some();
                 Box::pin(futures_util::stream::once(async move {
-                    let (wire, value) = capture.read_json(response.body).await?;
-                    Ok(if encrypted {
-                        value.to_string().into()
-                    } else {
-                        wire
-                    })
+                    let (value, raw) = capture.read_json(response.body).await?;
+                    Ok(raw.unwrap_or_else(|| value.to_string().into()))
                 }))
             };
         }
@@ -1380,40 +1426,32 @@ impl InferenceClient {
         generation: u64,
         attempt: &mut crate::retry::Attempt,
     ) -> Result<(InferenceResponse, ResponseCapture), InferenceError> {
+        let options = &self.inner.options;
+        let pq = options.signing_algo.pq_profile().is_some();
         let mut actual = request.url().clone();
-        actual.set_query(None);
-        let expected = crate::cloud_api::parse_base_url(self.base_url())?
-            .join("chat/completions")
-            .map_err(|_| input("base_url", "invalid URL"))?;
-        let responses = actual
-            == crate::cloud_api::parse_base_url(self.base_url())?
-                .join("responses")
-                .map_err(|_| input("base_url", "invalid URL"))?;
-        let messages = actual
-            == crate::cloud_api::parse_base_url(self.base_url())?
-                .join("messages")
-                .map_err(|_| input("base_url", "invalid URL"))?;
-        let mut header_id = false;
-        let mut text_completion = false;
-        if self.inner.options.signing_algo.pq_profile().is_some() {
-            let base = crate::cloud_api::parse_base_url(self.base_url())?;
-            if request.url().query().is_some() {
-                return Err(input("request.url", "unexpected query").into());
-            }
-            header_id = ["embeddings", "rerank", "score", "images/generations"]
-                .iter()
-                .any(|path| base.join(path).as_ref() == Ok(&actual));
-            text_completion = base.join("completions").as_ref() == Ok(&actual);
+        if pq && actual.query().is_some() {
+            return Err(input("request.url", "unexpected query").into());
         }
-        let gateway_only = responses || messages || header_id || text_completion;
-        if actual != expected && !gateway_only {
+        actual.set_query(None);
+        let path = actual.as_str().strip_prefix(self.base_url());
+        let embeddings = path == Some("embeddings");
+        let responses = path == Some("responses");
+        let messages = path == Some("messages");
+        let header_id = pq
+            && matches!(
+                path,
+                Some("embeddings" | "rerank" | "score" | "images/generations")
+            );
+        let gateway_only =
+            responses || messages || header_id || (pq && path == Some("completions"));
+        if path != Some("chat/completions") && !gateway_only && !embeddings {
             return Err(input(
                 "request.url",
                 "expected configured inference creation endpoint",
             )
             .into());
         }
-        if gateway_only && self.inner.options.e2ee {
+        if gateway_only && options.e2ee {
             return Err(input(
                 "request",
                 "Responses and Messages require a Gateway client with field-level E2EE disabled",
@@ -1421,11 +1459,24 @@ impl InferenceClient {
             .into());
         }
         let parsed = decode_request(&request)?;
+        if embeddings {
+            if parsed["stream"] == true {
+                return Err(input("stream", "embeddings do not support streaming").into());
+            }
+            if options.e2ee
+                && (options.e2ee_version != E2eeVersion::V4 || options.uses_ephemeral_model_key())
+            {
+                return Err(input(
+                    "e2ee",
+                    "embeddings require E2EE v4 with the default model key",
+                )
+                .into());
+            }
+        }
         let model = parsed["model"]
             .as_str()
             .ok_or_else(|| input("model", "missing model"))?;
         let session = self.session(model).await?;
-        let options = &self.inner.options;
         let mut headers = options.headers.clone();
         headers.extend(request.headers().clone());
         headers.remove("authorization");
@@ -1457,8 +1508,11 @@ impl InferenceClient {
                     "E2EE requires model evidence",
                 )
             })?;
-            let prepared =
-                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?;
+            let prepared = if embeddings {
+                prepare_e2ee_v4_request(request, &model_key, Some("/v1/embeddings"))?
+            } else {
+                prepare_e2ee_chat_request_with_version(request, &model_key, options.e2ee_version)?
+            };
             request = prepared.request;
             if options.uses_ephemeral_model_key() {
                 request
@@ -1566,6 +1620,12 @@ impl InferenceClient {
         } else {
             crate::sse::SseMode::Chat
         };
+        if embeddings
+            && response.status.is_success()
+            && !response.has_media_type("application/json")
+        {
+            return Err(invalid_embedding_response().into());
+        }
         let inference_id = if header_id && response.status.is_success() {
             if response.has_media_type("text/event-stream") {
                 return Err(invalid_response().into());
@@ -1582,6 +1642,7 @@ impl InferenceClient {
         };
         let capture = ResponseCapture {
             inference_id,
+            embeddings,
             owner: self.clone(),
             mode,
             session,
@@ -1865,6 +1926,36 @@ impl InferenceClient {
             }
         }
         result
+    }
+}
+
+fn validate_embeddings(value: &Value) -> Result<(), ApiError> {
+    let data = value["data"]
+        .as_array()
+        .ok_or_else(invalid_embedding_response)?;
+    let valid = data.iter().all(|item| match &item["embedding"] {
+        Value::Array(vector) => !vector.is_empty() && vector.iter().all(Value::is_number),
+        Value::String(encoded) => !encoded.trim().is_empty(),
+        _ => false,
+    });
+    if data.is_empty()
+        || !valid
+        || value
+            .get("id")
+            .is_some_and(|id| id.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(invalid_embedding_response());
+    }
+    Ok(())
+}
+
+fn invalid_embedding_response() -> ApiError {
+    ApiError::InvalidResponse {
+        path: "embeddings".into(),
+        expected:
+            "a non-empty list of numeric vectors or encoded embeddings and an optional non-empty ID"
+                .into(),
+        actual: "missing or invalid".into(),
     }
 }
 
@@ -2380,6 +2471,88 @@ mod cache_tests {
             models: vec![golden_measurements::model()],
             ..test_session(image)
         })
+    }
+
+    #[tokio::test]
+    async fn plaintext_ml_dsa_embeddings_expose_header_id_and_keep_signed_bytes() {
+        use serde_json::json;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            base_url: format!("{}/tenant/v1", server.uri()),
+            signing_algo: SigningAlgo::MlDsa65,
+            ..Default::default()
+        })
+        .unwrap();
+        client.inner.state.lock().await.sessions.insert(
+            "model".into(),
+            (Instant::now(), Arc::new(test_session("ab"))),
+        );
+        let params = json!({"model":"model"});
+        let header_required = Mock::given(path("/tenant/v1/embeddings"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"id":"body","data":[{"embedding":[1]}]})),
+            )
+            .mount_as_scoped(&server)
+            .await;
+        assert_eq!(
+            client
+                .create_embedding(params.clone())
+                .await
+                .unwrap_err()
+                .code(),
+            "api.invalid_response"
+        );
+        drop(header_required);
+        for body in [
+            r#"{ "data":[{"embedding":[1]}] }"#,
+            r#"{ "data":[{"embedding":[1]}], "id":"body" }"#,
+        ] {
+            let _mock = Mock::given(path("/tenant/v1/embeddings"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("Inference-Id", "header")
+                        .set_body_raw(body, "application/json"),
+                )
+                .mount_as_scoped(&server)
+                .await;
+            let result = client.create_embedding(params.clone()).await.unwrap();
+            assert_eq!(result["id"], "header");
+            {
+                let state = client.inner.state.lock().await;
+                assert!(!state.responses.contains_key("body"));
+                let record = state.responses["header"].state.lock().unwrap();
+                assert_eq!(record.captured.as_ref().unwrap().response, body.as_bytes());
+            }
+            client.clear_response_cache().await;
+            let request = client.embedding_request(params.clone()).unwrap();
+            let response = client.send(request).await.unwrap();
+            assert_eq!(response.headers["inference-id"], "header");
+            assert_eq!(response.bytes().await.unwrap(), body.as_bytes());
+            client.clear_response_cache().await;
+        }
+
+        for endpoint in ["score", "rerank"] {
+            Mock::given(path(format!("/tenant/v1/{endpoint}")))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .insert_header("Inference-Id", endpoint)
+                        .set_body_json(json!({"results":[]})),
+                )
+                .mount(&server)
+                .await;
+            let request = client.json_request(endpoint, &params).unwrap();
+            client.send(request).await.unwrap().bytes().await.unwrap();
+            assert!(client
+                .inner
+                .state
+                .lock()
+                .await
+                .responses
+                .contains_key(endpoint));
+        }
     }
 
     #[tokio::test]
