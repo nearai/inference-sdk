@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -32,6 +32,31 @@ await client.verify_response(completion.id)
 Chat supports OpenAI messages, streaming, and optional E2EE to a
 verified model key. With `stream=True`, take the ID from a completion chunk.
 [Chat example](../../examples/example-py/gateway/chat_completions.py)
+
+## Embeddings
+
+`POST /v1/embeddings` · `EmbeddingCreateParams` → `CreateEmbeddingResponse` or `Base64EmbeddingResponse`
+
+Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
+a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
+even when the response includes an ID.
+Install the [Python `pq` extra](../../docs/post-quantum.md) for ML-DSA.
+
+```python
+async with InferenceClient(
+    api_key=api_key, e2ee=True, signing_algo='ml-dsa-65'
+) as client:
+    result = await client.embeddings.create(model=model, input=['hello', 'world'])
+    if result.id:
+        await client.verify_response(result.id)
+    vector = result.data[0].embedding
+```
+
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response. Set
+`encoding_format='base64'` to receive encoded vectors.
+
+[Embeddings example](../../examples/example-py/gateway/embeddings.py)
 
 ## Image generation
 
@@ -111,7 +136,7 @@ subclass `SystemOneDecision`.
 | `api_key`, `headers` | Bearer credential and additional request headers. |
 | `base_url` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`, `'ml-dsa-65'` and `'ml-dsa-87'`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
-| `e2ee`, `e2ee_version` | E2EE is off by default. Version 4 encrypts the full Chat or image generation payload. Only Chat supports v3 field encryption. |
+| `e2ee`, `e2ee_version` | E2EE is off by default. Version 4 encrypts the full Chat, Embeddings, or image generation payload. Only Chat supports v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `False` and requires Ed25519. |
 | `attestation_cache_time_to_live_ms` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `response_cache_time_to_live_ms` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |

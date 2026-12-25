@@ -1,7 +1,7 @@
 # NEAR AI Inference SDK for Rust
 
 `nearai_inference_sdk` provides Chat Completions,
-[image generation](./docs/api-reference.md#image-generation), Responses, Messages,
+[embeddings](./docs/api-reference.md#embeddings), [image generation](./docs/api-reference.md#image-generation), Responses, Messages,
 and System One with deployment attestation, response signature verification,
 and optional encryption.
 
@@ -59,8 +59,8 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
 | Signing algorithm | Ed25519 by default. ECDSA, ML-DSA-65 and ML-DSA-87 are also supported. |
-| E2EE for supported Chat and image generation models | Disabled. Enable with `e2ee: true`. |
-| OHTTP for Chat, image generation, Responses, and Messages | Disabled. Enable with `ohttp: true` and Ed25519. |
+| E2EE for supported Chat, Embeddings, and image generation models | Disabled. Enable with `e2ee: true`. |
+| OHTTP for Chat, Embeddings, image generation, Responses, and Messages | Disabled. Enable with `ohttp: true` and Ed25519. |
 
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.

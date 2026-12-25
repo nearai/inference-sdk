@@ -30,6 +30,10 @@ name = "gateway-chat-completions"
 path = "src/gateway/chat_completions.rs"
 
 [[bin]]
+name = "embeddings"
+path = "src/gateway/embeddings.rs"
+
+[[bin]]
 name = "responses"
 path = "src/gateway/responses.rs"
 

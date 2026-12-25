@@ -1,3 +1,5 @@
+#[path = "inference/embeddings.rs"]
+mod embeddings;
 #[path = "support/inference.rs"]
 mod fixture;
 #[path = "inference/image_generation.rs"]

@@ -97,6 +97,11 @@ func TestInferenceRetrySendCount(t *testing.T) {
 					} else {
 						_, err = client.Chat.Completions.New(ctx, typedChatRequest(), opts...)
 					}
+				case "embeddings":
+					_, err = client.Embeddings.New(ctx, EmbeddingNewParams{
+						Model: "canonical/model",
+						Input: openai.EmbeddingNewParamsInputUnion{OfString: openai.String("hello")},
+					}, opts...)
 				case "images/generations":
 					_, err = client.Images.Generate(ctx, imageParams(), opts...)
 				case "responses":

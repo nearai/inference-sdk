@@ -17,6 +17,7 @@ import type {
   AttestationVerificationResult,
   InferenceChat,
   InferenceClientOptions,
+  InferenceEmbeddings,
   InferenceImages,
   InferenceMessages,
   InferenceResponses,
@@ -72,6 +73,10 @@ import {
   removeTransformedBodyHeaders,
 } from './e2ee-request';
 import { E2EE_V4_SUPPORTED_ENDPOINTS } from './e2ee-v4';
+import {
+  embeddingReceiptId,
+  invalidEmbeddingResponse,
+} from './embedding-response';
 import {
   type GoldenMeasurementsVerifier,
   runGoldenPreflight,
@@ -142,7 +147,7 @@ type CachedVerification = {
 };
 
 type CompletionProtocol =
-  'chat' | 'images' | 'responses' | 'messages' | 'inference-id';
+  'chat' | 'embeddings' | 'images' | 'responses' | 'messages' | 'inference-id';
 
 type ResponseRecord = {
   captured?: () => Promise<VerifiedCompletionResult>;
@@ -222,6 +227,7 @@ export abstract class InferenceClientBase {
   private readonly pendingResponseIds = new Set<string>();
   private readonly responseRecords = new Map<string, ResponseRecord>();
   readonly chat: InferenceChat;
+  readonly embeddings: InferenceEmbeddings;
   readonly images: InferenceImages;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
@@ -330,6 +336,15 @@ export abstract class InferenceClientBase {
           'chat/completions',
         ),
       },
+    };
+    this.embeddings = {
+      create: withRetries(
+        this.openai.embeddings.create.bind(this.openai.embeddings),
+        this.openai,
+        this.maxRetries,
+        'embeddings',
+        !!this.gatewayAlgorithm,
+      ),
     };
     this.images = {
       generate: withRetries(
@@ -525,7 +540,9 @@ export abstract class InferenceClientBase {
         completion.wire,
         register,
         completion.protocol === 'inference-id' ||
-          (completion.protocol === 'images' && !!this.gatewayAlgorithm),
+          ((completion.protocol === 'embeddings' ||
+            completion.protocol === 'images') &&
+            !!this.gatewayAlgorithm),
       );
     }
     const wire = new Uint8Array(await completion.response.arrayBuffer());
@@ -682,9 +699,11 @@ export abstract class InferenceClientBase {
                 : { keyMode: this.modelKeyMode }),
             },
             parsed.decoded,
-            parsed.protocol === 'images'
-              ? '/v1/images/generations'
-              : '/v1/chat/completions',
+            parsed.protocol === 'embeddings'
+              ? '/v1/embeddings'
+              : parsed.protocol === 'images'
+                ? '/v1/images/generations'
+                : '/v1/chat/completions',
           )
         : {
             request: this.preparePlaintextRequest({
@@ -738,13 +757,15 @@ export abstract class InferenceClientBase {
     }
 
     if (
-      parsed.protocol === 'images' &&
+      (parsed.protocol === 'embeddings' || parsed.protocol === 'images') &&
       response.ok &&
       (!response.body ||
         !isJsonContentType(response.headers.get('content-type')))
     ) {
       await response.body?.cancel();
-      throw invalidImageResponse();
+      throw parsed.protocol === 'images'
+        ? invalidImageResponse()
+        : invalidEmbeddingResponse();
     }
     let wire: Uint8Array[] | undefined;
     if (decryptResponse && response.ok && isServerSentEventResponse(response)) {
@@ -932,11 +953,14 @@ export abstract class InferenceClientBase {
       { request },
       this.e2eeEnabled && this.e2eeVersion === 4,
     );
-    if (protocol === 'images' && decoded.body.stream === true) {
+    if (
+      (protocol === 'embeddings' || protocol === 'images') &&
+      decoded.body.stream === true
+    ) {
       throw invalidInput({
         field: 'stream',
         reason: 'unsupported_value',
-        expected: 'non-streaming image generation',
+        expected: `non-streaming ${protocol}`,
       });
     }
     return { decoded, request, protocol };
@@ -965,13 +989,13 @@ export abstract class InferenceClientBase {
       });
     }
     if (!this.e2eeEnabled || protocol === 'chat') return protocol;
-    if (protocol === 'images') {
+    if (protocol === 'embeddings' || protocol === 'images') {
       if (this.e2eeVersion === 4 && this.modelKeyMode === undefined)
         return protocol;
       throw invalidInput({
         field: 'e2ee',
         reason: 'unsupported_value',
-        expected: 'E2EE v4 with the default model key for image generation',
+        expected: `E2EE v4 with the default model key for ${protocol}`,
       });
     }
     throw invalidInput({
@@ -986,6 +1010,7 @@ export abstract class InferenceClientBase {
     baseUrl: URL,
   ): CompletionProtocol | undefined {
     if (path === new URL('chat/completions', baseUrl).pathname) return 'chat';
+    if (path === new URL('embeddings', baseUrl).pathname) return 'embeddings';
     if (path === new URL('images/generations', baseUrl).pathname)
       return 'images';
     if (path === new URL('responses', baseUrl).pathname) return 'responses';
@@ -993,7 +1018,7 @@ export abstract class InferenceClientBase {
     if (!this.gatewayAlgorithm) return;
     if (path === new URL('completions', baseUrl).pathname) return 'chat';
     if (
-      ['embeddings', 'rerank', 'score'].some(
+      ['rerank', 'score'].some(
         (route) => path === new URL(route, baseUrl).pathname,
       )
     )
@@ -1166,12 +1191,12 @@ export abstract class InferenceClientBase {
       });
     }
     const { body: payload } = await decodeChatRequest({ request }, true);
-    if (path === '/v1/images/generations') {
+    if (path === '/v1/embeddings' || path === '/v1/images/generations') {
       if (payload.stream === true)
         throw invalidInput({
           field: 'stream',
           reason: 'unsupported_value',
-          expected: 'non-streaming image generation',
+          expected: `non-streaming ${path}`,
         });
       if (payload.stream === false) delete payload.stream;
     }
@@ -1963,10 +1988,11 @@ function receiptId(
   try {
     value = JSON.parse(text);
   } catch (cause) {
-    throw protocol === 'images'
-      ? invalidImageResponse()
-      : invalidCompletionId(cause);
+    if (protocol === 'embeddings') throw invalidEmbeddingResponse();
+    if (protocol === 'images') throw invalidImageResponse();
+    throw invalidCompletionId(cause);
   }
+  if (protocol === 'embeddings') return embeddingReceiptId(value, headerId);
   if (protocol === 'images') return imageReceiptId(value, headerId);
   return parseCompletionId(value);
 }

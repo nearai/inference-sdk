@@ -152,7 +152,7 @@ func complete(ctx context.Context, client *nearai.InferenceClient, apiKey, model
 
 Use the configured `BaseURL` and HTTP client together. Disable OpenAI automatic
 retries to avoid replaying inference requests. This adapter supports Chat
-Completions, Gateway [image generation](./api-reference.md#image-generation),
+Completions, Gateway [Embeddings](./api-reference.md#embeddings), [image generation](./api-reference.md#image-generation),
 and Gateway [Responses creation](#responses-api).
 Use `AttestationClient` for evidence and metadata.
 
@@ -429,9 +429,9 @@ the wait fits within the original 15-second timeout.
 
 ## Encryption and TLS binding
 
-Chat and image generation use E2EE v4 to encrypt the full request and response
+Chat, Embeddings, and image generation use E2EE v4 to encrypt the full request and response
 payloads. The model name and Chat stream flag remain visible for routing.
-Leave `ModelKeyMode` unset for image generation. ML-DSA selects ephemeral keys
+Leave `ModelKeyMode` unset for Embeddings and image generation. ML-DSA selects ephemeral keys
 automatically. Only Chat supports v3 field encryption with `E2EEVersion: nearai.E2EEVersion3`.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 

@@ -46,10 +46,11 @@ type pendingResponse struct {
 // Call VerifyResponse after consuming the result or stream to verify its receipt.
 type InferenceClient struct {
 	*inferenceClient
-	Chat      ChatService
-	Images    ImagesService
-	Responses ResponsesService
-	Messages  MessagesService
+	Chat       ChatService
+	Embeddings EmbeddingsService
+	Images     ImagesService
+	Responses  ResponsesService
+	Messages   MessagesService
 }
 
 type inferenceClient struct {
@@ -497,11 +498,12 @@ func headerNames(h http.Header) []string {
 	return out
 }
 
+const embeddingsPath = "embeddings"
 const imageGenerationPath = "images/generations"
 
 func headerReceiptRoute(path string) bool {
 	switch path {
-	case "embeddings", "score", "rerank", imageGenerationPath:
+	case embeddingsPath, "score", "rerank", imageGenerationPath:
 		return true
 	}
 	return false
@@ -522,7 +524,7 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	defer req.Body.Close()
 	switch route {
-	case "chat/completions", imageGenerationPath:
+	case "chat/completions", embeddingsPath, imageGenerationPath:
 	case "responses", "messages":
 		if c.options.E2EE {
 			return nil, detail("api.invalid_input", "expected", "Gateway Responses or Messages with field-level E2EE disabled")
@@ -544,13 +546,13 @@ func (c *inferenceClient) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !ok || model == "" {
 		return nil, failure("api.invalid_input", nil)
 	}
-	if route == imageGenerationPath {
+	if route == embeddingsPath || route == imageGenerationPath {
 		unsupportedE2EE := c.options.E2EE && (c.options.E2EEVersion == E2EEVersion3 || !pq && c.options.ModelKeyMode != "")
 		if parsed["stream"] == true || unsupportedE2EE {
-			return nil, detail("api.invalid_input", "expected", "non-streaming image generation with E2EE disabled or v4")
+			return nil, detail("api.invalid_input", "expected", "non-streaming "+route+" with E2EE disabled or v4")
 		}
 		// The encrypted ML-DSA protocol omits stream on non-streaming routes.
-		if pq && c.options.E2EE && parsed["stream"] == false {
+		if route == imageGenerationPath && pq && c.options.E2EE && parsed["stream"] == false {
 			delete(parsed, "stream")
 			body, e = json.Marshal(parsed)
 			if e != nil {
@@ -618,7 +620,7 @@ func (c *inferenceClient) sendCompletion(req *http.Request, route, model string,
 			return nil, failure("policy.model_attestation_required", nil)
 		}
 		key := E2EEModelKey{c.options.SigningAlgo, s.selected.SigningPublicKey}
-		if route == imageGenerationPath {
+		if route == embeddingsPath || route == imageGenerationPath {
 			prepared, e = PrepareE2EEV4Request(r, key, "/v1/"+route)
 		} else {
 			prepared, e = PrepareE2EEChatRequestWithVersion(r, key, c.options.E2EEVersion)
@@ -682,6 +684,10 @@ func (c *inferenceClient) sendCompletion(req *http.Request, route, model string,
 		return response, nil
 	}
 	mediaType := mediaTypeEssence(response.Header.Get("Content-Type"))
+	if route == embeddingsPath && mediaType != "application/json" {
+		source.Close()
+		return nil, invalidEmbeddingResponse()
+	}
 	if route == imageGenerationPath && mediaType != "application/json" {
 		source.Close()
 		return nil, invalidImageResponse()
@@ -851,6 +857,9 @@ func (c *inferenceClient) sendCompletion(req *http.Request, route, model string,
 
 func responseReceiptID(route string, raw []byte, headerID *string) (string, error) {
 	obj, err := decodeObject(raw)
+	if route == embeddingsPath && !validEmbeddingData(obj["data"]) {
+		return "", invalidEmbeddingResponse()
+	}
 	if route == imageGenerationPath && !validImageData(obj["data"]) {
 		return "", invalidImageResponse()
 	}
@@ -860,16 +869,52 @@ func responseReceiptID(route string, raw []byte, headerID *string) (string, erro
 	id, _ := obj["id"].(string)
 	if headerID != nil {
 		id = *headerID
-	} else if _, present := obj["id"]; route == imageGenerationPath && !present {
+	} else if _, present := obj["id"]; (route == embeddingsPath || route == imageGenerationPath) && !present {
 		return "", nil
 	}
 	if strings.TrimSpace(id) == "" {
+		if route == embeddingsPath {
+			return "", invalidEmbeddingResponse()
+		}
 		if route == imageGenerationPath {
 			return "", invalidImageResponse()
 		}
 		return "", failure("api.invalid_response", nil)
 	}
 	return id, nil
+}
+
+func validEmbeddingData(data any) bool {
+	items, _ := data.([]any)
+	for _, value := range items {
+		item, _ := value.(map[string]any)
+		switch vector := item["embedding"].(type) {
+		case []any:
+			if len(vector) == 0 {
+				return false
+			}
+			for _, value := range vector {
+				if _, ok := value.(json.Number); !ok {
+					return false
+				}
+			}
+		case string:
+			if strings.TrimSpace(vector) == "" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return len(items) != 0
+}
+
+func invalidEmbeddingResponse() error {
+	return &Error{Code: "api.invalid_response", Details: map[string]any{
+		"path":     embeddingsPath,
+		"expected": "non-empty embedding vectors or encoded strings and an optional non-empty ID",
+		"actual":   "missing or invalid",
+	}}
 }
 
 func validImageData(data any) bool {

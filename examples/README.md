@@ -1,9 +1,10 @@
 # NEAR AI Inference SDK examples
 
-These examples verify deployment evidence before inference and verify the exact
-request/response bytes against the response receipt. JSON answers are printed
-after verification. SSE text is printed as it arrives, then the receipt is verified
-after the stream finishes; verification failures exit with an error.
+The inference examples verify the deployment before sending a request.
+They check the receipt before printing JSON or after the stream ends.
+
+The embeddings examples use E2EE v4 with ML-DSA-65. Ed25519 and ECDSA
+receipt lookups can return HTTP 404 even when the vectors have an ID.
 
 The image generation examples use E2EE v4 to verify the model receipt.
 With plaintext requests, filling in omitted fields can change the signed
@@ -35,7 +36,7 @@ run from `examples/example-js`, `examples/example-py`, `examples/example-rs`, or
 
 Entry points are under `gateway/` (`src/gateway/` in Rust).
 All languages share the entry-point names
-`chat-completions`, `image-generation`, `systemone`, `messages`, and `responses`. Standalone verification
+`chat-completions`, `embeddings`, `image-generation`, `systemone`, `messages`, and `responses`. Standalone verification
 adds `-bare`; official SDK integrations add `-with-<vendor>-sdk`. Python and Rust source filenames use
 underscores in place of hyphens.
 
@@ -45,6 +46,8 @@ underscores in place of hyphens.
 | Gateway Chat, native client | `node gateway/chat-completions.ts` | `uv run python -m gateway.chat_completions` | `cargo run --bin gateway-chat-completions` | `go run ./gateway/chat-completions` |
 | Gateway Chat, standalone verification | `node gateway/chat-completions-bare.ts` | `uv run python -m gateway.chat_completions_bare` | `cargo run --bin gateway-chat-completions-bare` | `go run ./gateway/chat-completions-bare` |
 | Gateway Chat, official OpenAI SDK | `node gateway/chat-completions-with-openai-sdk.ts` | `uv run python -m gateway.chat_completions_with_openai_sdk` | — | `go run ./gateway/chat-completions-with-openai-sdk` |
+| Embeddings, native client | `node gateway/embeddings.ts` | `uv run python -m gateway.embeddings` | `cargo run --bin embeddings` | `go run ./gateway/embeddings` |
+| Embeddings, official OpenAI SDK | `node gateway/embeddings-with-openai-sdk.ts` | `uv run python -m gateway.embeddings_with_openai_sdk` | — | `go run ./gateway/embeddings-with-openai-sdk` |
 | Image generation | `node gateway/image-generation.ts` | `uv run python -m gateway.image_generation` | `cargo run --bin image-generation` | `go run ./gateway/image-generation` |
 | Responses, native client | `node gateway/responses.ts` | `uv run python -m gateway.responses` | `cargo run --bin responses` | `go run ./gateway/responses` |
 | Responses, official OpenAI SDK | `node gateway/responses-with-openai-sdk.ts` | `uv run python -m gateway.responses_with_openai_sdk` | — | `go run ./gateway/responses-with-openai-sdk` |

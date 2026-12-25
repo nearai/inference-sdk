@@ -2,6 +2,7 @@
   {
     "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
     "provider": "near",
+    "amd": true,
     "endpoints": ["chat", "responses"]
   },
   {
@@ -10,6 +11,11 @@
     "pq": true,
     "provider": "near",
     "endpoints": ["chat"]
+  },
+  {
+    "id": "Qwen/Qwen3-Embedding-0.6B",
+    "provider": "near",
+    "endpoints": ["embeddings"]
   },
   {
     "id": "black-forest-labs/FLUX.2-klein-4B",

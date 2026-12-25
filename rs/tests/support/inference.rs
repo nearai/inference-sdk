@@ -70,6 +70,7 @@ pub(super) struct Fixture {
     pub(super) bad_ohttp_config: bool,
     pub(super) tampered_ohttp_response: bool,
     pub(super) response_body: Option<Vec<u8>>,
+    pub(super) next_embedding_body: Mutex<Option<Vec<u8>>>,
     pub(super) next_image_body: Mutex<Option<Vec<u8>>>,
     pub(super) response_provider_receipt: bool,
     pub(super) response_tamper: bool,
@@ -331,6 +332,52 @@ impl Respond for Fixture {
                     ResponseTemplate::new(200).insert_header("x-generation-id", id),
                     wire,
                 )
+            }
+            "/v1/embeddings" => {
+                assert!(self.model.load(Ordering::SeqCst) > 0);
+                let request: Value = serde_json::from_slice(&r.body).unwrap();
+                let reply = r.headers.get("x-client-pub-key");
+                let body = self
+                    .next_embedding_body
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .unwrap_or_else(|| {
+                        let mut result = json!({
+                            "model": "vendor/model",
+                            "object": "list",
+                            "data": [{"object": "embedding", "index": 0, "embedding": [1.0, -2.0]}],
+                            "usage": {"prompt_tokens": 2, "total_tokens": 2}
+                        });
+                        if reply.is_some() {
+                            result["id"] = json!("emb-test");
+                        }
+                        serde_json::to_vec(&result).unwrap()
+                    });
+                let (wire, kind) = if let Some(public) = reply {
+                    assert_eq!(r.headers["x-encryption-version"], "4");
+                    assert_eq!(request.as_object().unwrap().len(), 2);
+                    assert_eq!(request["model"], "vendor/model");
+                    let encrypted = encryption::embedding_response(
+                        request["encrypted_request"].as_str().unwrap(),
+                        public.to_str().unwrap(),
+                        &body,
+                    );
+                    let wire = serde_json::to_vec(&json!({
+                        "id": "emb-test",
+                        "encrypted_response": encrypted
+                    }))
+                    .unwrap();
+                    (wire, "provider_tee")
+                } else {
+                    assert_eq!(request["input"], json!([[1, 2]]));
+                    (body, "gateway")
+                };
+                self.receipts.lock().unwrap().insert(
+                    "emb-test".into(),
+                    (r.body.clone(), wire.clone(), kind.into()),
+                );
+                ResponseTemplate::new(200).set_body_raw(wire, "application/json")
             }
             "/v1/images/generations" => {
                 assert_eq!(r.method, "POST");

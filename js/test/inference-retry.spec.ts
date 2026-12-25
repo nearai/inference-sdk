@@ -3,8 +3,8 @@ import retryCases from '../../test-fixtures/inference-retry.json';
 import { ant, InferenceClient, openai, typesafe } from '../src';
 import { retryInference } from '../src/core/retry';
 import {
-  createTestGateway,
   createSignatureFetch,
+  createTestGateway,
   inferenceClientOptions,
   model,
 } from './inference-client-fixtures';
@@ -82,6 +82,7 @@ describe('inference retry', () => {
 
   test.each([
     'chat/completions',
+    'embeddings',
     'images/generations',
     'responses',
     'messages',
@@ -123,7 +124,9 @@ describe('inference retry', () => {
           return Response.json(
             endpoint === 'systemone'
               ? decisionResponse
-              : { id: 'timeout-receipt', data: [{ b64_json: 'AQID' }] },
+              : endpoint === 'embeddings'
+                ? { id: 'timeout-receipt', data: [{ embedding: [1, 2] }] }
+                : { id: 'timeout-receipt', data: [{ b64_json: 'AQID' }] },
             {
               headers: { 'x-generation-id': 'timeout-receipt' },
             },
@@ -143,6 +146,8 @@ describe('inference retry', () => {
               { model, messages: [] },
               options,
             );
+          case 'embeddings':
+            return client.embeddings.create({ model, input: 'Hello' }, options);
           case 'images/generations':
             return client.images.generate(
               { model, prompt: 'A sailboat' },
@@ -399,6 +404,8 @@ describe('inference retry', () => {
                 ? undefined
                 : { retry: { maxRetries: override } },
             );
+          case 'embeddings':
+            return client.embeddings.create({ model, input: 'Hello' }, options);
           case 'images/generations':
             return client.images.generate(
               { model, prompt: 'A sailboat' },

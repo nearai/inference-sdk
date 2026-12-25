@@ -17,6 +17,8 @@
     "start:systemone-with-typesafe-sdk": "node gateway/systemone-with-typesafe-sdk.ts",
     "start:messages": "node gateway/messages.ts",
     "start:messages-with-anthropic-sdk": "node gateway/messages-with-anthropic-sdk.ts",
+    "start:embeddings": "node gateway/embeddings.ts",
+    "start:embeddings-with-openai-sdk": "node gateway/embeddings-with-openai-sdk.ts",
     "start:responses": "node gateway/responses.ts",
     "start:responses-with-openai-sdk": "node gateway/responses-with-openai-sdk.ts",
     "start:bare": "node gateway/chat-completions-bare.ts",

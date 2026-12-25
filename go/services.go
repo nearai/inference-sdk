@@ -19,6 +19,63 @@ type ChatCompletionsNewParams = openai.ChatCompletionNewParams
 type ChatCompletion = openai.ChatCompletion
 type ChatCompletionChunk = openai.ChatCompletionChunk
 type ChatCompletionsStream = *ssestream.Stream[ChatCompletionChunk]
+type EmbeddingNewParams = openai.EmbeddingNewParams
+
+// CreateEmbeddingResponse exposes the receipt ID alongside the original OpenAI result.
+type CreateEmbeddingResponse struct {
+	*openai.CreateEmbeddingResponse
+	ID string `json:"id,omitempty"`
+}
+
+func (r *CreateEmbeddingResponse) UnmarshalJSON(data []byte) error {
+	var result openai.CreateEmbeddingResponse
+	if err := json.Unmarshal(data, &result); err != nil {
+		return err
+	}
+	return r.setResult(&result, "")
+}
+
+func (r *CreateEmbeddingResponse) setResult(result *openai.CreateEmbeddingResponse, id string) error {
+	if field, ok := result.JSON.ExtraFields["id"]; ok && id == "" {
+		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
+			return err
+		}
+	}
+	*r = CreateEmbeddingResponse{CreateEmbeddingResponse: result, ID: id}
+	return nil
+}
+
+type EmbeddingsService struct {
+	api    openai.EmbeddingService
+	client *inferenceClient
+}
+
+func (s EmbeddingsService) New(ctx context.Context, params EmbeddingNewParams, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
+	var id string
+	options := s.client.openAIOptions(ctx, opts)
+	if !s.client.options.E2EE && s.client.options.SigningAlgo.isMLDSA() {
+		options = append(options, option.WithMiddleware(func(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+			resp, err := next(req)
+			if resp != nil {
+				id = resp.Header.Get("Inference-Id")
+			}
+			return resp, err
+		}))
+	}
+	result, err := s.api.New(ctx, params, options...)
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, failure("api.invalid_response", nil)
+	}
+	var response CreateEmbeddingResponse
+	if err := response.setResult(result, id); err != nil {
+		return nil, err
+	}
+	return &response, nil
+}
+
 type ImageGenerateParams = openai.ImageGenerateParams
 
 // ImagesResponse exposes the receipt ID alongside the original OpenAI result.
@@ -166,6 +223,7 @@ func (c *InferenceClient) messageOptions(ctx context.Context, opts []aoption.Req
 func (c *InferenceClient) initGatewayServices() {
 	chat := openai.NewChatCompletionService()
 	c.Chat = ChatService{Completions: verified(&chat, c.openAIOptions)}
+	c.Embeddings = EmbeddingsService{api: openai.NewEmbeddingService(), client: c.inferenceClient}
 	c.Images = ImagesService{api: openai.NewImageService(), client: c.inferenceClient}
 	response := responses.NewResponseService()
 	c.Responses = verified(&response, c.openAIOptions)

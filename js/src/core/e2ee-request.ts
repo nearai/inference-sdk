@@ -128,6 +128,7 @@ export function prepareDecodedRequest(
   decoded: { body: SecureChatCompletionRequest; rawBytes: Uint8Array },
   endpointPath:
     | '/v1/chat/completions'
+    | '/v1/embeddings'
     | '/v1/images/generations' = '/v1/chat/completions',
 ): PreparedE2eeChatRequest {
   if (version === 4)

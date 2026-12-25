@@ -1,6 +1,7 @@
 # NEAR AI Inference SDK for TypeScript
 
-`@nearai/inference-sdk` provides Chat Completions, image generation, Responses,
+`@nearai/inference-sdk` provides Chat Completions,
+[Embeddings](./docs/api-reference.md#embeddings), [image generation](./docs/api-reference.md#image-generation), Responses,
 Messages, and System One with deployment attestation, response signature
 verification, and optional encryption.
 
@@ -58,8 +59,8 @@ expose the TLS peer certificate. If CORS blocks a verification request,
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
 | Signing algorithm | Ed25519 by default. ECDSA, ML-DSA-65 and ML-DSA-87 are also supported |
-| E2EE for supported Chat and image generation models | Disabled; enable with `e2ee: true` |
-| OHTTP for Chat, image generation, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
+| E2EE for supported Chat, Embeddings, and image generation models | Disabled; enable with `e2ee: true` |
+| OHTTP for Chat, Embeddings, image generation, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
 
 Call `await client.verify(model)` to verify a deployment before sending a prompt.
 Use deployment and image provenance policies to restrict accepted deployments.

@@ -62,9 +62,9 @@ from verified fingerprints.
 
 ### Encryption and OHTTP
 
-Chat and [image generation](api-reference.md#image-generation) use E2EE v4
+Chat, [embeddings](api-reference.md#embeddings), and [image generation](api-reference.md#image-generation) use E2EE v4
 to encrypt the full request and response payloads. The model name and any
-Chat stream flag remain visible for routing. For image generation, leave
+Chat stream flag remain visible for routing. For embeddings and image generation, leave
 `model_key_mode` unset. With ML-DSA, the SDK selects ephemeral keys automatically.
 Only Chat supports v3 field encryption with `e2ee_version: E2eeVersion::V3`.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)

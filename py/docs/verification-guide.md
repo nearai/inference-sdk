@@ -109,7 +109,7 @@ Other requests can use the current session until it expires or a successful refr
 
 ### Use OHTTP
 
-Set `ohttp=True` for Gateway Chat, image generation, Responses, or Messages.
+Set `ohttp=True` for Gateway Chat, Embeddings, image generation, Responses, or Messages.
 
 ```python
 async with InferenceClient(api_key, ohttp=True) as inference_client:
@@ -124,7 +124,7 @@ async with InferenceClient(api_key, ohttp=True) as inference_client:
 OHTTP requires Ed25519 and an endpoint serving `/ohttp`.
 
 OHTTP encrypts encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on the outer
-HTTP request. Chat and [image generation](./api-reference.md#image-generation) can also use E2EE to encrypt the payload for the model.
+HTTP request. Chat, [Embeddings](./api-reference.md#embeddings), and [image generation](./api-reference.md#image-generation) can also use E2EE to encrypt the payload for the model.
 
 Inference and response-verification calls use the same interfaces with OHTTP enabled.
 

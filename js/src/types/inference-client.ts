@@ -21,9 +21,13 @@ export type ChatCompletionsCreateParams =
   openai.OpenAI.ChatCompletionCreateParams;
 export type ChatCompletion = openai.OpenAI.ChatCompletion;
 export type ChatCompletionChunk = openai.OpenAI.ChatCompletionChunk;
+export type EmbeddingCreateParams = openai.OpenAI.EmbeddingCreateParams;
+type WithReceiptId<T> = T & { id?: string };
+export type CreateEmbeddingResponse =
+  WithReceiptId<openai.OpenAI.CreateEmbeddingResponse>;
 export type ImageGenerateParams =
   openai.OpenAI.ImageGenerateParamsNonStreaming & { model: string };
-export type ImagesResponse = openai.OpenAI.ImagesResponse & { id?: string };
+export type ImagesResponse = WithReceiptId<openai.OpenAI.ImagesResponse>;
 export type ResponsesCreateParams =
   openai.OpenAI.Responses.ResponseCreateParams;
 export type Response = openai.OpenAI.Responses.Response;
@@ -103,7 +107,7 @@ export type InferenceClientCommonOptions = {
   /** Retain response verification records for this long after the body finishes. Defaults to 60 minutes. */
   readonly responseCacheTimeToLiveMs?: number;
   /**
-   * Encrypt Chat or image generation payloads to the verified model key.
+   * Encrypt Chat, Embeddings, or image generation payloads to the verified model key.
    * Defaults to `false`. Only Chat supports v3.
    * Enabling E2EE requires verified NEAR model evidence. Supported NEAR
    * deployments still use model verification and key routing with E2EE off.
@@ -223,6 +227,24 @@ type InferenceResource<Create> = Create extends {
 export type InferenceChatCompletions = InferenceResource<
   openai.OpenAI.Chat.Completions['create']
 >;
+// OpenAI infers a different vector type for explicit base64 encoding.
+export type InferenceEmbeddings = openai.OpenAI.Embeddings['create'] extends {
+  (...args: infer Base64): openai.APIPromise<infer Encoded>;
+  (body: EmbeddingCreateParams, options?: infer Options): unknown;
+}
+  ? {
+      create(...args: Base64): openai.APIPromise<WithReceiptId<Encoded>>;
+      create(
+        body: EmbeddingCreateParams & { encoding_format?: 'float' },
+        options?: Options,
+      ): openai.APIPromise<CreateEmbeddingResponse>;
+      create(
+        body: EmbeddingCreateParams,
+        options?: Options,
+      ): openai.APIPromise<CreateEmbeddingResponse | WithReceiptId<Encoded>>;
+    }
+  : never;
+
 export type InferenceImages = {
   generate(
     body: ImageGenerateParams,

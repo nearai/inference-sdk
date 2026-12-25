@@ -173,18 +173,22 @@ test('the production model configuration preserves required endpoint and provide
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
   const models = config.map(({ id, provider, endpoints }) => {
     const entry = model(id, provider === 'near' ? 'vllm' : provider, endpoints.includes('systemone'));
+    if (endpoints.includes('embeddings')) entry.metadata.architecture.outputModalities = ['embedding'];
     if (endpoints.includes('images')) entry.metadata.architecture.outputModalities = ['image'];
     return entry;
   });
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'images:near', 'systemone:external',
+    'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'images:near', 'systemone:external',
   ]);
   const ephemeral = result.filter(m => m.ephemeral);
   assert.ok(ephemeral.length > 0);
   assert.ok(ephemeral.every(m => m.endpoint === 'chat' && m.provider === 'near'));
   assert.ok(result.some(m => m.pq), 'Expected a NEAR Chat model for post-quantum cases');
+  const amd = result.filter(m => m.amd);
+  assert.deepEqual(amd.map(m => m.endpoint), ['chat', 'responses']);
+  assert.ok(amd.every(m => m.provider === 'near'));
   assert.equal(new Set(config.map(m => m.id)).size, config.length);
   for (const { id, endpoints } of config) {
     assert.deepEqual(result.filter(m => m.id === id).map(m => m.endpoint).sort(), [...endpoints].sort());

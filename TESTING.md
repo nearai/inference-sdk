@@ -7,6 +7,7 @@ For billable requests, follow the [live E2E guide](e2e/README.md).
 | --- | --- | --- | --- | --- |
 | Chat JSON and SSE receipts | [Offline](js/test/inference-client.spec.ts) · [Live](js/e2e/gateway.test.ts) | [Offline](py/tests/test_inference_client.py) · [Live](py/e2e/test_gateway.py) | [Offline](go/inference_client_test.go) · [Live](go/e2e/gateway_test.go) | [Offline](rs/tests/inference_client.rs) · [Live](rs/e2e/integrated.rs) |
 | Default E2EE v4 request header | [Offline](js/test/inference-client.spec.ts) | [Offline](py/tests/test_inference_client.py) | [Offline](go/inference_client_test.go) | [Offline](rs/tests/inference_client.rs) |
+| Embeddings and model receipt | [Live](js/e2e/embeddings.test.ts) | [Live](py/e2e/test_embeddings.py) | [Live](go/e2e/embeddings_test.go) | [Live](rs/e2e/embeddings.rs) |
 | Image generation and receipts | [Offline](js/test/image-generation.spec.ts) | [Offline](py/tests/test_image_generation.py) | [Offline](go/images_test.go) | [Offline](rs/tests/inference/image_generation.rs) |
 | Image generation and model receipt | [Live](js/e2e/images.test.ts) | [Live](py/e2e/test_images.py) | [Live](go/e2e/images_test.go) | [Live](rs/e2e/images.rs) |
 | Responses JSON and SSE receipts | [Offline](js/test/responses.spec.ts) · [Live](js/e2e/responses.test.ts) | [Offline](py/tests/test_responses.py) · [Live](py/e2e/test_responses.py) | [Offline](go/responses_test.go) · [Live](go/e2e/responses_test.go) | [Offline](rs/tests/inference/responses.rs) · [Live](rs/e2e/responses.rs) |
