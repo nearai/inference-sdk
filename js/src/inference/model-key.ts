@@ -1,19 +1,32 @@
 import { Buffer } from 'buffer';
 import ed2curve from 'ed2curve';
+import { classicalKeys } from '../algorithms';
 import type { SigningAlgo } from '../types/attestation-common';
 import { hexToBuffer } from '../utils/common';
-import { VerificationError } from '../utils/errors';
+import { invalidInput, VerificationError } from '../utils/errors';
 
-const ED25519_PUBLIC_KEY_BYTES = 32;
+const ED25519_PUBLIC_KEY_BYTES = classicalKeys.ed25519.publicKeyBytes;
 export const ECDSA_PUBLIC_KEY_BYTES = 65;
-const ECDSA_RAW_PUBLIC_KEY_BYTES = 64;
+const ECDSA_RAW_PUBLIC_KEY_BYTES = classicalKeys.ecdsa.publicKeyBytes;
 
 /** Model public key and signing algorithm used for routing, encryption, and signature verification. */
 export type ModelKey = {
   readonly signingAlgo: SigningAlgo;
+  /** Verified keys carry their scope. Hand-supplied keys may omit it. */
+  readonly keyMode?: 'standard' | 'ephemeral';
   /** Hexadecimal model public key, obtained from verified attestation evidence. */
   readonly publicKey: string;
 };
+
+export function resolveKeyMode(key?: ModelKey, requested?: 'ephemeral') {
+  if (key?.keyMode === 'standard' && requested)
+    throw invalidInput({
+      field: 'modelKeyMode',
+      reason: 'unsupported_value',
+      expected: 'the verified model key mode',
+    });
+  return key?.keyMode === 'ephemeral' ? key.keyMode : requested;
+}
 
 export function canonicalPublicKeyBytes(key: ModelKey): Uint8Array {
   if (key.signingAlgo === 'ecdsa') {

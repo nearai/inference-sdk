@@ -4,7 +4,7 @@ import {
   removeTransformedBodyHeaders,
 } from '../transport/headers';
 import { concatChunks, parseJsonBytes } from '../utils/common';
-import { type ApiError, isApiError } from '../utils/errors';
+import { ApiError, isApiError } from '../utils/errors';
 import { drainSseRecords, sseRecordRanges } from '../utils/sse';
 import {
   invalidCompletionId,
@@ -37,15 +37,27 @@ export function fillReceipt(
 export async function captureCompletion(
   protocol: StreamProtocol,
   reply: Reply,
+  expectedStream?: boolean,
 ) {
   const { response, signal, receipt, decryptResponse } = reply;
   if (!response.ok) return response;
+  const streaming = isServerSentEventResponse(response);
+  if (expectedStream !== undefined && streaming !== expectedStream) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new ApiError({
+      code: 'api.invalid_response',
+      details: {
+        path: protocol,
+        expected: expectedStream ? 'SSE' : 'JSON',
+        actual: streaming ? 'SSE' : 'non-SSE',
+      },
+    });
+  }
   if (!response.body) {
     if (decryptResponse) return decryptResponse(response);
     throw invalidCompletionId();
   }
-  if (!isServerSentEventResponse(response))
-    return captureJson(reply, parseCompletionId);
+  if (!streaming) return captureJson(reply, parseCompletionId);
   if (!decryptResponse)
     return captureStream(response, protocol, signal, receipt);
   // Capture ciphertext while observing IDs and terminal events in plaintext.

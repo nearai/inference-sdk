@@ -426,15 +426,15 @@ func TestGoldenRequiresModelBeforeDownloadingOrCallingVerifier(t *testing.T) {
 
 func TestGoldenMismatchClassification(t *testing.T) {
 	var cases []struct {
-		Reason string
-		Retry  bool
+		Reason                string
+		Catalog, Attestations bool
 	}
 	if err := json.Unmarshal(goldenFixture(t, "retries.json"), &cases); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
-		if got := shouldRefreshGoldenInputs(goldenError(tc.Reason)); got != tc.Retry {
-			t.Errorf("%s: should refresh = %t, want %t", tc.Reason, got, tc.Retry)
+		if got := goldenRefreshFor(goldenError(tc.Reason)); got.catalog != tc.Catalog || got.attestations != tc.Attestations {
+			t.Errorf("%s: refresh = %+v, want %+v", tc.Reason, got, tc)
 		}
 	}
 }
@@ -443,7 +443,7 @@ func TestGoldenOnlyMismatchesRefreshCachedEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		reason string
 		retry  bool
-	}{{"keys", true}, {"signature", false}} {
+	}{{"keys", true}, {"signature", false}, {"instance_binding", true}, {"unsupported_snp_manager", false}} {
 		t.Run(tc.reason, func(t *testing.T) {
 			var flags []GoldenVerificationOptions
 			f := goldenGateway(t, "ab")
@@ -472,5 +472,29 @@ func TestGoldenOnlyMismatchesRefreshCachedEvidence(t *testing.T) {
 				t.Fatal("missing verified evidence on rejection")
 			}
 		})
+	}
+}
+
+func TestGoldenEvidenceErrorSurvivesUnavailableCatalog(t *testing.T) {
+	blockGoldenDownloads(t)
+	v := testGoldenVerifier(t)
+	catalog := goldenCatalog(t)
+	loads := 0
+	v.load = func(context.Context) (*GoldenMeasurementsCatalog, error) {
+		loads++
+		if loads > 1 {
+			return nil, goldenError("unavailable")
+		}
+		return catalog, nil
+	}
+	gateway, model := goldenGatewayReport(t, "ab"), goldenSNPReport(t)
+	if _, err := v.Verify(t.Context(), gateway, []VerifiedAttestation{model}); err != nil {
+		t.Fatal(err)
+	}
+	model.Deployment.ComposeManager = &VerifiedComposeManagerAttestation{}
+	_, err := v.Verify(t.Context(), gateway, []VerifiedAttestation{model})
+	requireGoldenReason(t, err, "unsupported_snp_manager")
+	if loads != 1 {
+		t.Fatalf("downloaded catalog %d times", loads)
 	}
 }

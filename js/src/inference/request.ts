@@ -3,23 +3,23 @@ import { captureCompletion } from '../receipts/capture';
 import { removeE2eeHeaders } from '../transport/headers';
 import { invalidInput, VerificationError } from '../utils/errors';
 import { decodeInferenceRequest, prepareDecodedRequest } from './e2ee-request';
-import type { Operation, RequestContext } from './protocol';
+import type { Operation, Reply, RequestContext } from './protocol';
 
 type JsonProtocol = {
   validate?: (body: Record<string, unknown>) => void;
   headers?: (headers: Headers, defaults: Headers) => void;
-  receive: Operation['receive'];
+  receive: (reply: Reply, stream?: boolean) => Promise<Response>;
 };
 
 export function parseChat(context: RequestContext) {
   return parseJsonRequest(context, {
-    receive: (reply) => captureCompletion('chat', reply),
+    receive: (reply, stream) => captureCompletion('chat', reply, stream),
   });
 }
 
 export function parseResponses(context: RequestContext) {
   return parseJsonRequest(context, {
-    receive: (reply) => captureCompletion('responses', reply),
+    receive: (reply, stream) => captureCompletion('responses', reply, stream),
   });
 }
 
@@ -33,12 +33,12 @@ export function parseMessages(context: RequestContext) {
       if (!headers.has('anthropic-version'))
         headers.set('anthropic-version', '2023-06-01');
     },
-    receive: (reply) => captureCompletion('messages', reply),
+    receive: (reply, stream) => captureCompletion('messages', reply, stream),
   });
 }
 
 export async function parseJsonRequest(
-  { request, config, headers, encryptedPath }: RequestContext,
+  { request, config, headers, encryptedPath, source }: RequestContext,
   protocol: JsonProtocol,
 ): Promise<Operation> {
   if (config.e2ee && !encryptedPath) {
@@ -50,6 +50,11 @@ export async function parseJsonRequest(
   }
   const decoded = await decodeInferenceRequest({ request });
   protocol.validate?.(decoded.body);
+  // Raw HTTP accepts either format. The v4 decryptor enforces its own framing.
+  const stream =
+    source === 'provider' && config.e2ee?.version !== 4
+      ? decoded.body.stream === true
+      : undefined;
   return {
     model: decoded.body.model,
     resource: 'completion',
@@ -83,6 +88,6 @@ export async function parseJsonRequest(
         requestBody: decoded.wireBytes,
       };
     },
-    receive: protocol.receive,
+    receive: (reply) => protocol.receive(reply, stream),
   };
 }

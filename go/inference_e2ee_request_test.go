@@ -54,12 +54,12 @@ func TestE2EEChatFieldContract(t *testing.T) {
 			request.Header.Set("Authorization", "Bearer caller")
 			request.Header.Set("Content-Digest", "stale")
 			request.Header.Set("X-Encryption-Version", "stale")
-			prepared, err := PrepareE2EEChatRequestWithVersion(request, ModelKey{algo, modelKey.public}, E2EEVersion3)
+			prepared, err := PrepareE2EEChatRequestWithVersion(request, ModelKey{SigningAlgo: algo, PublicKey: modelKey.public}, E2EEVersion3)
 			if err != nil {
 				t.Fatal(err)
 			}
 			otherRequest, _ := http.NewRequest("POST", request.URL.String(), strings.NewReader(input))
-			otherPrepared, err := PrepareE2EEChatRequestWithVersion(otherRequest, ModelKey{algo, modelKey.public}, E2EEVersion3)
+			otherPrepared, err := PrepareE2EEChatRequestWithVersion(otherRequest, ModelKey{SigningAlgo: algo, PublicKey: modelKey.public}, E2EEVersion3)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -141,7 +141,7 @@ func TestE2EEChatFieldContract(t *testing.T) {
 							encoded, _ := json.Marshal(parent[name])
 							value = string(encoded)
 						}
-						parent[name], err = encryptText(value, ModelKey{algo, headers.Get("X-Client-Pub-Key")})
+						parent[name], err = encryptText(value, ModelKey{SigningAlgo: algo, PublicKey: headers.Get("X-Client-Pub-Key")})
 						if err != nil {
 							t.Fatal(err)
 						}
@@ -210,7 +210,7 @@ func TestE2EERequestEncoding(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return PrepareE2EEChatRequestWithVersion(req, ModelKey{Ed25519, key.public}, version)
+			return PrepareE2EEChatRequestWithVersion(req, ModelKey{SigningAlgo: Ed25519, PublicKey: key.public}, version)
 		}
 		if version == E2EEVersion3 {
 			for _, tc := range cases.InvalidV3Fields {

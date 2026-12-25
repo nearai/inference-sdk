@@ -263,32 +263,67 @@ async fn assert_ephemeral_stale_key_recovery(algo: SigningAlgo) {
 }
 
 #[tokio::test]
-async fn streaming_creation_rejects_a_json_response_without_retaining_a_receipt() {
-    let (server, _, options) = setup(Fixture::default()).await;
-    Mock::given(wiremock::matchers::path("/v1/chat/completions"))
-        .and(wiremock::matchers::body_partial_json(
-            json!({"stream": true}),
-        ))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"id":"unexpected"})))
-        .expect(1)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    let client = InferenceClient::with_options(options).unwrap();
-    let error = client
-        .create_chat_completion_stream(body())
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(error.code(), "api.invalid_response");
-    assert_eq!(
-        client
-            .verify_response("unexpected")
+async fn creation_rejects_unexpected_stream_modes_without_retaining_a_receipt() {
+    for path in ["chat/completions", "responses", "messages"] {
+        let (server, _, options) = setup(Fixture::default()).await;
+        let client = InferenceClient::with_options(options)
+            .unwrap()
+            .with_max_retries(1);
+        for stream in [true, false] {
+            let response = if stream {
+                ResponseTemplate::new(200).set_body_json(json!({"id":"unexpected"}))
+            } else {
+                ResponseTemplate::new(200)
+                    .set_body_raw("data: {\"id\":\"unexpected\"}\n\n", "text/event-stream")
+            };
+            Mock::given(wiremock::matchers::path(format!("/v1/{path}")))
+                .respond_with(response)
+                .expect(1)
+                .up_to_n_times(1)
+                .with_priority(1)
+                .mount(&server)
+                .await;
+            let error = match (path, stream) {
+                ("chat/completions", true) => {
+                    client.create_chat_completion_stream(body()).await.err()
+                }
+                ("chat/completions", false) => client.create_chat_completion(body()).await.err(),
+                ("responses", true) => client
+                    .create_response_stream(response_request_body(false))
+                    .await
+                    .err(),
+                ("responses", false) => client
+                    .create_response(response_request_body(false))
+                    .await
+                    .err(),
+                (_, true) => client
+                    .create_message_stream(messages::message_request_body(false))
+                    .await
+                    .err(),
+                (_, false) => client
+                    .create_message(messages::message_request_body(false))
+                    .await
+                    .err(),
+            };
+            assert_eq!(error.unwrap().code(), "api.invalid_response");
+            assert_eq!(
+                client
+                    .verify_response("unexpected")
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "api.completion_not_found"
+            );
+        }
+        let posts = server
+            .received_requests()
             .await
-            .unwrap_err()
-            .code(),
-        "api.completion_not_found"
-    );
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.method == reqwest::Method::POST)
+            .count();
+        assert_eq!(posts, 2);
+    }
 }
 
 #[tokio::test]
@@ -780,7 +815,7 @@ async fn golden_refreshes_only_cached_mismatches_and_returns_the_last_evidence()
     #[derive(serde::Deserialize)]
     struct Case<'a> {
         reason: &'a str,
-        retry: bool,
+        attestations: bool,
     }
     struct Reject {
         reason: &'static str,
@@ -814,7 +849,11 @@ async fn golden_refreshes_only_cached_mismatches_and_returns_the_last_evidence()
 
     let cases: Vec<Case<'static>> =
         serde_json::from_str(include_str!("../../test-fixtures/golden-retries.json")).unwrap();
-    for Case { reason, retry } in cases {
+    for Case {
+        reason,
+        attestations: retry,
+    } in cases
+    {
         let (_server, fixture, mut options) = setup(Fixture {
             shared_model: true,
             ..Default::default()
@@ -1623,6 +1662,7 @@ async fn public_ephemeral_fetch_and_verify_and_manual_headers() {
     .await
     .unwrap();
     let key = ModelKey {
+        key_mode: None,
         signing_algo: SigningAlgo::Ed25519,
         public_key: verified.signing_public_key.unwrap(),
     };
@@ -1664,6 +1704,7 @@ fn manual_ephemeral_ecdsa_pin_and_endpoints() {
         .unwrap();
     for encoded in [public.to_owned(), format!("04{public}")] {
         let key = ModelKey {
+            key_mode: None,
             signing_algo: SigningAlgo::Ecdsa,
             public_key: encoded,
         };

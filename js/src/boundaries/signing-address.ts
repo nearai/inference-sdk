@@ -1,3 +1,4 @@
+import { signingAddressBytes } from '../algorithms';
 import type { SigningAlgo } from '../types/attestation-common';
 import { hexToBuffer } from '../utils/common';
 import { invalidInput } from '../utils/errors';
@@ -27,7 +28,7 @@ export function validateApiSigningAddress({
     );
   }
   const allowedLengths =
-    signingAlgo === undefined ? [20, 32] : [signingAlgo === 'ecdsa' ? 20 : 32];
+    signingAlgo === undefined ? [20, 32] : [signingAddressBytes[signingAlgo]];
   if (!allowedLengths.includes(address.length)) {
     const expected =
       allowedLengths.length === 1

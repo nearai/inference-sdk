@@ -5,15 +5,15 @@ export {
   type GoldenMeasurementsResult,
 } from './match';
 export {
+  type CreateDefaultGoldenMeasurementsVerifierParams,
+  type FetchGoldenMeasurementsCatalogParams,
+  fetchGoldenMeasurementsCatalog,
+} from './source';
+export {
+  canRefreshGolden,
   createDefaultGoldenMeasurementsVerifier,
   type GoldenMeasurementsVerifier,
-  isGoldenMismatch,
   runGoldenVerifier,
   type VerifyGoldenMeasurementsParams,
   verifyGoldenMeasurements,
 } from './verifier';
-export {
-  type CreateDefaultGoldenMeasurementsVerifierParams,
-  fetchGoldenMeasurementsCatalog,
-  type FetchGoldenMeasurementsCatalogParams,
-} from './source';

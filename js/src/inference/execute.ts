@@ -24,6 +24,7 @@ type Invocation = SendOptions & {
   target: (
     model: string,
     signal: AbortSignal,
+    pinModelKey: boolean,
   ) => RequestTarget | Promise<RequestTarget>;
 };
 
@@ -59,7 +60,11 @@ async function sendOnce(
   signal: AbortSignal,
   call: Invocation,
 ): Promise<Reply> {
-  const target = await call.target(operation.model, signal);
+  const target = await call.target(
+    operation.model,
+    signal,
+    endpoint.pinModelKey,
+  );
   signal.throwIfAborted();
   const { request, requestBody, decryptResponse } = operation.prepare(
     endpoint.pinModelKey ? target.modelKey : undefined,

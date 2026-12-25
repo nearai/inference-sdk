@@ -20,7 +20,10 @@ async function isKeyRejected(response: Response) {
     .arrayBuffer()
     .then(parseJsonBytes)
     .catch(() => undefined);
-  return v.is(rejectedKey, body);
+  if (!v.is(rejectedKey, body)) return false;
+  return response.status === 409
+    ? body.error.code === 'stale_model_key'
+    : body.error.code === 'ephemeral_replica_unavailable';
 }
 
 type ClientInvocation = SendOptions & {
@@ -55,17 +58,18 @@ export class Inference {
     const saveReceipt = invocation.saveReceipt ?? this.#receipts?.recorder();
     return this.#execute(request, {
       ...invocation,
-      target: (model, signal) =>
-        this.#requestTarget(model, signal, saveReceipt),
+      target: (model, signal, pinModelKey) =>
+        this.#requestTarget(model, signal, pinModelKey, saveReceipt),
     });
   }
 
   async #requestTarget(
     model: string,
     signal: AbortSignal,
+    pinModelKey: boolean,
     saveReceipt: ClientInvocation['saveReceipt'],
   ): Promise<RequestTarget> {
-    const session = await this.#sessions.forRequest(model, signal);
+    const session = await this.#sessions.forRequest(model, signal, pinModelKey);
     return {
       fetch: session.fetch,
       modelKey: session.route?.modelKey,

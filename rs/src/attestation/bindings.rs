@@ -22,10 +22,7 @@ pub(super) fn verify_reported_nonce(
 pub(super) fn validate_signing_identity(
     signer: &SigningIdentity,
 ) -> Result<SigningIdentity, VerificationError> {
-    let expected_length = match signer.signing_algo {
-        SigningAlgo::Ecdsa => 20,
-        SigningAlgo::Ed25519 => 32,
-    };
+    let expected_length = signer.signing_algo.address_len();
     require_input_bytes(
         &signer.signing_address,
         expected_length,
@@ -86,7 +83,7 @@ pub(super) fn verify_ephemeral_model_binding(
     nonce: &str,
     public_key: &str,
     model: &str,
-    signing_algo: crate::SigningAlgo,
+    signing_algo: SigningAlgo,
 ) -> Result<(), VerificationError> {
     verify_quote_report_data_nonce(report_data, nonce)?;
     let (key_len, domain) = match signing_algo {

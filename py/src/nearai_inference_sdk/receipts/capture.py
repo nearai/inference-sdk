@@ -27,6 +27,8 @@ async def receive(
     endpoint: Endpoint,
     receipts: Receipts,
     generation: int,
+    *,
+    expected_stream: bool | None = None,
 ) -> httpx.Response:
     response, request = reply.response, reply.request
     decrypt_response = reply.decrypt_response
@@ -34,6 +36,20 @@ async def receive(
     if endpoint is EMBEDDINGS and not is_json_response(response):
         await response.aclose()
         raise invalid_embedding_response()
+    if (
+        expected_stream is not None
+        and streaming != expected_stream
+        and request.headers.get('x-encryption-version') != '4'
+    ):
+        await response.aclose()
+        raise api_failure(
+            'api.invalid_response',
+            {
+                'path': 'content-type',
+                'expected': 'SSE' if expected_stream else 'non-SSE',
+                'actual': 'SSE' if streaming else 'non-SSE',
+            },
+        )
     body: asyncio.Future[bytes] = asyncio.get_running_loop().create_future()
     body.add_done_callback(observe_receipt_exception)
     request_body = await request.aread() if receipts.enabled else b''

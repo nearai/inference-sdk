@@ -27,24 +27,27 @@ export type VerifyGoldenMeasurementsParams = GoldenEvidence &
     verifier?: GoldenMeasurementsVerifier;
   };
 
-const mismatchReasons = new Set([
-  'keys',
-  'os_image',
-  'shape',
-  'image',
-  'instance_binding',
-  'compose_file',
-  'missing_manager',
-  'unsupported_snp_manager',
-  'invalid_evidence',
-]);
+type RefreshInput = 'catalog' | 'attestations';
 
-export function isGoldenMismatch(error: unknown) {
-  return (
-    error instanceof VerificationError &&
-    error.failure.code === 'policy.golden_measurements' &&
-    mismatchReasons.has(error.failure.details.reason)
-  );
+const refreshable: Record<string, readonly RefreshInput[]> = {
+  keys: ['catalog', 'attestations'],
+  os_image: ['catalog', 'attestations'],
+  shape: ['catalog', 'attestations'],
+  image: ['catalog', 'attestations'],
+  compose_file: ['catalog', 'attestations'],
+  instance_binding: ['attestations'],
+  missing_manager: ['attestations'],
+  invalid_evidence: ['attestations'],
+};
+
+export function canRefreshGolden(error: unknown, input: RefreshInput) {
+  if (
+    !(error instanceof VerificationError) ||
+    error.failure.code !== 'policy.golden_measurements'
+  )
+    return false;
+  const inputs = refreshable[error.failure.details.reason];
+  return Array.isArray(inputs) && inputs.includes(input);
 }
 
 /** Reuse a signed catalog and its Compose files across independent checks. */
@@ -59,7 +62,11 @@ export function createDefaultGoldenMeasurementsVerifier(
     try {
       return await current.catalog.match(evidence, current.loadCompose);
     } catch (error) {
-      if (isRetry || current.origin !== 'cached' || !isGoldenMismatch(error))
+      if (
+        isRetry ||
+        current.origin !== 'cached' ||
+        !canRefreshGolden(error, 'catalog')
+      )
         throw error;
     }
     const fresh = await source.getCatalog(true);

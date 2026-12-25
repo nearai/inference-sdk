@@ -318,10 +318,7 @@ fn decrypt_payload(
         return Err(decryption_failed("empty ciphertext"));
     }
     let blob = decode_hex(ciphertext).map_err(|_| decryption_failed("invalid ciphertext hex"))?;
-    let nonce_len = match v4.algo {
-        SigningAlgo::Ecdsa => 12,
-        SigningAlgo::Ed25519 => 24,
-    };
+    let nonce_len = super::nonce_len(v4.algo);
     let header_len = RESPONSE_SALT_LEN + nonce_len;
     if blob.len() < header_len + AUTH_TAG_LEN {
         return Err(decryption_failed("ciphertext too short"));

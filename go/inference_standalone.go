@@ -40,6 +40,13 @@ func newStandalone(o InferenceOptions, modelKey *ModelKey, receipt *ResponseRece
 	if o.MaxRetries < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
+	if modelKey != nil {
+		mode, err := modelKey.resolveMode(o.ModelKeyMode)
+		if err != nil {
+			return nil, err
+		}
+		o.ModelKeyMode = mode
+	}
 	if err := o.validateEncryption(); err != nil {
 		return nil, err
 	}

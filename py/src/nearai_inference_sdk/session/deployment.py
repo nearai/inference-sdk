@@ -13,7 +13,7 @@ from ..cloud_api.connection import CloudApiConnection
 from ..cloud_api.metadata import validate_model_path_segment
 from ..golden.verifier import (
     GoldenMeasurementsVerifier,
-    is_golden_mismatch,
+    can_refresh,
     run_golden_verifier,
 )
 from ..inference.options import (
@@ -95,7 +95,7 @@ class Sessions[Options: VerifyDeploymentOptions]:
             self.model_checks,
             self.connections.connect,
         )
-        if self.ttl:
+        if self.ttl and not fresh.missing_key:
             self.cached[model] = (monotonic() + self.ttl, fresh)
         return fresh
 
@@ -146,8 +146,12 @@ class Sessions[Options: VerifyDeploymentOptions]:
         else:
             self.cached[model] = (entry[0], next_session)
 
-    async def _authorize(self, model: str, force_refresh: bool = False):
+    async def _authorize(
+        self, model: str, force_refresh: bool = False, *, pin_model_key: bool = True
+    ):
         current, cached = await self._load(model, force_refresh=force_refresh)
+        if pin_model_key:
+            current.require_model_key()
         if self.golden is None:
             return current, None
         try:
@@ -155,13 +159,15 @@ class Sessions[Options: VerifyDeploymentOptions]:
                 self.golden, current, force_refresh=force_refresh
             )
         except VerificationError as error:
-            if not cached or not is_golden_mismatch(error):
+            if not cached or not can_refresh(error, 'attestations'):
                 raise
         fresh, _ = await self._load(model, force_refresh=True)
+        if pin_model_key:
+            fresh.require_model_key()
         return fresh, await _check_golden(self.golden, fresh, is_retry=True)
 
-    async def for_request(self, model: str) -> Session:
-        current, _ = await self._authorize(model)
+    async def for_request(self, model: str, *, pin_model_key: bool = True) -> Session:
+        current, _ = await self._authorize(model, pin_model_key=pin_model_key)
         return current
 
     async def verify_deployment(

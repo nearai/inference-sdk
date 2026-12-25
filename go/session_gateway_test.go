@@ -65,7 +65,7 @@ func TestGatewayOHTTPVerificationPrecedesAuthenticatedRequests(t *testing.T) {
 			client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
 				options.OHTTP = true
 			})
-			session, err := client.sessionForRequest(t.Context(), "canonical/model")
+			session, err := client.sessionForRequest(t.Context(), "canonical/model", chatEndpoint)
 			if tc.code != "" {
 				partial := requireCode(t, err, tc.code).PartialResult
 				if partial == nil || partial.Gateway == nil || partial.Gateway.Signer != fixture.a.Signer ||

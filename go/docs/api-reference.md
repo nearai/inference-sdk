@@ -116,8 +116,12 @@ Use a fresh `ResponseReceipt` for each captured call. Never copy it after use.
 | Messages | `MessageOptions` | — |
 | System One | `SystemOneOptions` | `ModelKey` |
 
-Pass the verified `deployment.ModelKey` to pin routing even with E2EE off.
-Omit it for Gateway-only deployments. E2EE requires a trusted model key.
+A standard `deployment.ModelKey` can pin routing even with E2EE off. Omit it
+for Gateway-only deployments. The selected `ModelKey.KeyMode` is `"standard"`
+or `"ephemeral"`. Passing a key never turns on E2EE. Ephemeral keys require
+explicit E2EE v4. For a manually authenticated Chat key with an empty
+`KeyMode`, you can still pass `ModelKeyMode: "ephemeral"`. A conflicting
+mode fails before the request is sent. Use named fields in Go struct literals.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 For streams, use `NewStreaming` on the client resource or call

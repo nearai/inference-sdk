@@ -16,7 +16,7 @@ from ..golden.verifier import (
 )
 from ..receipts.receipt import ResponseReceipt
 from ..transport.retry import validate_retries
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import CLASSICAL_ALGORITHMS, SigningAlgo
 from ..types.cloud_api import DEFAULT_NEAR_AI_CLOUD_BASE_URL
 from ..types.e2ee import E2eeVersion
 from ..types.inference_client import (
@@ -25,7 +25,7 @@ from ..types.inference_client import (
     ModelVerificationOptions,
 )
 from ..utils.errors import VerificationError, api_failure, verification_failure
-from .model_key import ModelKey, model_key_pin
+from .model_key import ModelKey, model_key_pin, resolve_key_mode
 
 
 @dataclass(kw_only=True)
@@ -167,14 +167,18 @@ def request_options[T: VerifyDeploymentOptions | StandaloneOptions](options: T) 
     validate_retries(options.max_retries)
     if isinstance(options, VerifyDeploymentOptions):
         _validate_deployment_options(options)
-    if isinstance(options, (ClientOptions, StandaloneOptions)):
-        _validate_e2ee(options)
     url = _validate_base_url(options.base_url).rstrip('/') + '/'
     headers = httpx.Headers(options.headers)
     if options.api_key is not None:
         headers['authorization'] = f'Bearer {options.api_key}'
         headers.pop('api-key', None)
     snapshot = replace(options, base_url=url, headers=headers)
+    if isinstance(snapshot, StandaloneOptions) and snapshot.model_key is not None:
+        snapshot.model_key_mode = resolve_key_mode(
+            snapshot.model_key, snapshot.model_key_mode, 'model_key_mode'
+        )
+    if isinstance(snapshot, (ClientOptions, StandaloneOptions)):
+        _validate_e2ee(snapshot)
     if isinstance(snapshot, StandaloneOptions):
         snapshot.model_key = _standalone_model_key(snapshot)
     return snapshot
@@ -194,7 +198,7 @@ def _standalone_model_key(options: StandaloneOptions) -> ModelKey | None:
                 },
             )
         return None
-    if key.signing_algo not in ('ed25519', 'ecdsa'):
+    if key.signing_algo not in CLASSICAL_ALGORITHMS:
         raise verification_failure('e2ee.model_public_key_invalid')
     try:
         pin = model_key_pin(key)
@@ -251,7 +255,7 @@ def _validate_deployment_options(options: VerifyDeploymentOptions) -> None:
                 'actual': options.signing_algo,
             },
         )
-    if options.signing_algo not in ('ed25519', 'ecdsa'):
+    if options.signing_algo not in CLASSICAL_ALGORITHMS:
         raise api_failure(
             'api.invalid_input',
             {

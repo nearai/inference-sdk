@@ -14,6 +14,15 @@ pub enum SigningAlgo {
     Ed25519,
 }
 
+impl SigningAlgo {
+    pub(crate) fn address_len(self) -> usize {
+        match self {
+            Self::Ecdsa => 20,
+            Self::Ed25519 => 32,
+        }
+    }
+}
+
 impl std::fmt::Display for SigningAlgo {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

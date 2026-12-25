@@ -12,6 +12,30 @@ import (
 type ModelKey struct {
 	SigningAlgo SigningAlgo
 	PublicKey   string
+	// KeyMode is "standard" or "ephemeral" for keys returned by VerifyDeployment.
+	// Leave it empty on a manual key to specify the mode at preparation time.
+	KeyMode string
+}
+
+func (key ModelKey) resolveMode(explicit ...string) (string, error) {
+	if len(explicit) > 1 {
+		return "", invalidOption("ModelKeyMode", "unsupported_value")
+	}
+	mode := key.KeyMode
+	if len(explicit) == 1 && explicit[0] != "" {
+		if explicit[0] != "ephemeral" || mode != "" && mode != explicit[0] {
+			return "", invalidOption("ModelKeyMode", "unsupported_value")
+		}
+		mode = explicit[0]
+	}
+	switch mode {
+	case "", "standard":
+		return "", nil
+	case "ephemeral":
+		return mode, nil
+	default:
+		return "", invalidOption("ModelKeyMode", "unsupported_value")
+	}
 }
 
 func canonicalModelKey(key ModelKey) (ModelKey, error) {

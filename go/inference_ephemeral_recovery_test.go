@@ -114,3 +114,46 @@ func TestEphemeralRecoveryWithStreamingAndOHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyRetirementHonorsReplayPolicy(t *testing.T) {
+	for _, forbidReplay := range []bool{false, true} {
+		t.Run(fmt.Sprintf("forbidReplay=%t", forbidReplay), func(t *testing.T) {
+			cloud := newFakeCloud(t)
+			cloud.tee, cloud.extraModel = true, true
+			var pins []string
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/chat/completions" {
+					cloud.ServeHTTP(w, r)
+					return
+				}
+				pins = append(pins, r.Header.Get("X-Model-Pub-Key"))
+				if len(pins) == 1 {
+					if forbidReplay {
+						w.Header().Set("X-Should-Retry", "false")
+					}
+					w.Header().Set("Retry-After", "0")
+					w.WriteHeader(http.StatusConflict)
+					io.WriteString(w, `{"error":{"code":"stale_model_key"}}`)
+					return
+				}
+				w.WriteHeader(http.StatusBadRequest)
+			})
+			client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+				o.E2EE, o.E2EEVersion, o.ModelKeyMode = true, E2EEVersion4, "ephemeral"
+				o.MaxRetries = 1
+			})
+			_, err := client.Chat.Completions.New(t.Context(), typedChatRequest())
+			if forbidReplay {
+				requireInferenceHTTPStatus(t, err, http.StatusConflict)
+				if len(pins) != 1 {
+					t.Fatal("server prohibited replay")
+				}
+				_, err = client.Chat.Completions.New(t.Context(), typedChatRequest())
+			}
+			requireInferenceHTTPStatus(t, err, http.StatusBadRequest)
+			if len(pins) != 2 || pins[0] == pins[1] || cloud.modelReports.Load() != 1 {
+				t.Fatal("expected one rotation using cached evidence")
+			}
+		})
+	}
+}

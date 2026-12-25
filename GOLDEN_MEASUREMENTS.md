@@ -149,8 +149,10 @@ unchanged.
 | Go | `ForceRefresh: true` | `GoldenMeasurementsOptions.CatalogTTL` (duration pointer) |
 | Rust | `VerifyOptions { force_refresh: true }` | `Duration` passed to `DefaultGoldenMeasurementsVerifier::from_url` |
 
-On a mismatch, the verifier refreshes a cached catalog first. If the mismatch
-persists, the client refreshes cached attestations. Each input gets one refresh.
+For a catalog mismatch, the verifier refreshes a cached online catalog first.
+If the mismatch persists, the client refreshes cached attestations. A mismatch
+between reports can refresh only the attestations. Unsupported deployments
+fail immediately. Each cached input gets at most one refresh.
 A valid signature authenticates the catalog but cannot guarantee it contains
 the latest revocations.
 

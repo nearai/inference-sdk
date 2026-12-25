@@ -100,15 +100,9 @@ impl CapturedResponse {
                 let selected = if let Some(session) = &binding.session {
                     session.selected_model()
                 } else if let Some(key) = &binding.model_key {
-                    let ephemeral = matches!(binding.policy, SignerPolicy::ModelOnly);
                     matches = models
                         .iter()
-                        .filter(|model| {
-                            model.evidence.signer.signing_algo == key.signing_algo
-                                && model.signing_public_key.as_ref() == Some(&key.public_key)
-                                && model.report.key_mode.as_deref()
-                                    == ephemeral.then_some("ephemeral")
-                        })
+                        .filter(|model| key.matches_report(model))
                         .collect();
                     matches.first().copied()
                 } else {

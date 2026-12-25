@@ -63,6 +63,14 @@ func isAllZero32(b []byte) bool {
 	return len(b) == 32 && subtle.ConstantTimeCompare(b, zero[:]) == 1
 }
 
+func sharedAEAD(shared []byte, algo SigningAlgo) (cipher.AEAD, error) {
+	key, err := deriveKey(shared, algo)
+	if err != nil {
+		return nil, err
+	}
+	return symmetricAEAD(algo, key)
+}
+
 func symmetricAEAD(algo SigningAlgo, key []byte) (cipher.AEAD, error) {
 	if len(key) != 32 {
 		return nil, failure("e2ee.decryption_failed", nil)
@@ -130,7 +138,6 @@ func encryptBytesWithAADAndSharedSecret(plaintext []byte, key ModelKey, aad []by
 		return "", nil, failure("e2ee.model_public_key_invalid", e)
 	}
 	var prefix, shared []byte
-	var aead cipher.AEAD
 	switch key.SigningAlgo {
 	case Ed25519:
 		point, e := new(edwards25519.Point).SetBytes(pub)
@@ -150,14 +157,6 @@ func encryptBytesWithAADAndSharedSecret(plaintext []byte, key ModelKey, aad []by
 			return "", nil, failure("e2ee.model_public_key_invalid", e)
 		}
 		prefix = ephemeral.PublicKey().Bytes()
-		derived, e := deriveKey(shared, Ed25519)
-		if e != nil {
-			return "", nil, e
-		}
-		aead, e = chacha20poly1305.NewX(derived)
-		if e != nil {
-			return "", nil, e
-		}
 	case ECDSA:
 		if len(pub) == 64 {
 			pub = append([]byte{4}, pub...)
@@ -172,20 +171,12 @@ func encryptBytesWithAADAndSharedSecret(plaintext []byte, key ModelKey, aad []by
 		}
 		shared = secp.GenerateSharedSecret(ephemeral, target)
 		prefix = ephemeral.PubKey().SerializeUncompressed()
-		derived, e := deriveKey(shared, ECDSA)
-		if e != nil {
-			return "", nil, e
-		}
-		block, e := aes.NewCipher(derived)
-		if e != nil {
-			return "", nil, e
-		}
-		aead, e = cipher.NewGCM(block)
-		if e != nil {
-			return "", nil, e
-		}
 	default:
 		return "", nil, failure("e2ee.model_public_key_invalid", nil)
+	}
+	aead, e := sharedAEAD(shared, key.SigningAlgo)
+	if e != nil {
+		return "", nil, e
 	}
 	n := make([]byte, aead.NonceSize())
 	if _, e = rand.Read(n); e != nil {
@@ -224,15 +215,19 @@ func decryptBytesWithAADAndSharedSecret(text string, key e2eeKey, aad []byte) ([
 	if e != nil {
 		return nil, nil, failure("e2ee.decryption_failed", e)
 	}
-	prefix, nonceSize := 32, 24
-	if key.algo == ECDSA {
+	var prefix, nonceSize int
+	switch key.algo {
+	case Ed25519:
+		prefix, nonceSize = 32, 24
+	case ECDSA:
 		prefix, nonceSize = 65, 12
+	default:
+		return nil, nil, failure("e2ee.decryption_failed", nil)
 	}
 	if len(raw) < prefix+nonceSize+16 {
 		return nil, nil, failure("e2ee.decryption_failed", nil)
 	}
 	var shared []byte
-	var aead cipher.AEAD
 	if key.algo == Ed25519 {
 		pub, e := ecdh.X25519().NewPublicKey(raw[:prefix])
 		if e != nil {
@@ -246,14 +241,6 @@ func decryptBytesWithAADAndSharedSecret(text string, key e2eeKey, aad []byte) ([
 		if e != nil || isAllZero32(shared) {
 			return nil, nil, failure("e2ee.decryption_failed", e)
 		}
-		derived, e := deriveKey(shared, Ed25519)
-		if e != nil {
-			return nil, nil, failure("e2ee.decryption_failed", e)
-		}
-		aead, e = chacha20poly1305.NewX(derived)
-		if e != nil {
-			return nil, nil, failure("e2ee.decryption_failed", e)
-		}
 	} else {
 		if raw[0] != 4 {
 			return nil, nil, failure("e2ee.decryption_failed", nil)
@@ -263,18 +250,10 @@ func decryptBytesWithAADAndSharedSecret(text string, key e2eeKey, aad []byte) ([
 			return nil, nil, failure("e2ee.decryption_failed", e)
 		}
 		shared = secp.GenerateSharedSecret(secp.PrivKeyFromBytes(key.secret), pub)
-		derived, e := deriveKey(shared, ECDSA)
-		if e != nil {
-			return nil, nil, failure("e2ee.decryption_failed", e)
-		}
-		block, e := aes.NewCipher(derived)
-		if e != nil {
-			return nil, nil, failure("e2ee.decryption_failed", e)
-		}
-		aead, e = cipher.NewGCM(block)
-		if e != nil {
-			return nil, nil, failure("e2ee.decryption_failed", e)
-		}
+	}
+	aead, e := sharedAEAD(shared, key.algo)
+	if e != nil {
+		return nil, nil, e
 	}
 	plaintext, e := aead.Open(nil, raw[prefix:prefix+nonceSize], raw[prefix+nonceSize:], aad)
 	if e != nil {

@@ -548,3 +548,41 @@ async def test_recovery_reuses_candidates_without_extending_expiry(
                 assert client._sessions.cached[MODEL][0] == original_expiry
         assert (pins[0] != pins[1]) is rotate
         assert first.model_key.public_key == pins[0]
+
+
+@pytest.mark.parametrize('forbid_replay', [False, True])
+async def test_rotate_key_independently_of_replay(
+    monkeypatch, ephemeral_replicas, forbid_replay
+):
+    import httpx
+    import openai
+
+    from .support.gateway import MESSAGES, MODEL
+
+    gateway, _ = ephemeral_replicas
+    handle = gateway.handle
+    pins = []
+
+    async def reject(request):
+        if request.url.path != '/v1/chat/completions':
+            return await handle(request)
+        pins.append(request.headers['x-model-pub-key'])
+        if len(pins) == 1:
+            headers = {'retry-after': '0'}
+            if forbid_replay:
+                headers['x-should-retry'] = 'false'
+            return httpx.Response(
+                409, json={'error': {'code': 'stale_model_key'}}, headers=headers
+            )
+        return httpx.Response(400)
+
+    monkeypatch.setattr(gateway, 'handle', reject)
+    async with gateway.client(
+        e2ee_version=4, model_key_mode='ephemeral', max_retries=1
+    ) as client:
+        for status in [409, 400] if forbid_replay else [400]:
+            with pytest.raises(openai.APIStatusError) as caught:
+                await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+            assert caught.value.status_code == status
+        assert len(pins) == 2 and pins[0] != pins[1]
+        assert gateway.gateway_requests == 1

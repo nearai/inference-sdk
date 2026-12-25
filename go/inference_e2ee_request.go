@@ -125,10 +125,10 @@ func resolveV4EndpointPath(path string) (string, error) {
 // the selected E2EE protocol version (E2EEVersion3 or E2EEVersion4).
 // An optional keyMode may be "ephemeral", which requires v4.
 func PrepareE2EEChatRequestWithVersion(req *http.Request, key ModelKey, version E2EEVersion, keyMode ...string) (*PreparedE2EERequest, error) {
-	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && (keyMode[0] != "ephemeral" || (version != 0 && version != E2EEVersion4))) {
-		return nil, failure("api.invalid_input", nil)
-	}
 	if version == E2EEVersion3 {
+		if mode, err := key.resolveMode(keyMode...); err != nil || mode != "" {
+			return nil, failure("api.invalid_input", nil)
+		}
 		return prepareE2EEV3ChatRequest(req, key)
 	}
 	if version == 0 || version == E2EEVersion4 {
@@ -141,13 +141,13 @@ func PrepareE2EEChatRequestWithVersion(req *http.Request, key ModelKey, version 
 // When endpointPath is empty, it is inferred from req.URL.Path.
 // An optional keyMode may be "ephemeral" for Gateway Chat Completions.
 func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, keyMode ...string) (*PreparedE2EERequest, error) {
-	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && keyMode[0] != "ephemeral") {
-		return nil, failure("api.invalid_input", nil)
+	mode, err := key.resolveMode(keyMode...)
+	if err != nil {
+		return nil, err
 	}
 	if req.Method != "POST" || req.Body == nil {
 		return nil, failure("api.invalid_input", nil)
 	}
-	var err error
 	if endpointPath == "" {
 		endpointPath, err = resolveV4EndpointPath(req.URL.Path)
 	} else {
@@ -156,7 +156,7 @@ func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, 
 	if err != nil {
 		return nil, err
 	}
-	if len(keyMode) == 1 && keyMode[0] == "ephemeral" {
+	if mode == "ephemeral" {
 		if endpointPath != "/v1/chat/completions" {
 			return nil, failure("api.invalid_input", nil)
 		}
@@ -237,8 +237,8 @@ func PrepareE2EEV4Request(req *http.Request, key ModelKey, endpointPath string, 
 	r.Header.Set("X-Model-Pub-Key", key.PublicKey)
 	r.Header.Set(NoAliasingHeader, "true")
 	r.Header.Set("X-Encryption-Version", "4")
-	if len(keyMode) == 1 && keyMode[0] != "" {
-		r.Header.Set("X-Key-Mode", keyMode[0])
+	if mode != "" {
+		r.Header.Set("X-Key-Mode", mode)
 	}
 	return &PreparedE2EERequest{
 		Request:       r,

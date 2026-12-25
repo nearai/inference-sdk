@@ -443,3 +443,55 @@ func TestMalformedMessageStreamRespectsResponseCache(t *testing.T) {
 		})
 	}
 }
+
+func TestMessagesAcceptVerifiedEvidenceWithoutRoutingKey(t *testing.T) {
+	var checks, golden int
+	client, fixture := messagesClient(t, false, func(o *InferenceOptions) {
+		o.ModelVerification.Policy.Deployment = func(context.Context, string, MeasuredDeployment) error {
+			checks++
+			return nil
+		}
+		o.GoldenMeasurements = GoldenMeasurementsVerifierFunc(func(_ context.Context, _ VerifiedAttestation, models []VerifiedAttestation) (*GoldenMeasurementsResult, error) {
+			golden++
+			if len(models) != 1 {
+				t.Fatalf("expected one model report, got %d", len(models))
+			}
+			return &GoldenMeasurementsResult{}, nil
+		})
+	})
+	f := fixture.cloud
+	f.missingModelKey = true
+	if _, err := client.Messages.New(t.Context(), messageParams()); err != nil {
+		t.Fatal(err)
+	}
+	if checks != 1 || golden != 1 {
+		t.Fatal("Messages skipped a model check")
+	}
+	_, err := client.Chat.Completions.New(t.Context(), typedChatRequest())
+	requireCode(t, err, "e2ee.model_public_key_required")
+	_, err = client.VerifyDeployment(t.Context(), "canonical/model")
+	requireCode(t, err, "e2ee.model_public_key_required")
+	if f.chats.Load() != 1 {
+		t.Fatal("sent unpinned Chat")
+	}
+	f.missingModelKey = false
+	if _, err := client.Chat.Completions.New(t.Context(), typedChatRequest()); err != nil {
+		t.Fatal(err)
+	}
+	if f.chats.Load() != 2 || golden != 2 {
+		t.Fatal("failed to recover with a usable key")
+	}
+}
+
+func TestMessagesRejectWrongModelAlgorithm(t *testing.T) {
+	client, fixture := messagesClient(t, false, nil)
+	f := fixture.cloud
+	f.modelCloud = newFakeCloud(t)
+	f.modelCloud.useECDSA()
+	f.missingModelKey = true
+	_, err := client.Messages.New(t.Context(), messageParams())
+	requireCode(t, err, "e2ee.model_public_key_required")
+	if f.chats.Load() != 0 {
+		t.Fatal("sent request with mismatched evidence")
+	}
+}

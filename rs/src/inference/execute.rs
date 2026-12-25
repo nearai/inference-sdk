@@ -117,7 +117,9 @@ impl Inference {
             let session;
             let (transport, model_key, managed) = match &self.options.route {
                 Route::Client(sessions) => {
-                    session = sessions.for_request(&operation.model).await?;
+                    session = sessions
+                        .for_request(&operation.model, operation.endpoint.pin_model_key())
+                        .await?;
                     (
                         &session.transport,
                         session.model_key(),

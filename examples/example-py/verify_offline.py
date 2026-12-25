@@ -47,6 +47,8 @@ async def main() -> None:
     if api_key is None:
         return
 
+    # This separate Chat request does not pin a particular verified model.
+    # Its signature identifies the signer of the captured bytes.
     receipt, signature = await fetch_response_materials(api_key, gateway)
     verified = await verify_response(
         receipt, gateway=gateway, models=models, signature=signature

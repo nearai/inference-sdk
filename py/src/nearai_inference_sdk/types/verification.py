@@ -99,6 +99,8 @@ class GpuVerifiers:
 
 @dataclass(frozen=True, kw_only=True)
 class AttestationPolicy:
+    """Filter Intel TCB results. SEV-SNP maps successful verification to UpToDate."""
+
     accepted_tcb_statuses: tuple[TcbStatus, ...] | None = None
 
 
@@ -153,6 +155,8 @@ class GatewayTlsBinding:
 
 @dataclass(frozen=True, kw_only=True)
 class VerifiedAttestationEvidence:
+    """SEV-SNP reports UpToDate and no advisories for compatibility."""
+
     signer: SigningIdentity
     tcb_status: TcbStatus
     advisory_ids: tuple[str, ...]

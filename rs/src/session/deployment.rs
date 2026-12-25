@@ -60,7 +60,7 @@ impl Sessions {
         model: &str,
         options: VerifyOptions,
     ) -> Result<AttestationVerificationResult, InferenceError> {
-        let (session, golden_measurements) = self.verified_session(model, options).await?;
+        let (session, golden_measurements) = self.verified_session(model, options, true).await?;
         Ok(AttestationVerificationResult {
             model_key: session.model_key(),
             ohttp_key_config: session.ohttp_key_config.clone(),
@@ -71,9 +71,13 @@ impl Sessions {
         })
     }
 
-    pub(crate) async fn for_request(&self, model: &str) -> Result<Arc<Session>, InferenceError> {
+    pub(crate) async fn for_request(
+        &self,
+        model: &str,
+        pin: bool,
+    ) -> Result<Arc<Session>, InferenceError> {
         Ok(self
-            .verified_session(model, VerifyOptions::default())
+            .verified_session(model, VerifyOptions::default(), pin)
             .await?
             .0)
     }
@@ -83,8 +87,19 @@ impl Sessions {
         &self,
         model: &str,
         options: VerifyOptions,
+        pin: bool,
     ) -> Result<(Arc<Session>, Option<GoldenMeasurementsResult>), InferenceError> {
-        let (mut session, cached) = self.load_session(model, options).await?;
+        let load = async |options| {
+            let (session, cached) = self.load_session(model, options).await?;
+            if pin && session.missing_route() {
+                return Err(session.failure(protocol(
+                    "e2ee.model_public_key_required",
+                    "no matching verified model public key",
+                )));
+            }
+            Ok((session, cached))
+        };
+        let (mut session, cached) = load(options).await?;
         let Some(verifier) = self.options.golden_measurements.as_deref() else {
             return Ok((session, None));
         };
@@ -94,16 +109,12 @@ impl Sessions {
             GoldenVerificationOptions::default()
         };
         let summary = match session.check_golden(verifier, check).await {
-            Err(error) if cached && crate::golden::should_refresh(&error) => {
-                session = self
-                    .load_session(
-                        model,
-                        VerifyOptions {
-                            force_refresh: true,
-                        },
-                    )
-                    .await?
-                    .0;
+            Err(error) if cached && crate::golden::refresh_inputs(&error).attestations => {
+                session = load(VerifyOptions {
+                    force_refresh: true,
+                })
+                .await?
+                .0;
                 session
                     .check_golden(verifier, GoldenVerificationOptions::retry())
                     .await

@@ -110,4 +110,10 @@ def route_for(
         if item.signer.signing_algo == options.signing_algo
         and item.signing_public_key is not None
     )
+    if (
+        not eligible
+        and options.model_key_mode is None
+        and any(item.signer.signing_algo == options.signing_algo for item in models)
+    ):
+        return None, ()
     return select_candidate(eligible, ephemeral=options.model_key_mode == 'ephemeral')

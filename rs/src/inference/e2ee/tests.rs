@@ -9,6 +9,7 @@ fn fixed_key(algo: SigningAlgo) -> (ResponseKey, ModelKey) {
             (
                 ResponseKey::Ed25519(x25519_dalek::StaticSecret::from(scalar)),
                 ModelKey {
+                    key_mode: None,
                     signing_algo: algo,
                     public_key: hex::encode(
                         ed25519_dalek::SigningKey::from_bytes(&seed)
@@ -24,6 +25,7 @@ fn fixed_key(algo: SigningAlgo) -> (ResponseKey, ModelKey) {
             (
                 ResponseKey::Ecdsa(secret),
                 ModelKey {
+                    key_mode: None,
                     signing_algo: algo,
                     public_key,
                 },
@@ -296,6 +298,7 @@ fn each_prepared_request_has_fresh_key_and_replaces_encryption_headers() {
         assert!(!a.request.headers().contains_key("content-length"));
         assert_eq!(a.request.headers()["x-encryption-version"], "3");
         let response_key = ModelKey {
+            key_mode: None,
             signing_algo: algo,
             public_key: a.request.headers()["x-client-pub-key"]
                 .to_str()
@@ -458,6 +461,7 @@ fn v3_vectors_and_strict_responses() {
             );
         }
         let model = ModelKey {
+            key_mode: None,
             signing_algo: algo,
             public_key: vector["model_public"].as_str().unwrap().into(),
         };

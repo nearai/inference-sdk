@@ -42,7 +42,7 @@ import {
   type E2eeV4ResponseContext,
   encryptE2eeV4Request,
 } from './e2ee-v4';
-import { type ModelKey, modelKeyPin } from './model-key';
+import { type ModelKey, modelKeyPin, resolveKeyMode } from './model-key';
 
 type DecodeInferenceRequestParams = {
   readonly request: Request;
@@ -107,6 +107,7 @@ export async function prepareE2eeChatRequest({
       actual: String(version),
     });
   }
+  keyMode = resolveKeyMode(modelKey, keyMode);
   if (keyMode !== undefined && version !== 4) {
     throw invalidInput({
       field: 'keyMode',
@@ -184,6 +185,7 @@ export async function prepareE2eeV4Request({
       actual: request.method,
     });
   }
+  keyMode = resolveKeyMode(modelKey, keyMode);
   const resolvedPath = resolveV4EndpointPath(
     endpointPath === undefined ? request.url : endpointPath,
   );

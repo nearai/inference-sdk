@@ -69,8 +69,10 @@ for _, report := range evidence.Models {
 
 The SDK verifies the Gateway first, then checks the model's capabilities over
 the verified connection. When the model advertises NEAR attestation, the SDK
-requires verified reports and a usable signing key. By default every report
-must pass. With ephemeral keys, failed replicas can be excluded if at least
+requires verified reports. Explicit deployment checks and endpoints that pin
+a model also require a usable signing key. Messages can use a verified
+report without a public key when the signing algorithm matches. The client
+rechecks such reports on the next call. By default every report must pass. With ephemeral keys, failed replicas can be excluded if at least
 one eligible verified replica remains.
 
 Gateway-only verification is possible when a model lacks NEAR attestation.
@@ -179,7 +181,8 @@ if field, ok := result.JSON.ExtraFields["id"]; ok {
 }
 ```
 
-If the response has no ID, the SDK returns the vectors without a receipt.
+For Ed25519 and ECDSA, a response ID does not guarantee that a signature
+is available. If the response has no ID, the SDK returns the vectors without a receipt.
 Applications that require a signed result should reject that case.
 [Client example](../../examples/example-go/cmd/embeddings/main.go) · [OpenAI example](../../examples/example-go/cmd/embeddings-with-openai-sdk/main.go)
 
@@ -216,8 +219,13 @@ retry count to zero too.
 
 The default Intel policy accepts `UpToDate`, `OutOfDate` and `TDRelaunchAdvised`
 TCB statuses and rejects debug quotes. The SDK checks NVIDIA GPU evidence
-when present. To require GPU evidence and an up-to-date TCB, configure
-the policies before creating the client.
+when present. The following policies require GPU evidence and restrict Intel
+TCB results to `UpToDate`.
+
+For AMD SEV-SNP, the SDK maps successful verification to `UpToDate` with
+an empty advisory list for compatibility. The built-in verifier checks a
+minimum firmware baseline. A custom AMD verifier must enforce its own
+baseline. This status does not indicate whether newer AMD firmware exists.
 
 ```go
 options.GatewayVerification.Policy = nearai.GatewayVerificationPolicy{
@@ -286,11 +294,13 @@ E2EE defaults to off. When enabled, Chat and Embeddings use v4 by default.
 The model name and Chat streaming flag remain visible for routing. Chat also
 supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` in `InferenceOptions`
 or `VerifyDeploymentOptions` to select a verified replica at random.
-For standalone Chat, pass the returned `ModelKey`, the same key mode and
-`E2EE: true`. Ephemeral requests require E2EE v4 and a model signature.
+For standalone Chat, pass the returned `ModelKey` and set `E2EE: true`.
+The key carries its verified mode. Ephemeral requests require E2EE v4 and a model signature.
 
 If the service rejects an ephemeral key, the client tries another verified
-key or refreshes the reports on the next attempt. An ordinary rate limit
+key or refreshes the reports on the next attempt. When the service sets
+`x-should-retry: false`, the change applies to the next caller request.
+An ordinary rate limit
 keeps the same key. Standalone inference always retries with the supplied
 key. To select a new key, run another deployment check.
 

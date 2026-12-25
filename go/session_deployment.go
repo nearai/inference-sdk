@@ -71,7 +71,9 @@ func (c *inference) refreshSession(model string, p *pendingSession) {
 	defer c.mu.Unlock()
 	p.value, p.err = s, e
 	delete(c.pending, model)
-	if e == nil && !c.closed && c.attestationTTL > 0 {
+	// Reports without a routing key can serve Messages. Recheck them on
+	// the next call so pinning endpoints can recover as soon as a key appears.
+	if e == nil && !c.closed && c.attestationTTL > 0 && !s.missingRoutingKey() {
 		c.prune(time.Now())
 		s.expires = time.Now().Add(c.attestationTTL)
 		c.sessions[model] = s
@@ -104,7 +106,7 @@ func (c *inference) verifyDeployment(ctx context.Context, model string, options 
 		return AttestationVerificationResult{}, detail("api.invalid_input", "field", "VerifyOptions")
 	}
 	forceRefresh := len(options) == 1 && options[0].ForceRefresh
-	s, summary, err := c.verifiedSession(ctx, model, forceRefresh)
+	s, summary, err := c.verifiedSession(ctx, model, forceRefresh, true)
 	if err != nil {
 		return AttestationVerificationResult{}, err
 	}
@@ -114,18 +116,25 @@ func (c *inference) verifyDeployment(ctx context.Context, model string, options 
 	return result, nil
 }
 
-func (c *inference) sessionForRequest(ctx context.Context, model string) (*session, error) {
+func (c *inference) sessionForRequest(ctx context.Context, model string, endpoint inferenceEndpoint) (*session, error) {
 	if c.retryCount(ctx) < 0 {
 		return nil, detail("api.invalid_input", "field", "MaxRetries")
 	}
-	s, _, err := c.verifiedSession(ctx, model, false)
+	s, _, err := c.verifiedSession(ctx, model, false, endpoint.pinModelKey)
 	return s, err
 }
 
 // Authenticate the complete session before starting Golden. A cached mismatch
 // can renew evidence once, independently of the verifier's catalog refresh.
-func (c *inference) verifiedSession(ctx context.Context, model string, forceRefresh bool) (*session, *GoldenMeasurementsResult, error) {
-	s, cached, err := c.loadSession(ctx, model, forceRefresh)
+func (c *inference) verifiedSession(ctx context.Context, model string, forceRefresh, requireKey bool) (*session, *GoldenMeasurementsResult, error) {
+	load := func(force bool) (*session, bool, error) {
+		s, cached, err := c.loadSession(ctx, model, force)
+		if err == nil && requireKey && s.missingRoutingKey() {
+			return nil, false, withEvidence(failure("e2ee.model_public_key_required", nil), s.result)
+		}
+		return s, cached, err
+	}
+	s, cached, err := load(forceRefresh)
 	verifier := c.options.GoldenMeasurements
 	if err != nil || verifier == nil {
 		return s, nil, err
@@ -140,8 +149,8 @@ func (c *inference) verifiedSession(ctx context.Context, model string, forceRefr
 		return VerifyGoldenMeasurements(ctx, *evidence.Gateway, evidence.Models, verifier, options)
 	}
 	summary, err := check(s, GoldenVerificationOptions{ForceRefresh: forceRefresh})
-	if cached && shouldRefreshGoldenInputs(err) {
-		s, _, err = c.loadSession(ctx, model, true)
+	if cached && goldenRefreshFor(err).attestations {
+		s, _, err = load(true)
 		if err != nil {
 			return nil, nil, err
 		}

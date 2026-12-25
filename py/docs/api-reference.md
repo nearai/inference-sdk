@@ -51,76 +51,12 @@ completion = await create_chat_completion(
 )
 ```
 
-To encrypt a Chat request, call `verify_deployment` first. Pass the verified
-model key and a pinned HTTPX client to `create_chat_completion`. Use a fresh
-`ResponseReceipt` for each request you want to verify.
-
-```python
-from nearai_inference_sdk import (
-    ChatCompletionOptions,
-    create_chat_completion,
-    create_pinned_tls_client,
-    create_response_receipt,
-    verify_deployment,
-    verify_response,
-)
-
-deployment = await verify_deployment(model)
-pin = deployment.gateway.tls_binding.spki_fingerprint
-if pin is None or deployment.model_key is None:
-    raise RuntimeError('Missing verified TLS pin or model key')
-
-async with create_pinned_tls_client(pin) as http:
-    receipt = create_response_receipt()
-    completion = await create_chat_completion(
-        model=model,
-        messages=messages,
-        options=ChatCompletionOptions(
-            api_key=api_key,
-            http_client=http,
-            e2ee=True,
-            model_key=deployment.model_key,
-            receipt=receipt,
-        ),
-    )
-    await verify_response(
-        receipt,
-        gateway=deployment.gateway,
-        models=deployment.models,
-        api_key=api_key,
-        http_client=http,
-    )
-print(completion.choices[0].message.content)
-```
-
-For JSON and streaming responses, finish reading the body before verifying.
-`receipt.id` raises `api.completion_not_found` until the SDK captures an ID.
-If the stream later fails, the ID remains available and `verify_response`
-raises the stream error.
-
-The receipt keeps the signed bytes, ID and routing information. It holds no
-credentials or deployment reports. Release it when finished.
-
-[Standalone JSON and streaming example](../../examples/example-py/chat_completions_standalone.py)
-
-All standalone inference options accept `api_key`, `base_url`, `headers` and
-`max_retries` with the [client defaults](#client-options). They also accept a
-caller-owned `http_client` and an optional `receipt`. For OHTTP, pass the client
-from `create_ohttp_client(deployment.ohttp_key_config, ...)` to a supported endpoint.
-
-| Function | Options | Additional fields |
-| --- | --- | --- |
-| `create_chat_completion` | `ChatCompletionOptions` | `model_key`, `e2ee`, `e2ee_version`, `model_key_mode` |
-| `create_embedding` | `EmbeddingOptions` | `model_key`, `e2ee` (v4 only) |
-| `create_response` | `ResponseOptions` | `model_key` |
-| `create_message` | `MessageOptions` | — |
-| `system_one` | `SystemOneOptions` | `model_key` |
-
-Pass the verified `deployment.model_key` (a `ModelKey`) to pin routing across
-retries, even with E2EE off (the default). Omit it for Gateway-only deployments.
-E2EE requires an explicit key. For ephemeral Chat, set `model_key_mode='ephemeral'`
-in both `VerifyDeploymentOptions` and `ChatCompletionOptions`. Enable E2EE v4
-in `ChatCompletionOptions`.
+To encrypt a Chat request, call `verify_deployment` first. Pass the verified `deployment.model_key` to pin routing across retries. A standard
+key also works with encryption off. For ephemeral Chat, set
+`model_key_mode='ephemeral'` in `VerifyDeploymentOptions` and pass the returned
+key with `e2ee=True` in `ChatCompletionOptions`. The key carries its mode.
+A manual `ModelKey` without a mode can still use an explicit request mode.
+Conflicting modes fail before sending.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 ## Inference endpoints

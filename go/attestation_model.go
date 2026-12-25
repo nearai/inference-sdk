@@ -49,10 +49,7 @@ func VerifyModelAttestation(ctx context.Context, a Attestation, b ClientBinding,
 }
 
 func ephemeralModelBinding(key []byte, model string, algo SigningAlgo, tls ...[]byte) [32]byte {
-	domain := "nearai-ephemeral-ed25519-model-key-v1\x00"
-	if algo == ECDSA {
-		domain = "nearai-ephemeral-ecdsa-model-key-v1\x00"
-	}
+	domain := "nearai-ephemeral-" + string(algo) + "-model-key-v1\x00"
 	data := append([]byte(domain), key...)
 	data = binary.BigEndian.AppendUint32(data, uint32(len(model)))
 	data = append(data, model...)

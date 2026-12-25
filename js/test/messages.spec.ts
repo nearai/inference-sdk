@@ -26,9 +26,9 @@ import {
   keyPair,
   mockNodeGatewayAttestation,
   model,
-  verifyDeploymentOptions,
   signedStreamTail,
   TestNodeInferenceClient,
+  verifyDeploymentOptions,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 
@@ -42,11 +42,13 @@ describe('Messages API', () => {
     missingId = false,
     status = 200,
     tee = false,
+    includeModelPublicKey = true,
     rawBody = undefined as Uint8Array | undefined,
   } = {}) {
     const gateway = createTestGateway({
       providerType: tee ? 'vllm' : 'openai',
       attestationSupported: tee,
+      includeModelPublicKey,
     });
     const requests: Request[] = [];
     let signatureCalls = 0;
@@ -111,6 +113,25 @@ describe('Messages API', () => {
       signatureCalls: () => signatureCalls,
     };
   }
+
+  test('Messages can verify a model without a routing key while Chat still requires it', async () => {
+    const fixture = messagesGateway({
+      tee: true,
+      includeModelPublicKey: false,
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(fixture.fetch);
+    const client = new InferenceClient(verifyDeploymentOptions(fixture.gateway));
+    await client.messages.create({ model, messages: [], max_tokens: 1 });
+    expect(fixture.requests).toHaveLength(1);
+    expect(fixture.gateway.state.modelAttestationRequests).toBe(1);
+    const error = await client.chat.completions
+      .create({ model, messages: [] })
+      .catch(getSdkError);
+    expect(error).toMatchObject({
+      failure: { code: 'e2ee.model_public_key_required' },
+    });
+    expect(fixture.gateway.state.completionRequestsSeen).toHaveLength(0);
+  });
 
   test('a streamed Messages receipt exposes its ID for offline verification', async () => {
     const fixture = messagesGateway({ streaming: true });

@@ -82,7 +82,7 @@ impl Sessions {
         {
             state.pending.remove(model);
             if let Ok(session) = &result {
-                if !options.attestation_cache_ttl.is_zero() {
+                if !session.missing_route() && !options.attestation_cache_ttl.is_zero() {
                     state
                         .cached
                         .insert(model.to_owned(), (Instant::now(), session.clone()));

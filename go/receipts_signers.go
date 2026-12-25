@@ -20,7 +20,7 @@ func matchingModelAttestations(items []VerifiedAttestation, sig CompletionSignat
 	if sig.Kind != "provider_tee" {
 		return nil, invalidOption("signature.Kind", "unsupported_value")
 	}
-	if sig.Signer.SigningAlgo != ECDSA && sig.Signer.SigningAlgo != Ed25519 {
+	if sig.Signer.SigningAlgo.addressSize() == 0 {
 		return nil, invalidOption("signature.Signer.SigningAlgo", "unsupported_value")
 	}
 	requested, err := apiSigningAddress(sig.Signer, "signature.Signer.SigningAddress")

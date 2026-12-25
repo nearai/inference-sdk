@@ -59,7 +59,13 @@ pub(crate) fn derive_hkdf_sha256(
     Ok(key)
 }
 
-#[cfg(test)]
+fn nonce_len(algo: SigningAlgo) -> usize {
+    match algo {
+        SigningAlgo::Ecdsa => 12,
+        SigningAlgo::Ed25519 => 24,
+    }
+}
+
 pub(crate) fn encrypt_symmetric(
     algo: SigningAlgo,
     key: &[u8; 32],
@@ -67,10 +73,7 @@ pub(crate) fn encrypt_symmetric(
     plaintext: &[u8],
     aad: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), VerificationError> {
-    let nonce_len = match algo {
-        SigningAlgo::Ecdsa => 12,
-        SigningAlgo::Ed25519 => 24,
-    };
+    let nonce_len = nonce_len(algo);
     let nonce_vec = match nonce {
         Some(n) => {
             if n.len() != nonce_len {
@@ -115,10 +118,7 @@ pub(crate) fn decrypt_symmetric(
     aad: &[u8],
 ) -> Result<Vec<u8>, VerificationError> {
     let failed = || protocol("e2ee.decryption_failed", "symmetric authentication failed");
-    let expected_nonce_len = match algo {
-        SigningAlgo::Ecdsa => 12,
-        SigningAlgo::Ed25519 => 24,
-    };
+    let expected_nonce_len = nonce_len(algo);
     if nonce.len() != expected_nonce_len || ciphertext_with_tag.len() < 16 {
         return Err(failed());
     }
@@ -303,7 +303,7 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
     aad: &[u8],
 ) -> Result<(String, [u8; 32]), VerificationError> {
     let public = decode_hex(&model.public_key).map_err(|_| invalid())?;
-    let (mut data, key, shared_bytes, size) = match model.signing_algo {
+    let (mut data, key, shared_bytes) = match model.signing_algo {
         SigningAlgo::Ed25519 => {
             let encoded: [u8; 32] = public.try_into().map_err(|_| invalid())?;
             let point = curve25519_dalek::edwards::CompressedEdwardsY(encoded)
@@ -321,7 +321,6 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
                 x25519_dalek::PublicKey::from(&secret).as_bytes().to_vec(),
                 derive(&shared_bytes, model.signing_algo)?,
                 shared_bytes,
-                24,
             )
         }
         SigningAlgo::Ecdsa => {
@@ -341,19 +340,10 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
                 secret.public_key().to_sec1_point(false).as_bytes().to_vec(),
                 derive(&shared_bytes, model.signing_algo)?,
                 shared_bytes,
-                12,
             )
         }
     };
-    let mut nonce = vec![0; size];
-    OsRng.fill_bytes(&mut nonce);
-    let encrypted = if size == 24 {
-        XChaCha20Poly1305::new((&key).into())
-            .encrypt(nonce.as_slice().into(), Payload { msg: value, aad })
-    } else {
-        Aes256Gcm::new((&key).into()).encrypt(nonce.as_slice().into(), Payload { msg: value, aad })
-    }
-    .map_err(|_| invalid())?;
+    let (nonce, encrypted) = encrypt_symmetric(model.signing_algo, &key, None, value, aad)?;
     data.extend(nonce);
     data.extend(encrypted);
     Ok((hex::encode(data), shared_bytes))

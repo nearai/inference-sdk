@@ -122,7 +122,8 @@ pub(crate) fn empty_session() -> Session {
 fn golden_session(image: &str) -> Arc<Session> {
     Arc::new(Session {
         gateway: golden::gateway(image),
-        models: vec![golden::model()],
+        models: vec![selection_report(7)],
+        selected_index: Some(0),
         ..empty_session()
     })
 }

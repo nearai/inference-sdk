@@ -4,23 +4,24 @@ import nacl from 'tweetnacl';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
 import { verifyEphemeralModelReportData } from '../src/attestation/model';
 import { decodeEphemeralCandidates } from '../src/boundaries/cloud-api';
-import { prepareE2eeV4Request } from '../src/inference/e2ee-request';
-import { resolveClientOptions } from '../src/inference/options';
 import {
+  createChatCompletion,
   InferenceClient,
   type InferenceClientOptions,
   type VerifyDeploymentOptions,
   verifyDeployment,
 } from '../src/browser';
 import { createGatewayTransport } from '../src/browser/gateway';
+import { prepareE2eeV4Request } from '../src/inference/e2ee-request';
+import { resolveClientOptions } from '../src/inference/options';
 import { bindReceipt, verifyReceipt } from '../src/receipts/verify';
-import { nextCandidate } from '../src/session/gateway';
 import { Sessions } from '../src/session/deployment';
+import { nextCandidate } from '../src/session/gateway';
 import {
   createTestGateway,
   inferenceClientOptions,
-  verifyDeploymentOptions,
   model,
+  verifyDeploymentOptions,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 
@@ -242,6 +243,64 @@ test('verifyDeployment selects an ephemeral key without sending a prompt', async
     fetch.mockRestore();
   }
 });
+
+test('standalone Chat uses the verified ephemeral key mode', async () => {
+  const { options, request, pins, fetch } = await ephemeralChat(
+    false,
+    false,
+    () => new Response(null, { status: 409 }),
+  );
+  try {
+    const { modelKey } = await verifyDeployment(model, options);
+    expect(modelKey?.keyMode).toBe('ephemeral');
+    await expect(
+      createChatCompletion(request, {
+        baseUrl: options.baseUrl,
+        apiKey: 'test',
+        modelKey,
+        e2ee: true,
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(pins).toEqual([modelKey?.publicKey]);
+  } finally {
+    fetch.mockRestore();
+  }
+});
+
+test.each([false, true])(
+  'key rotation respects the retry veto (%s)',
+  async (veto) => {
+    const { client, request, pins, fetch } = await ephemeralChat(
+      false,
+      false,
+      () =>
+        Response.json(
+          { error: { code: 'stale_model_key' } },
+          {
+            status: 409,
+            headers: veto
+              ? { 'x-should-retry': 'false' }
+              : { 'retry-after-ms': '1' },
+          },
+        ),
+    );
+    try {
+      await expect(
+        client.chat.completions.create(request, { maxRetries: 1 }),
+      ).rejects.toMatchObject({ status: 409 });
+      if (veto) {
+        expect(pins).toHaveLength(1);
+        await expect(
+          client.chat.completions.create(request),
+        ).rejects.toMatchObject({ status: 409 });
+      }
+      expect(pins).toHaveLength(2);
+      expect(pins[1]).not.toBe(pins[0]);
+    } finally {
+      fetch.mockRestore();
+    }
+  },
+);
 
 test.each(
   fixture.recovery.flatMap((testCase) =>

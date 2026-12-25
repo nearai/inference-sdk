@@ -1,13 +1,35 @@
-use crate::{utils::decode_hex, utils::errors::protocol, SigningAlgo, VerificationError};
+use crate::{
+    utils::decode_hex, utils::errors::input, utils::errors::protocol, ApiError, ModelKeyMode,
+    SigningAlgo, VerificationError,
+};
 
 /// Public key used to pin a model route and, when enabled, encrypt a request.
 #[derive(Clone, Debug)]
 pub struct ModelKey {
     pub signing_algo: SigningAlgo,
     pub public_key: String,
+    /// Deployment verification sets the mode. Use None for a manually supplied key of unspecified scope.
+    pub key_mode: Option<ModelKeyMode>,
 }
 
 impl ModelKey {
+    pub(super) fn resolve_mode(
+        &self,
+        requested: Option<ModelKeyMode>,
+    ) -> Result<Option<ModelKeyMode>, ApiError> {
+        if self.key_mode.zip(requested).is_some_and(|(a, b)| a != b) {
+            return Err(input("model_key_mode", "conflicts with selected model key"));
+        }
+        Ok(self.key_mode.or(requested))
+    }
+
+    pub(crate) fn matches_report(&self, model: &crate::VerifiedModelAttestation) -> bool {
+        let ephemeral = self.key_mode == Some(ModelKeyMode::Ephemeral);
+        model.evidence.signer.signing_algo == self.signing_algo
+            && model.signing_public_key.as_ref() == Some(&self.public_key)
+            && model.report.key_mode.as_deref() == ephemeral.then_some("ephemeral")
+    }
+
     pub(super) fn canonical(mut self) -> Result<Self, VerificationError> {
         let public = canonical_public_key(self.signing_algo, &self.public_key)?;
         self.public_key = hex::encode(if self.signing_algo == SigningAlgo::Ecdsa {

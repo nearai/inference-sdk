@@ -16,7 +16,7 @@ from ..hardware.nvidia import (
     decode_nvidia_payload_nonce,
     local_gpu_verifier,
 )
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import CLASSICAL_ALGORITHMS, SigningAlgo
 from ..types.attestation_model import ModelAttestation
 from ..types.collateral import ModelCollateral
 from ..types.verification import (
@@ -176,17 +176,13 @@ def verify_ephemeral_model_report_data(
     signing_algo: SigningAlgo = 'ed25519',
 ) -> None:
     verify_quote_report_data_nonce(report_data, nonce)
-    if signing_algo not in ('ed25519', 'ecdsa'):
+    if signing_algo not in CLASSICAL_ALGORITHMS:
         raise verification_failure('binding.model_public_key_mismatch')
     key = hex_to_bytes(public_key, 'attestation.signing_public_key')
     model_bytes = model.encode('utf-8')
     if len(key) != (64 if signing_algo == 'ecdsa' else 32):
         raise verification_failure('binding.model_public_key_mismatch')
-    domain = (
-        b'nearai-ephemeral-ecdsa-model-key-v1\0'
-        if signing_algo == 'ecdsa'
-        else b'nearai-ephemeral-ed25519-model-key-v1\0'
-    )
+    domain = f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
     binding = sha256(
         domain + key + len(model_bytes).to_bytes(4, 'big') + model_bytes + b'\0'
     ).digest()

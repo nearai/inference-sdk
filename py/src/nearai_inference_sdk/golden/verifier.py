@@ -6,7 +6,7 @@ import asyncio
 import math
 from collections.abc import Awaitable, Sequence
 from time import monotonic
-from typing import Protocol
+from typing import Literal, Protocol
 
 from ..types.golden_measurements import GoldenMeasurementsResult
 from ..types.verification import VerifiedGatewayAttestation, VerifiedModelAttestation
@@ -136,23 +136,25 @@ async def run_golden_verifier(
     return result
 
 
-def is_golden_mismatch(error: BaseException) -> bool:
-    return (
-        isinstance(error, VerificationError)
-        and error.failure.code == 'policy.golden_measurements'
-        and (error.failure.details or {}).get('reason')
-        in (
-            'keys',
-            'os_image',
-            'shape',
-            'image',
-            'instance_binding',
-            'compose_file',
-            'missing_manager',
-            'unsupported_snp_manager',
-            'invalid_evidence',
-        )
-    )
+_REFRESH_INPUTS = {
+    'keys': ('catalog', 'attestations'),
+    'os_image': ('catalog', 'attestations'),
+    'shape': ('catalog', 'attestations'),
+    'image': ('catalog', 'attestations'),
+    'compose_file': ('catalog', 'attestations'),
+    'instance_binding': ('attestations',),
+    'missing_manager': ('attestations',),
+    'invalid_evidence': ('attestations',),
+}
+
+
+def can_refresh(
+    error: VerificationError, source: Literal['catalog', 'attestations']
+) -> bool:
+    if error.failure.code != 'policy.golden_measurements':
+        return False
+    reason = (error.failure.details or {}).get('reason')
+    return isinstance(reason, str) and source in _REFRESH_INPUTS.get(reason, ())
 
 
 class _DefaultGoldenMeasurementsVerifier:
@@ -225,7 +227,7 @@ class _DefaultGoldenMeasurementsVerifier:
         try:
             return await current.match(gateway, models)
         except VerificationError as exc:
-            if is_retry or not cached or not is_golden_mismatch(exc):
+            if is_retry or not cached or not can_refresh(exc, 'catalog'):
                 raise
         fresh, _ = await self._get_catalog(True)
         return await fresh.match(gateway, models)

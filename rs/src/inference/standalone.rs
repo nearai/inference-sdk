@@ -238,11 +238,18 @@ impl RoutingOptions {
         receipt: Option<&ResponseReceipt>,
     ) -> Result<Inference, InferenceError> {
         let base_url = crate::cloud_api::parse_base_url(&connection.base_url)?.to_string();
-        options::validate_key_mode(self.e2ee, self.e2ee_version, self.model_key_mode)?;
-        if self.e2ee && self.model_key.is_none() {
+        let mut model_key = self.model_key;
+        let model_key_mode = if let Some(key) = &mut model_key {
+            key.key_mode = key.resolve_mode(self.model_key_mode)?;
+            key.key_mode
+        } else {
+            self.model_key_mode
+        };
+        options::validate_key_mode(self.e2ee, self.e2ee_version, model_key_mode)?;
+        if self.e2ee && model_key.is_none() {
             return Err(input("model_key", "E2EE requires an explicit model key").into());
         }
-        let model_key = self.model_key.map(ModelKey::canonical).transpose()?;
+        let model_key = model_key.map(ModelKey::canonical).transpose()?;
         options::apply_auth(&mut connection.headers, connection.api_key.as_deref())?;
         let transport = match (self.ohttp_client, connection.http_client) {
             (Some(ohttp), _) => Transport::Ohttp(ohttp),
@@ -258,7 +265,7 @@ impl RoutingOptions {
                 max_retries: connection.max_retries,
                 e2ee: self.e2ee,
                 e2ee_version: self.e2ee_version,
-                model_key_mode: self.model_key_mode,
+                model_key_mode,
                 ohttp: matches!(transport, Transport::Ohttp(_)),
                 route: Route::Standalone {
                     transport,

@@ -54,7 +54,7 @@ func TestE2EEV3RichContentParts(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cipher, err := encryptText("answer", ModelKey{algo, key.public})
+			cipher, err := encryptText("answer", ModelKey{SigningAlgo: algo, PublicKey: key.public})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -143,7 +143,7 @@ func TestE2EEV3Vectors(t *testing.T) {
 				}
 			}
 
-			invalidBytes, err := encryptText("[NaN]", ModelKey{v.Algo, v.ModelPublic})
+			invalidBytes, err := encryptText("[NaN]", ModelKey{SigningAlgo: v.Algo, PublicKey: v.ModelPublic})
 			if err != nil {
 				t.Fatal(err)
 			}

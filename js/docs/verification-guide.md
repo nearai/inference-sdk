@@ -51,6 +51,10 @@ for (const report of result.models) {
 }
 ```
 
+Intel reports the TCB status returned by its verifier. On AMD, `UpToDate` is a
+compatibility value. The built-in SNP verifier checks a minimum firmware
+baseline. A custom AMD verifier defines its own checks.
+
 `models` is empty for Gateway-only verification. Each client caches
 deployments per model for one hour. Set `attestationCacheTimeToLiveMs: 0`
 to disable reuse. For [standalone inference](./api-reference.md#standalone-inference),

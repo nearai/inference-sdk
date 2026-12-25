@@ -86,6 +86,7 @@ async fn standalone_retries_keep_the_supplied_ephemeral_key() {
             ..Default::default()
         },
         model_key: Some(ModelKey {
+            key_mode: None,
             signing_algo: SigningAlgo::Ed25519,
             public_key: public_key.clone(),
         }),
@@ -143,6 +144,44 @@ async fn reuses_candidates_and_preserves_gateway_limits() {
         }
         let keys = pins(&server).await;
         assert_eq!(keys[0] != keys[1], case.rotate, "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn stale_key_retires_even_when_the_gateway_forbids_replay() {
+    for forbid_replay in [true, false] {
+        let (server, fixture, client) = replicas().await;
+        let mut rejection = ResponseTemplate::new(409)
+            .insert_header("retry-after-ms", "1")
+            .set_body_json(json!({"error":{"code":"stale_model_key"}}));
+        if forbid_replay {
+            rejection = rejection.insert_header("x-should-retry", "false");
+        }
+        Mock::given(path(CHAT))
+            .respond_with(rejection)
+            .with_priority(1)
+            .up_to_n_times(1)
+            .mount(&server)
+            .await;
+        Mock::given(path(CHAT))
+            .respond_with(ResponseTemplate::new(400))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        let client = client.with_max_retries(1);
+        let send = || client.send(client.chat_request(body()).unwrap());
+        let first = send().await.unwrap();
+        if forbid_replay {
+            assert_eq!(first.status, 409);
+            assert_eq!(pins(&server).await.len(), 1);
+            assert_eq!(send().await.unwrap().status, 400);
+        } else {
+            assert_eq!(first.status, 400);
+        }
+        let keys = pins(&server).await;
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
     }
 }
 

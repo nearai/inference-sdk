@@ -34,6 +34,10 @@ func (x *exchange) captureCompletion(res *http.Response) (*http.Response, error)
 			return nil, detail("e2ee.decryption_failed", "field", "content_type")
 		}
 	}
+	if expected, ok := x.input.original.Context().Value(expectStream{}).(bool); ok && expected != stream {
+		res.Body.Close()
+		return nil, failure("api.invalid_response", nil)
+	}
 	if stream {
 		res.Body = x.captureStream(res.Body)
 		removeBodyHeaders(res.Header)

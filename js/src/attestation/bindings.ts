@@ -1,9 +1,10 @@
 import { Buffer } from 'buffer';
+import { signingAddressBytes } from '../algorithms';
+import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import type {
   AttestationEvidence,
   SigningIdentity,
 } from '../types/attestation-common';
-import { decodeNvidiaPayloadNonce } from '../boundaries/nvidia';
 import {
   hexToBuffer,
   requireByteLength,
@@ -300,7 +301,7 @@ export function verifySigner(
   const { signingAlgo, signingAddress } = signer;
   requireByteLength({
     value: signingAddress,
-    byteLength: signingAlgo === 'ecdsa' ? 20 : 32,
+    byteLength: signingAddressBytes[signingAlgo],
     label: 'attestation.signer.signingAddress',
   });
   return {

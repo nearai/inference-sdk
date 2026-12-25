@@ -1,13 +1,13 @@
 import { runDeploymentPolicy } from '../attestation/deployment';
-import { legacyDeployment } from '../compat/verifiers';
 import { verifyModel } from '../attestation/model';
-import type { DeploymentConfig } from '../inference/options';
 import { getModelAttestations } from '../cloud-api/attestation';
 import type { CloudApiConnection } from '../cloud-api/connection';
 import {
   getModelAttestationCapabilities,
   supportsNearModelAttestation,
 } from '../cloud-api/metadata';
+import { legacyDeployment } from '../compat/verifiers';
+import type { DeploymentConfig } from '../inference/options';
 import type { VerifiedModelAttestation } from '../types/verification';
 import { VerificationError } from '../utils/errors';
 
@@ -74,6 +74,7 @@ export function selectCandidate(candidates: Candidate[], ephemeral: boolean) {
     selected,
     ephemeral,
     modelKey: {
+      keyMode: ephemeral ? ('ephemeral' as const) : ('standard' as const),
       signingAlgo: selected.signer.signingAlgo,
       publicKey: selected.signingPublicKey,
     },
@@ -95,5 +96,10 @@ export function routeFor(
       model.signer.signingAlgo === config.signingAlgo &&
       model.signingPublicKey !== undefined,
   );
+  if (
+    !eligible.length &&
+    models.some((model) => model.signer.signingAlgo === config.signingAlgo)
+  )
+    return undefined;
   return selectCandidate(eligible, config.modelKeyMode === 'ephemeral');
 }

@@ -258,10 +258,7 @@ fn validate_api_signing_identity(
     signing_address: &str,
     path: &str,
 ) -> Result<(), ApiError> {
-    let expected = match signing_algo {
-        SigningAlgo::Ecdsa => 20,
-        SigningAlgo::Ed25519 => 32,
-    };
+    let expected = signing_algo.address_len();
     require_hex_length(signing_address, expected).map_err(|_| ApiError::InvalidResponse {
         path: path.to_owned(),
         expected: format!("a {expected}-byte hexadecimal signing address"),

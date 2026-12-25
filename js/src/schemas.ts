@@ -1,8 +1,9 @@
 import * as v from 'valibot';
+import { classicalAlgorithms } from './algorithms';
 import type { ComposeManagerAction } from './types/compose-manager';
 
 /** Values accepted at external HTTP, adapter, and signed-byte boundaries. */
-const SigningAlgoValues = ['ecdsa', 'ed25519'] as const;
+const SigningAlgoValues = classicalAlgorithms;
 const CompletionSignatureKindValues = ['provider_tee', 'gateway'] as const;
 const TcbStatusValues = [
   'UpToDate',

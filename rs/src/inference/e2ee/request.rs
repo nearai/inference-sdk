@@ -58,8 +58,9 @@ pub(crate) fn prepare_decoded_request(
     resolved: &'static str,
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeRequest, InferenceError> {
+    let ephemeral = model.resolve_mode(key_mode)? == Some(crate::ModelKeyMode::Ephemeral);
     if version == E2eeVersion::V3 {
-        if key_mode.is_some() || resolved != "/v1/chat/completions" {
+        if ephemeral || resolved != "/v1/chat/completions" {
             return Err(crate::utils::errors::input(
                 "key_mode",
                 "v3 requires Chat with the default model key",
@@ -70,7 +71,7 @@ pub(crate) fn prepare_decoded_request(
     }
 
     let mut canonical_model = model.clone();
-    if key_mode.is_some() {
+    if ephemeral {
         if resolved != "/v1/chat/completions" {
             return Err(ApiError::InvalidInput {
                 field: "endpoint_path".into(),
@@ -85,7 +86,7 @@ pub(crate) fn prepare_decoded_request(
     }
 
     let mut prepared = v4::prepare_decoded_v4(request, decoded, &canonical_model, resolved)?;
-    if key_mode.is_some() {
+    if ephemeral {
         prepared.request.headers_mut().insert(
             "x-key-mode",
             reqwest::header::HeaderValue::from_static("ephemeral"),

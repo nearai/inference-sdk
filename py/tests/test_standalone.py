@@ -105,7 +105,7 @@ async def test_explicit_encryption_transport_and_signature_lookup(
         'Bearer preflight-key',
     ]
     assert deployment.model_key == ModelKey(
-        signing_algo='ed25519', public_key=gateway.public_key
+        signing_algo='ed25519', public_key=gateway.public_key, key_mode='standard'
     )
     assert deployment.ohttp_key_config == gateway.ohttp_gateway.key_config
     receipt = create_response_receipt()
@@ -303,7 +303,6 @@ async def test_standalone_ephemeral_chat_requires_a_model_signature_after_retry(
         messages=MESSAGES,
         options=ChatCompletionOptions(
             model_key=deployment.model_key,
-            model_key_mode='ephemeral',
             e2ee=True,
             receipt=receipt,
             max_retries=1,
@@ -311,6 +310,11 @@ async def test_standalone_ephemeral_chat_requires_a_model_signature_after_retry(
     )
     assert result.id == 'chat-1'
     assert len(gateway.completion_requests) == 2
+    assert all(
+        req.headers['x-key-mode'] == 'ephemeral'
+        and req.headers['x-model-pub-key'] == gateway.public_key
+        for req in gateway.completion_requests
+    )
     assert gateway.gateway_requests == 1
     verification = verify_response(
         receipt, gateway=deployment.gateway, models=deployment.models
@@ -675,3 +679,76 @@ async def test_standalone_deployment_policies_only_apply_to_preflight(
     )
     assert checked == expected
     assert len(gateway.completion_requests) == 1
+
+
+@pytest.mark.parametrize('stream', [True, False])
+@pytest.mark.parametrize(
+    ('create', 'settings', 'body'),
+    [
+        (create_chat_completion, ChatCompletionOptions, {'messages': MESSAGES}),
+        (create_response, ResponseOptions, {'input': 'hello'}),
+        (create_message, MessageOptions, {'messages': MESSAGES, 'max_tokens': 16}),
+    ],
+)
+async def test_unexpected_sse_or_json_is_closed_before_capture(
+    stream, create, settings, body
+):
+    import anthropic
+
+    receipt = create_response_receipt()
+    response = httpx.Response(
+        200,
+        headers={'content-type': 'application/json' if stream else 'text/event-stream'},
+        stream=httpx.ByteStream(b'{"id":"unexpected"}'),
+    )
+    send = AsyncMock(return_value=response)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        with pytest.raises((ApiError, anthropic.APIConnectionError)) as error:
+            await create(
+                model=MODEL,
+                stream=stream,
+                options=settings(http_client=http, receipt=receipt, max_retries=1),
+                **body,
+            )
+        failure = (
+            error.value if isinstance(error.value, ApiError) else error.value.__cause__
+        )
+        assert failure.failure.code == 'api.invalid_response'
+    assert response.is_closed
+    send.assert_awaited_once()
+    with pytest.raises(ApiError, match='api.completion_not_found'):
+        _ = receipt.id
+
+
+async def test_key_mode_is_preserved_in_manual_preparation_and_conflicts_fail_before_send():
+    from nearai_inference_sdk import prepare_e2ee_v4_request
+
+    key = ModelKey(
+        signing_algo='ed25519', public_key=Gateway().public_key, key_mode='ephemeral'
+    )
+    request = httpx.Request(
+        'POST',
+        BASE_URL + 'chat/completions',
+        json={'model': MODEL, 'messages': MESSAGES},
+    )
+    prepared = await prepare_e2ee_v4_request(request, key)
+    assert prepared.request.headers['x-key-mode'] == 'ephemeral'
+    standard = replace(key, key_mode='standard')
+    with pytest.raises(ApiError, match='api.invalid_input'):
+        await prepare_e2ee_v4_request(request, standard, key_mode='ephemeral')
+    send = AsyncMock()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as http:
+        for options in [
+            ChatCompletionOptions(model_key=key, http_client=http),
+            ChatCompletionOptions(
+                model_key=standard,
+                model_key_mode='ephemeral',
+                e2ee=True,
+                http_client=http,
+            ),
+        ]:
+            with pytest.raises(ApiError, match='api.invalid_input'):
+                await create_chat_completion(
+                    model=MODEL, messages=MESSAGES, options=options
+                )
+        send.assert_not_called()

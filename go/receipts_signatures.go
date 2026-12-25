@@ -65,28 +65,28 @@ func verifyResponse(sig CompletionSignature, text string, signer SigningIdentity
 	if sig.SignedText != text {
 		return &Error{Code: "signature.payload_mismatch", Details: map[string]any{"source": "signed_payload", "reason": "text_mismatch"}}
 	}
-	keySize, signatureSize := ed25519.PublicKeySize, ed25519.SignatureSize
-	switch sig.Signer.SigningAlgo {
-	case Ed25519:
-	case ECDSA:
-		keySize, signatureSize = 20, 65
-	default:
+	keySize := sig.Signer.SigningAlgo.addressSize()
+	if keySize == 0 {
 		return failure("input.invalid", nil)
 	}
 	key, err := receiptHex(sig.Signer.SigningAddress, "signer.signingAddress", keySize)
 	if err != nil {
 		return err
 	}
-	raw, err := receiptHex(sig.Signature, "signature", signatureSize)
-	if err != nil {
-		return err
-	}
 	switch sig.Signer.SigningAlgo {
 	case Ed25519:
+		raw, err := receiptHex(sig.Signature, "signature", ed25519.SignatureSize)
+		if err != nil {
+			return err
+		}
 		if !ed25519.Verify(key, []byte(text), raw) {
 			return failure("signature.invalid", nil)
 		}
 	case ECDSA:
+		raw, err := receiptHex(sig.Signature, "signature", 65)
+		if err != nil {
+			return err
+		}
 		var rec byte
 		switch v := raw[64]; {
 		case v <= 1:
@@ -104,6 +104,8 @@ func verifyResponse(sig CompletionSignature, text string, signer SigningIdentity
 		if err != nil || !bytes.Equal(keccak(pub.SerializeUncompressed()[1:])[12:], key) {
 			return failure("signature.invalid", err)
 		}
+	default:
+		return failure("input.invalid", nil)
 	}
 	if sig.Signer.SigningAlgo != signer.SigningAlgo || !sameHex(sig.Signer.SigningAddress, signer.SigningAddress) {
 		return failure("signature.signer_mismatch", nil)

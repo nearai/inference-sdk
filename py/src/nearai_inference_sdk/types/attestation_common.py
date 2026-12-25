@@ -5,7 +5,21 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-SigningAlgo = Literal['ecdsa', 'ed25519']
+ClassicalSigningAlgo = Literal['ecdsa', 'ed25519']
+SigningAlgo = ClassicalSigningAlgo
+CLASSICAL_ALGORITHMS = get_args(ClassicalSigningAlgo)
+
+
+def signing_address_size(algorithm: SigningAlgo) -> int:
+    match algorithm:
+        case 'ecdsa':
+            return 20
+        case 'ed25519':
+            return 32
+        case _:
+            raise ValueError('Unsupported signing algorithm')
+
+
 TcbStatus = Literal[
     'UpToDate',
     'SWHardeningNeeded',

@@ -51,6 +51,8 @@ func main() {
 		return
 	}
 
+	// This unpinned request verifies the response signer independently.
+	// Checking the candidate reports above does not select a serving replica.
 	options.APIKey = apiKey
 	receipt, signature, err := fetchResponseMaterials(ctx, model, options, gateway.Signer.SigningAlgo)
 	if err != nil {

@@ -1,17 +1,18 @@
+import { Buffer } from 'buffer';
+import { computeAddress } from 'ethers';
+import { type ClassicalSigningAlgo, classicalKeys } from '../algorithms';
+import { legacyDeployment } from '../compat/verifiers';
+import { verifyNvidiaPayload } from '../hardware/nvidia';
+import type { SigningIdentity } from '../types/attestation-common';
 import type { ModelAttestation } from '../types/attestation-model';
 import type {
-  ModelClientBinding,
   GpuEvidenceStatus,
+  ModelClientBinding,
   VerifiedModelAttestation,
   VerifyModelAttestationParams,
 } from '../types/verification';
-import { Buffer } from 'buffer';
-import { computeAddress } from 'ethers';
-import { type DefaultVerifiers, resolveModelChecks } from './verifiers';
-import type { SigningIdentity } from '../types/attestation-common';
 import { hexToBuffer, sha256, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
-import { verifyNvidiaPayload } from '../hardware/nvidia';
 import {
   verifyGpuNonce,
   verifyQuoteReportDataNonce,
@@ -20,10 +21,10 @@ import {
   verifySigner,
 } from './bindings';
 import { verifyNativeTdx } from './cpu';
+import { requireHardwarePolicy, runDeploymentPolicy } from './deployment';
 import { verifyDstack } from './dstack';
 import { verifyComposeManagerAttestation } from './manager';
-import { legacyDeployment } from '../compat/verifiers';
-import { requireHardwarePolicy, runDeploymentPolicy } from './deployment';
+import { type DefaultVerifiers, resolveModelChecks } from './verifiers';
 
 type DstackModelAttestation = Omit<
   ModelAttestation,
@@ -151,7 +152,7 @@ export async function verifyEphemeralModelReportData(
   nonce: string,
   publicKey: string,
   model: string,
-  signingAlgo: 'ed25519' | 'ecdsa' = 'ed25519',
+  signingAlgo: ClassicalSigningAlgo = 'ed25519',
 ): Promise<void> {
   const reportData = verifyQuoteReportDataNonce({
     reportData: evidence,
@@ -163,16 +164,12 @@ export async function verifyEphemeralModelReportData(
   const modelBytes = utf8(model);
   const length = Buffer.alloc(4);
   length.writeUInt32BE(modelBytes.length);
-  if (key.length !== (signingAlgo === 'ecdsa' ? 64 : 32))
+  if (key.length !== classicalKeys[signingAlgo].publicKeyBytes)
     throw modelKeyBindingMismatch();
 
   const digest = await sha256(
     Buffer.concat([
-      utf8(
-        signingAlgo === 'ecdsa'
-          ? 'nearai-ephemeral-ecdsa-model-key-v1\0'
-          : 'nearai-ephemeral-ed25519-model-key-v1\0',
-      ),
+      utf8(`nearai-ephemeral-${signingAlgo}-model-key-v1\0`),
       key,
       length,
       modelBytes,

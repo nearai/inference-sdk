@@ -147,8 +147,9 @@ async with InferenceClient(api_key, e2ee=True) as client:
     print([len(item.embedding) for item in result.data])
 ```
 
-Without an ID the vectors remain available. Reject the batch if you require
-a signed result. For a [standalone batch](./api-reference.md#standalone-inference),
+An embedding ID enables signature lookup. The service may have no signature
+for that ID. Require a successful verification before using the vectors if
+your application needs signed results. For a [standalone batch](./api-reference.md#standalone-inference),
 use `create_embedding` with a fresh receipt and the verified key for the embedding model.
 [Client example](../../examples/example-py/embeddings.py) · [OpenAI example](../../examples/example-py/embeddings_with_openai_sdk.py)
 
@@ -211,9 +212,13 @@ A Gateway policy runs before model lookup. A model policy runs for each
 verified report and receives the model ID you requested. Both callbacks
 can be synchronous or asynchronous. Raise an exception to reject a deployment.
 
-For example, require a specific Gateway App ID and accept only model
-deployments with up-to-date TCB status, GPU evidence and a verified
-Compose Manager.
+For example, require a specific Gateway App ID, GPU evidence and a verified
+Compose Manager. The example also requires an Intel TCB status of `UpToDate`.
+
+Intel verification returns the evaluated TCB status and advisory IDs. For
+AMD SEV-SNP, `UpToDate` and an empty advisory list are compatibility values.
+The built-in SNP verifier checks a minimum firmware baseline. Custom SNP
+verifiers must enforce their own requirements.
 
 ```python
 from nearai_inference_sdk import (

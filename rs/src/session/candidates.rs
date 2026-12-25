@@ -32,7 +32,12 @@ pub(super) fn route_for(
     let selected = select_model_index(models, options, &[], |count| {
         rand::thread_rng().gen_range(0..count)
     });
-    if selected.is_none() {
+    // Messages still requires evidence for the requested algorithm, but never pins a route.
+    if selected.is_none()
+        && !models
+            .iter()
+            .any(|m| m.evidence.signer.signing_algo == options.signing_algo)
+    {
         return Err(protocol(
             "e2ee.model_public_key_required",
             "no matching verified model public key",

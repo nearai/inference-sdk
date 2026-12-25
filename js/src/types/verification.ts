@@ -1,11 +1,11 @@
-import type { ModelCollateral, GatewayCollateral } from './collateral';
 import type { Buffer } from 'buffer';
+import type { SigningIdentity } from './attestation-common';
 import type { GatewayAttestation } from './attestation-gateway';
 import type { ModelAttestation } from './attestation-model';
 import type { CompletionSignature } from './chat';
-import type { SigningIdentity } from './attestation-common';
-import type { Awaitable } from './shared';
+import type { GatewayCollateral, ModelCollateral } from './collateral';
 import type { VerifiedComposeManagerAttestation } from './compose-manager';
+import type { Awaitable } from './shared';
 
 export type TcbStatus =
   | 'UpToDate'
@@ -197,7 +197,7 @@ export type VerifiedAttestationEvidence = {
   bootMeasurements?: TdxBootMeasurements;
   /** Verified signer that a later response signature must match. */
   readonly signer: Readonly<SigningIdentity>;
-  /** CPU TCB status accepted under the applied policy. */
+  /** Intel TCB status. AMD uses UpToDate for compatibility. */
   readonly tcbStatus: TcbStatus;
   readonly advisoryIds: readonly string[];
   /** Deployment measurements authenticated by hardware evidence. */

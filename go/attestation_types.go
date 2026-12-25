@@ -12,6 +12,17 @@ const (
 	ECDSA   SigningAlgo = "ecdsa"
 )
 
+func (a SigningAlgo) addressSize() int {
+	switch a {
+	case Ed25519:
+		return 32
+	case ECDSA:
+		return 20
+	default:
+		return 0
+	}
+}
+
 type SigningIdentity struct {
 	SigningAlgo    SigningAlgo `json:"signingAlgo"`
 	SigningAddress string      `json:"signingAddress"`
@@ -86,6 +97,8 @@ type GatewayVerificationPolicy struct {
 
 // ModelVerificationPolicy specifies which model evidence a caller accepts.
 type ModelVerificationPolicy struct {
+	// Intel reports use the verifier's TCB status. AMD SEV-SNP reports
+	// use "UpToDate" for compatibility after successful verification.
 	AcceptedTCBStatuses []string
 	RequireGPUEvidence  bool
 	// Deployment receives the requested model ID for each verified report.
@@ -110,7 +123,8 @@ type SNPReportVerificationResult struct {
 	Measurement []byte // 48 bytes
 }
 
-// AMDCPUVerifier authenticates an AMD SEV-SNP report.
+// AMDCPUVerifier authenticates an AMD SEV-SNP report. Custom verifiers
+// must enforce their own minimum firmware baseline.
 type AMDCPUVerifier func(context.Context, SNPReportEvidence) (SNPReportVerificationResult, error)
 
 // NVIDIAGPUVerifier authenticates the NVIDIA evidence payload.
@@ -162,8 +176,10 @@ type ModelVerificationOptions struct {
 type VerifiedAttestation struct {
 	BootMeasurements TDXBootMeasurements
 	// Report is the original decoded attestation for read-only inspection.
-	Report                Attestation
-	Signer                SigningIdentity
+	Report Attestation
+	Signer SigningIdentity
+	// TCBStatus and AdvisoryIDs are Intel verifier results. For AMD SEV-SNP
+	// they are mapped to "UpToDate" and an empty advisory list.
 	TCBStatus             string
 	AdvisoryIDs           []string
 	Deployment            MeasuredDeployment

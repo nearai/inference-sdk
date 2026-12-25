@@ -181,7 +181,10 @@ disable the corresponding reuse or retention.
 `signing_algo`, `ohttp`, `gateway_verification`, `model_verification`,
 `golden_measurements`, `model_key_mode` and `force_refresh`. Public checks
 need no API key. Set `model_key_mode: Some(ModelKeyMode::Ephemeral)` to require
-a verified process key. Configure encryption on the inference call.
+a verified process key. The selected `ModelKey` retains `key_mode` for
+standalone inference and low-level preparation. Pass it with `e2ee: true`
+to encrypt. A manually constructed key with `key_mode: None` can take an
+explicit mode from the request. Conflicting modes fail before sending.
 
 `AttestationVerificationResult` includes `gateway`, `models`, `verified_at`
 in Unix milliseconds and optional `golden_measurements`. It also returns

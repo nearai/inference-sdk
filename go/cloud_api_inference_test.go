@@ -1,6 +1,10 @@
 package nearai
 
 import (
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
 	"testing"
 
 	ant "github.com/anthropics/anthropic-sdk-go/v2"
@@ -145,4 +149,53 @@ func TestStandaloneGatewayOnlyEndpointsRejectModelSignatures(t *testing.T) {
 		_, err := VerifyResponse(t.Context(), o.Receipt, verify)
 		requireCode(t, err, "signature.kind_mismatch")
 	})
+}
+
+func TestProviderStreamMismatch(t *testing.T) {
+	for _, wantStream := range []bool{true, false} {
+		for _, endpoint := range []inferenceEndpoint{chatEndpoint, responsesEndpoint, messagesEndpoint} {
+			t.Run(fmt.Sprintf("%s/stream=%t", endpoint.path, wantStream), func(t *testing.T) {
+				sends := 0
+				options := ClientOptions{HTTPClient: &http.Client{Transport: cloudTestTransport(func(r *http.Request) (*http.Response, error) {
+					sends++
+					media, body := "application/json", `{"id":"unexpected"}`
+					if !wantStream {
+						media, body = "text/event-stream", "data: {\"id\":\"unexpected\"}\n\n"
+					}
+					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				})}}
+				receipt := NewResponseReceipt()
+				var err error
+				switch endpoint {
+				case chatEndpoint:
+					o := ChatCompletionOptions{ClientOptions: options, Receipt: receipt, MaxRetries: 1}
+					if wantStream {
+						err = streamStartError(t, NewChatCompletionStreaming(t.Context(), typedChatRequest(), o))
+					} else {
+						_, err = NewChatCompletion(t.Context(), typedChatRequest(), o)
+					}
+				case responsesEndpoint:
+					o := ResponseOptions{ClientOptions: options, Receipt: receipt, MaxRetries: 1}
+					if wantStream {
+						err = streamStartError(t, NewResponseStreaming(t.Context(), responseParams(), o))
+					} else {
+						_, err = NewResponse(t.Context(), responseParams(), o)
+					}
+				case messagesEndpoint:
+					o := MessageOptions{ClientOptions: options, Receipt: receipt, MaxRetries: 1}
+					if wantStream {
+						err = streamStartError(t, NewMessageStreaming(t.Context(), messageParams(), o))
+					} else {
+						_, err = NewMessage(t.Context(), messageParams(), o)
+					}
+				}
+				requireCode(t, err, "api.invalid_response")
+				_, err = receipt.ID()
+				requireCode(t, err, "api.completion_not_found")
+				if sends != 1 {
+					t.Fatalf("sent %d requests", sends)
+				}
+			})
+		}
+	}
 }

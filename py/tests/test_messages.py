@@ -308,7 +308,7 @@ async def test_messages_custom_prefix_and_protocol_headers(monkeypatch):
 
     requests = []
 
-    async def send(self, request):
+    async def send(self, request, *, provider):
         requests.append(request)
         return httpx.Response(
             200,
@@ -502,3 +502,44 @@ async def test_expired_id_can_be_reused_before_cleanup(monkeypatch, streaming):
         await consume()
         await client.verify_response('msg_fixture')
         assert gateway.signature_requests == 2
+
+
+async def test_messages_without_key_do_not_allow_unpinned_chat(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    gateway = MessagesGateway()
+    gateway.metadata = {'providerType': 'vllm', 'attestationSupported': True}
+    original = gateway.handle
+    missing = True
+
+    async def handle(request):
+        result = await original(request)
+        if missing and request.url.params.get('model') == MODEL:
+            value = result.json()
+            del value['model_attestations'][0]['signing_public_key']
+            return httpx.Response(200, json=value)
+        return result
+
+    monkeypatch.setattr(gateway, 'handle', handle)
+    gateway.install(monkeypatch)
+    golden = AsyncMock()
+    async with gateway.client(e2ee=False, golden_measurements=golden) as client:
+        await client.messages.create(model=MODEL, messages=[], max_tokens=128)
+        assert golden.await_args.args[1][0].signing_public_key is None
+        assert 'x-model-pub-key' not in gateway.completion_requests[0].headers
+        with pytest.raises(VerificationError, match='e2ee.model_public_key_required'):
+            await client.verify_deployment(MODEL)
+        chat = lambda: httpx.Request(
+            'POST',
+            BASE_URL + 'chat/completions',
+            json={'model': MODEL, 'messages': [{'role': 'user', 'content': 'Hi'}]},
+        )
+        with pytest.raises(VerificationError, match='e2ee.model_public_key_required'):
+            await client.send(chat())
+        assert len(gateway.completion_requests) == 1
+        missing = False
+        await (await client.send(chat())).aread()
+        assert (
+            gateway.completion_requests[-1].headers['x-model-pub-key']
+            == gateway.public_key
+        )

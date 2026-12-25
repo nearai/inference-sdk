@@ -257,7 +257,7 @@ fn checks_the_signed_schema_before_decoding_v1_fields() {
     ] {
         let err = parse(newer.as_bytes());
         assert_eq!(err.code(), "policy.golden_measurements");
-        assert!(!should_refresh(&err));
+        assert!(!refresh_inputs(&err).catalog);
         assert!(matches!(
             err,
             VerificationError::UnsupportedGoldenSchemaVersion {
@@ -532,10 +532,37 @@ async fn snp_rejects_compose_manager_even_with_matching_instances() {
     snp.evidence.deployment.runtime_measurements.instance_id =
         manager.runtime_measurements.instance_id.clone();
     snp.evidence.deployment.compose_manager = Some(manager);
-    let err = verify_models(&[snp], &GoldenMeasurementsCatalog::fixture())
-        .await
-        .unwrap_err();
-    assert_eq!(err, "unsupported_snp_manager");
+    let verifier = DefaultGoldenMeasurementsVerifier::default();
+    let _initial = verifier
+        .queue_catalog(GoldenMeasurementsCatalog::fixture())
+        .await;
+    verifier.get(false).await.unwrap();
+    let unavailable: Shared<CatalogDownload> = std::future::ready(Err(error("unavailable")))
+        .boxed()
+        .shared();
+    verifier.state.lock().await.pending = unavailable.downgrade();
+    let err = verifier.verify(&gateway("ab"), &[snp]).await.unwrap_err();
+    assert_eq!(reason(err), "unsupported_snp_manager");
+    assert!(unavailable.peek().is_none());
+}
+
+#[test]
+fn refreshes_only_inputs_that_can_change_the_failure() {
+    #[derive(serde::Deserialize)]
+    struct Case<'a> {
+        reason: &'a str,
+        catalog: bool,
+    }
+    let cases: Vec<Case<'static>> =
+        serde_json::from_str(include_str!("../../../test-fixtures/golden-retries.json")).unwrap();
+    for case in cases {
+        assert_eq!(
+            refresh_inputs(&error(case.reason)).catalog,
+            case.catalog,
+            "{}",
+            case.reason
+        );
+    }
 }
 
 #[test]
@@ -740,7 +767,7 @@ async fn empty_models_fail_before_catalog_download_or_custom_verification() {
     ] {
         let error = result.unwrap_err();
         assert_eq!(error.code(), "policy.model_attestation_required");
-        assert!(!should_refresh(&error));
+        assert!(!refresh_inputs(&error).catalog);
     }
     assert!(download.peek().is_none());
 }
@@ -1199,6 +1226,6 @@ async fn a_retriable_material_status_retries_download_but_a_bad_digest_never_doe
         .await
         .unwrap();
     let err = compose::verify_download(&digest(FIRST), &downloaded).unwrap_err();
-    assert!(!should_refresh(&err));
+    assert!(!refresh_inputs(&err).catalog);
     assert_eq!(reason(err), "compose_digest");
 }

@@ -107,7 +107,7 @@ func (o InferenceOptions) validateSessionOptions() error {
 		err.Details["actual"] = string(o.SigningAlgo)
 		return err
 	}
-	if o.SigningAlgo != Ed25519 && o.SigningAlgo != ECDSA {
+	if o.SigningAlgo.addressSize() == 0 {
 		err := invalidOption("SigningAlgo", "unsupported_value")
 		err.Details["expected"] = "ed25519 or ecdsa"
 		return err

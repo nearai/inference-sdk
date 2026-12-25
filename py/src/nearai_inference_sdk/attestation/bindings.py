@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from ..types.attestation_common import AttestationEvidence, SigningIdentity
+from ..types.attestation_common import (
+    AttestationEvidence,
+    SigningIdentity,
+    signing_address_size,
+)
 from ..utils.common import hex_to_bytes, require_byte_length, sha256, trim_hex_prefix
 from ..utils.errors import VerificationError, verification_failure
 
@@ -27,7 +31,7 @@ def verify_signer(attestation: AttestationEvidence, nonce: str) -> SigningIdenti
     signer = attestation.signer
     require_byte_length(
         signer.signing_address,
-        20 if signer.signing_algo == 'ecdsa' else 32,
+        signing_address_size(signer.signing_algo),
         'attestation.signer.signing_address',
     )
     return signer

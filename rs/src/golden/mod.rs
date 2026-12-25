@@ -222,7 +222,7 @@ impl GoldenMeasurementsVerifier for DefaultGoldenMeasurementsVerifier {
             CatalogSource::Online { .. } => ComposeSource::Online,
         };
         match catalog.match_reports(gateway, models, source).await {
-            Err(e) if cached && !options.is_retry() && should_refresh(&e) => {
+            Err(e) if cached && !options.is_retry() && refresh_inputs(&e).catalog => {
                 let (fresh, _) = self.get(true).await?;
                 fresh
                     .match_reports(gateway, models, ComposeSource::Online)
@@ -233,21 +233,27 @@ impl GoldenMeasurementsVerifier for DefaultGoldenMeasurementsVerifier {
     }
 }
 
-pub(crate) fn should_refresh(error: &VerificationError) -> bool {
-    matches!(
-        error,
-        VerificationError::GoldenMeasurements {
-            reason: "keys"
-                | "os_image"
-                | "shape"
-                | "image"
-                | "instance_binding"
-                | "compose_file"
-                | "missing_manager"
-                | "unsupported_snp_manager"
-                | "invalid_evidence"
-        }
-    )
+#[derive(Default)]
+pub(crate) struct RefreshInputs {
+    catalog: bool,
+    pub(crate) attestations: bool,
+}
+
+pub(crate) fn refresh_inputs(error: &VerificationError) -> RefreshInputs {
+    let VerificationError::GoldenMeasurements { reason } = error else {
+        return RefreshInputs::default();
+    };
+    match *reason {
+        "keys" | "os_image" | "shape" | "image" | "compose_file" => RefreshInputs {
+            catalog: true,
+            attestations: true,
+        },
+        "instance_binding" | "missing_manager" | "invalid_evidence" => RefreshInputs {
+            catalog: false,
+            attestations: true,
+        },
+        _ => RefreshInputs::default(),
+    }
 }
 
 impl DefaultGoldenMeasurementsVerifier {

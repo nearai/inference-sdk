@@ -200,7 +200,9 @@ when using E2EE. Re-encoding decoded JSON can change those bytes.
   remains. It selects a verified replica at random and requires a model
   signature. If the service rejects the key, the next attempt uses another
   verified key or refreshes the reports. An ordinary rate limit keeps the
-  same key. Standalone retries keep the supplied key. If a standalone call
+  same key. A server response with `x-should-retry: false` prevents replay
+  even if the client retires the key for the next call. Standalone retries
+  keep the supplied key. If a standalone call
   returns `ApiError::StaleModelKey` (HTTP 409), run a new deployment check
   to select a replacement.
 - **OHTTP** encapsulates the inference exchange to the Gateway. Set
@@ -219,9 +221,13 @@ when using E2EE. Re-encoding decoded JSON can change those bytes.
 ## Deployment policies
 
 The default Intel policy accepts `UpToDate`, `OutOfDate` and
-`TdRelaunchAdvised`. GPU evidence is verified whenever present. To require
-an up-to-date CPU and GPU evidence for every model report, set a model
-policy before constructing the client.
+`TdRelaunchAdvised`. On Intel, `tcb_status` and `advisory_ids` reflect the
+verifier's verdict. On AMD SEV-SNP, `UpToDate` and an empty advisory list
+are compatibility values. The built-in SNP verifier checks a minimum
+firmware baseline. A custom SNP verifier must enforce its own baseline.
+
+GPU evidence is verified whenever present. This policy requires it for
+every model report and accepts only `UpToDate` on Intel.
 
 ```rust
 let mut options = InferenceClientOptions::default();

@@ -35,21 +35,14 @@ func apiSigningAddress(s SigningIdentity, field string) ([]byte, error) {
 	if err != nil {
 		return nil, invalidOption(field, "invalid_hex")
 	}
-	switch s.SigningAlgo {
-	case Ed25519:
-		if len(address) == 32 {
-			return address, nil
-		}
-	case ECDSA:
-		if len(address) == 20 {
-			return address, nil
-		}
-	case "":
+	if s.SigningAlgo == "" {
 		if len(address) == 20 || len(address) == 32 {
 			return address, nil
 		}
-	default:
+	} else if size := s.SigningAlgo.addressSize(); size == 0 {
 		return nil, invalidOption("SigningAlgo", "unsupported_value")
+	} else if len(address) == size {
+		return address, nil
 	}
 	return nil, invalidOption(field, "wrong_length")
 }
@@ -57,7 +50,7 @@ func apiSigningAddress(s SigningIdentity, field string) ([]byte, error) {
 func signingQuery(algo SigningAlgo, address string) (url.Values, error) {
 	q := url.Values{}
 	if algo != "" {
-		if algo != Ed25519 && algo != ECDSA {
+		if algo.addressSize() == 0 {
 			return nil, invalidOption("SigningAlgo", "unsupported_value")
 		}
 		q.Set("signing_algo", string(algo))

@@ -36,7 +36,7 @@ from .e2ee_v4 import (
     decrypt_e2ee_v4_sse,
     encrypt_e2ee_v4_request,
 )
-from .model_key import ModelKey, model_key_pin
+from .model_key import ModelKey, model_key_pin, resolve_key_mode
 
 
 async def decode_inference_request(request: httpx.Request) -> dict[str, Any]:
@@ -79,7 +79,7 @@ async def prepare_e2ee_chat_request(
     request and response bytes separately when verifying a completion signature.
     """
 
-    if key_mode not in (None, 'ephemeral') or (key_mode is not None and version != 4):
+    if version != 4 and resolve_key_mode(model_key, key_mode) is not None:
         raise api_failure(
             'api.invalid_input', {'field': 'key_mode', 'reason': 'unsupported_value'}
         )
@@ -178,10 +178,7 @@ async def prepare_e2ee_v4_request(
                 'actual': request.method,
             },
         )
-    if key_mode not in (None, 'ephemeral'):
-        raise api_failure(
-            'api.invalid_input', {'field': 'key_mode', 'reason': 'unsupported_value'}
-        )
+    key_mode = resolve_key_mode(model_key, key_mode)
     resolved_path = _resolve_v4_endpoint_path(
         endpoint_path if endpoint_path is not None else request.url.path
     )

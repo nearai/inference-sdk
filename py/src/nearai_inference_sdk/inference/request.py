@@ -73,4 +73,10 @@ async def parse_json_request(
             wire.headers['x-model-pub-key'] = model_key.public_key
         return wire, None
 
-    return Operation(parsed['model'], 'completion', prepare)
+    return Operation(
+        parsed['model'],
+        'completion',
+        prepare,
+        endpoint.pin_model_key,
+        parsed.get('stream') is True,
+    )

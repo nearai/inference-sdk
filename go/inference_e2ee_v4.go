@@ -204,12 +204,7 @@ func decryptV4Payload(
 	if err != nil {
 		return nil, salt, failure("e2ee.decryption_failed", err)
 	}
-	nonceLen := 24
-	if algo == ECDSA {
-		nonceLen = 12
-	}
-	headerLen := e2eeV4ResponseSaltLen + nonceLen
-	if len(blob) < headerLen+e2eeV4AuthTagLen {
+	if len(blob) < e2eeV4ResponseSaltLen {
 		return nil, salt, failure("e2ee.decryption_failed", nil)
 	}
 	copy(salt[:], blob[:e2eeV4ResponseSaltLen])
@@ -227,6 +222,10 @@ func decryptV4Payload(
 	aead, err := symmetricAEAD(algo, respKey)
 	if err != nil {
 		return nil, salt, failure("e2ee.decryption_failed", err)
+	}
+	headerLen := e2eeV4ResponseSaltLen + aead.NonceSize()
+	if len(blob) < headerLen+aead.Overhead() {
+		return nil, salt, failure("e2ee.decryption_failed", nil)
 	}
 	frame, err := aead.Open(nil, blob[e2eeV4ResponseSaltLen:headerLen], blob[headerLen:], aad)
 	if err != nil {

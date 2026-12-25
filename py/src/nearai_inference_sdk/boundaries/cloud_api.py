@@ -17,7 +17,11 @@ from ..schemas import (
     ModelMetadataResponseSchema,
     OhttpAttestationSchema,
 )
-from ..types.attestation_common import SigningAlgo, SigningIdentity
+from ..types.attestation_common import (
+    SigningAlgo,
+    SigningIdentity,
+    signing_address_size,
+)
 from ..types.attestation_gateway import GatewayAttestation
 from ..types.attestation_model import ModelAttestation
 from ..types.chat import CompletionSignature
@@ -258,7 +262,7 @@ def _api_signer(algorithm: SigningAlgo, address: str, label: str) -> SigningIden
 def _validate_api_signing_address(
     address: str, algorithm: SigningAlgo, label: str
 ) -> None:
-    expected_bytes = 20 if algorithm == 'ecdsa' else 32
+    expected_bytes = signing_address_size(algorithm)
     if len(_api_hex_to_bytes(address, label)) != expected_bytes:
         raise _invalid_response(
             label, f'{expected_bytes}-byte hexadecimal signing address', address

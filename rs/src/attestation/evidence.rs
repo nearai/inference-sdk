@@ -103,6 +103,8 @@ pub struct MeasuredDeployment {
 pub struct VerifiedAttestationEvidence {
     pub boot_measurements: Option<TdxBootMeasurements>,
     pub signer: SigningIdentity,
+    /// Intel verifier verdict. SNP uses UpToDate and empty advisories for compatibility.
+    /// The built-in SNP verifier checks a firmware baseline. Custom verifiers own that check.
     pub tcb_status: TcbStatus,
     pub advisory_ids: Vec<String>,
     pub deployment: MeasuredDeployment,
@@ -144,5 +146,6 @@ pub struct VerifiedGatewayAttestation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ModelKeyMode {
+    Standard,
     Ephemeral,
 }

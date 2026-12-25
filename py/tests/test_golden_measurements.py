@@ -1369,9 +1369,25 @@ async def test_disabled_golden_allows_gateway_only(monkeypatch, latest):
     json.loads((SHARED_FIXTURES / 'golden-retries.json').read_bytes()),
     ids=lambda case: case['reason'],
 )
-def test_golden_mismatch_classification(case):
-    error = policy.golden_error(case['reason'])
-    assert golden.is_golden_mismatch(error) is case['retry']
+async def test_refreshes_only_inputs_that_can_fix_a_cached_mismatch(
+    case, monkeypatch, latest
+):
+    gateway = install_gateway(monkeypatch)
+    async with gateway.client(golden_measurements=True) as client:
+        await client.verify_deployment(MODEL)
+        error = policy.golden_error(case['reason'])
+        monkeypatch.setattr(golden._CatalogMatch, 'match', AsyncMock(side_effect=error))
+        if not case['catalog']:
+            latest.side_effect = policy.golden_error('unavailable')
+        with pytest.raises(VerificationError) as rejected:
+            await client.verify_deployment(MODEL)
+        assert rejected.value.failure == error.failure
+        assert latest.await_count == 1 + case['catalog']
+        assert (
+            gateway.gateway_requests
+            == len(gateway.model_requests)
+            == 1 + case['attestations']
+        )
 
 
 @pytest.mark.parametrize(('reason', 'retry'), [('keys', True), ('signature', False)])

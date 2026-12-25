@@ -6,6 +6,7 @@ import { Buffer } from 'buffer';
 import ed2curve from 'ed2curve';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
+import { classicalKeys } from '../algorithms';
 import type { SigningAlgo } from '../types/attestation-common';
 import { hexToBuffer, utf8 } from '../utils/common';
 import { VerificationError } from '../utils/errors';
@@ -18,9 +19,9 @@ import {
 } from './model-key';
 
 const E2EE_KEY_BYTES = 32;
-const ED25519_NONCE_BYTES = 24;
+const ED25519_NONCE_BYTES = classicalKeys.ed25519.nonceBytes;
 const ED25519_ENVELOPE_PREFIX_BYTES = E2EE_KEY_BYTES + ED25519_NONCE_BYTES;
-const ECDSA_NONCE_BYTES = 12;
+const ECDSA_NONCE_BYTES = classicalKeys.ecdsa.nonceBytes;
 const ECDSA_ENVELOPE_PREFIX_BYTES = ECDSA_PUBLIC_KEY_BYTES + ECDSA_NONCE_BYTES;
 const E2EE_AUTH_TAG_BYTES = 16;
 const ED25519_HKDF_INFO = utf8('ed25519_encryption');
@@ -49,7 +50,7 @@ export type E2eeEncryptionKey = ModelKey & {
 
 export function canonicalReplyKey(replyKey: ModelKey) {
   return {
-    suiteId: replyKey.signingAlgo === 'ecdsa' ? 1 : 2,
+    suiteId: classicalKeys[replyKey.signingAlgo].suiteId,
     publicKey: canonicalPublicKeyBytes(replyKey),
   };
 }
@@ -209,9 +210,10 @@ export function deriveHkdfSha256({
 
 /** Return the symmetric AEAD nonce length in bytes for a signing suite. */
 export function symmetricNonceBytes(signingAlgo: SigningAlgo): number {
-  return signingAlgo === 'ecdsa' ? ECDSA_NONCE_BYTES : ED25519_NONCE_BYTES;
+  return classicalKeys[signingAlgo].nonceBytes;
 }
 
+const ciphers = { ecdsa: gcm, ed25519: xchacha20poly1305 };
 type EncryptE2eeSymmetricParams = {
   readonly signingAlgo: SigningAlgo;
   readonly key: Uint8Array;
@@ -239,10 +241,11 @@ export function encryptE2eeSymmetric({
   ) {
     throw new Error('Invalid symmetric E2EE key or nonce length');
   }
-  const ciphertextWithTag =
-    signingAlgo === 'ecdsa'
-      ? gcm(key, actualNonce, associatedData).encrypt(plaintext)
-      : xchacha20poly1305(key, actualNonce, associatedData).encrypt(plaintext);
+  const ciphertextWithTag = ciphers[signingAlgo](
+    key,
+    actualNonce,
+    associatedData,
+  ).encrypt(plaintext);
   return {
     nonce: new Uint8Array(actualNonce),
     ciphertextWithTag: new Uint8Array(ciphertextWithTag),
@@ -279,11 +282,9 @@ export function decryptE2eeSymmetric({
     });
   }
   try {
-    return signingAlgo === 'ecdsa'
-      ? gcm(key, nonce, associatedData).decrypt(ciphertextWithTag)
-      : xchacha20poly1305(key, nonce, associatedData).decrypt(
-          ciphertextWithTag,
-        );
+    return ciphers[signingAlgo](key, nonce, associatedData).decrypt(
+      ciphertextWithTag,
+    );
   } catch (cause) {
     throw new VerificationError(
       {

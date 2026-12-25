@@ -216,7 +216,7 @@ Set `forceRefresh: true` to refresh the reports and the built-in verifier's
 online Golden catalog.
 
 Public deployment checks need no API key. For ephemeral Chat, set
-`modelKeyMode: 'ephemeral'` on both `verifyDeployment` and `createChatCompletion`.
+`modelKeyMode: 'ephemeral'` on `verifyDeployment`. The returned `modelKey` carries the mode into the request.
 Enable E2EE v4 on the Chat request.
 
 The result includes `gateway`, `models`, `verifiedAt` in Unix milliseconds

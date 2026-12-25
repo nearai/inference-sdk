@@ -51,14 +51,11 @@ func verifyReportedNonce(reported, expected, source string) ([]byte, error) {
 }
 
 func signingBytes(s SigningIdentity) ([]byte, error) {
-	switch s.SigningAlgo {
-	case Ed25519:
-		return verificationInputHex(s.SigningAddress, "attestation.signer.signingAddress", 32)
-	case ECDSA:
-		return verificationInputHex(s.SigningAddress, "attestation.signer.signingAddress", 20)
-	default:
+	size := s.SigningAlgo.addressSize()
+	if size == 0 {
 		return nil, failure("input.invalid", nil)
 	}
+	return verificationInputHex(s.SigningAddress, "attestation.signer.signingAddress", size)
 }
 
 func reportIdentity(a Attestation, b ClientBinding) (nonce, signer []byte, err error) {

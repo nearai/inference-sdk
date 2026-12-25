@@ -18,7 +18,7 @@ func standaloneChatOptions(t *testing.T, client *InferenceClient) (ChatCompletio
 	o, verify := standaloneTestOptions(t, client)
 	return ChatCompletionOptions{
 		ClientOptions: o.ClientOptions, ModelKey: o.ModelKey, Receipt: o.Receipt,
-		E2EE: client.options.E2EE, E2EEVersion: client.options.E2EEVersion, ModelKeyMode: client.options.ModelKeyMode,
+		E2EE: client.options.E2EE, E2EEVersion: client.options.E2EEVersion,
 	}, verify
 }
 
@@ -417,7 +417,12 @@ func TestStandaloneEphemeralStreamRequiresModelSignature(t *testing.T) {
 		f := newFakeCloud(t)
 		f.tee, f.gatewayReceipt = true, gateway
 		handler := v4StreamHandler(t, f, streamReceiptCase{Event: map[string]any{"id": "chat-1", "choices": []any{}}})
-		client, _ := fakeClient(t, handler, func(o *InferenceOptions) {
+		client, _ := fakeClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/chat/completions" && (r.Header.Get("X-Key-Mode") != "ephemeral" || r.Header.Get("X-Model-Pub-Key") != f.a.SigningPublicKey) {
+				t.Error("lost selected mode or routing key")
+			}
+			handler.ServeHTTP(w, r)
+		}), func(o *InferenceOptions) {
 			o.E2EE, o.E2EEVersion, o.ModelKeyMode = true, E2EEVersion4, "ephemeral"
 		})
 		o, verify := standaloneChatOptions(t, client)
@@ -432,5 +437,40 @@ func TestStandaloneEphemeralStreamRequiresModelSignature(t *testing.T) {
 		if f.signatureCalls.Load() != 1 {
 			t.Fatal("verification fetched a second signature")
 		}
+	}
+}
+
+func TestSelectedKeyModeAppliesToStandaloneAndPrepare(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee = true
+	opts := testDeploymentOptions(f.options())
+	for _, mode := range []string{"", "ephemeral"} {
+		opts.ModelKeyMode = mode
+		deployment, err := VerifyDeployment(t.Context(), "canonical/model", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key := deployment.ModelKey
+		req, _ := http.NewRequest(http.MethodPost, "https://example.test/v1/chat/completions", strings.NewReader(`{"model":"canonical/model","messages":[]}`))
+		o := ChatCompletionOptions{ClientOptions: opts.ClientOptions, ModelKey: key}
+		if mode == "" {
+			o.E2EE, o.ModelKeyMode = true, "ephemeral"
+			_, err := PrepareE2EEChatRequest(req, *key, "ephemeral")
+			requireCode(t, err, "api.invalid_input")
+		} else {
+			prepared, err := PrepareE2EEChatRequest(req, *key)
+			if err != nil || prepared.Request.Header.Get("X-Key-Mode") != mode {
+				t.Fatalf("lost selected mode: %v", err)
+			}
+			_, err = PrepareE2EEChatRequestWithVersion(req, *key, E2EEVersion3)
+			requireCode(t, err, "api.invalid_input")
+			_, err = NewEmbedding(t.Context(), embeddingParams(), EmbeddingOptions{ClientOptions: opts.ClientOptions, ModelKey: key, E2EE: true})
+			requireCode(t, err, "api.invalid_input")
+		}
+		_, err = NewChatCompletion(t.Context(), typedChatRequest(), o)
+		requireCode(t, err, "api.invalid_input")
+	}
+	if f.chats.Load() != 0 {
+		t.Fatal("invalid mode reached inference")
 	}
 }

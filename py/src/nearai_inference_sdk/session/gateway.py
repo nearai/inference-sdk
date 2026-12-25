@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from copy import deepcopy
 from dataclasses import dataclass, replace
 from functools import partial
 from time import time
@@ -46,12 +47,23 @@ class Session:
     alternatives: tuple[VerifiedModelAttestation, ...] = ()
 
     @property
+    def missing_key(self) -> bool:
+        return bool(self.evidence.models) and self.selected is None
+
+    def require_model_key(self):
+        if self.missing_key:
+            error = verification_failure('e2ee.model_public_key_required')
+            error.partial_result = deepcopy(self.evidence)
+            raise error
+
+    @property
     def model_key(self) -> ModelKey | None:
         if self.selected is None or self.selected.signing_public_key is None:
             return None
         return ModelKey(
             signing_algo=self.selected.signer.signing_algo,
             public_key=self.selected.signing_public_key,
+            key_mode='ephemeral' if self.ephemeral else 'standard',
         )
 
     def next_candidate(self) -> Session | None:

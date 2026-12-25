@@ -20,6 +20,7 @@ async fn main() -> Result<()> {
     let result = verify_golden_measurements(&gateway, &models, Some(&catalog)).await?;
     println!("{result:#?}");
 
+    // This separate Chat call checks the receipt signer. It does not pin a model replica.
     if let Some(key) = chat_key {
         let connection = CloudApiOptions {
             api_key: Some(key),

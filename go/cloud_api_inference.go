@@ -58,11 +58,13 @@ type verifiedResource[Params, Result, Stream, Option any] struct {
 	options func(context.Context, []Option) []Option
 }
 
+type expectStream struct{}
+
 func (r verifiedResource[P, R, S, O]) New(ctx context.Context, params P, opts ...O) (*R, error) {
-	return r.api.New(ctx, params, r.options(ctx, opts)...)
+	return r.api.New(context.WithValue(ctx, expectStream{}, false), params, r.options(ctx, opts)...)
 }
 func (r verifiedResource[P, R, S, O]) NewStreaming(ctx context.Context, params P, opts ...O) S {
-	return r.api.NewStreaming(ctx, params, r.options(ctx, opts)...)
+	return r.api.NewStreaming(context.WithValue(ctx, expectStream{}, true), params, r.options(ctx, opts)...)
 }
 func verified[P, R, S, O any](api resource[P, R, S, O], options func(context.Context, []O) []O) verifiedResource[P, R, S, O] {
 	return verifiedResource[P, R, S, O]{api: api, options: options}

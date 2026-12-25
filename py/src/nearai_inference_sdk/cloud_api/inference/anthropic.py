@@ -21,7 +21,7 @@ def create_anthropic_client(owner: Inference) -> ant.AsyncAnthropic:
             request.url = base.join('messages').copy_with(
                 query=request.url.query or None
             )
-        return await owner.send(request)
+        return await owner.send(request, provider=True)
 
     client = ant.AsyncAnthropic(
         api_key='@nearai/inference-sdk-internal',

@@ -31,7 +31,7 @@ import {
   verifyDeployment,
   verifyGoldenMeasurements,
 } from '../src/browser';
-import { isGoldenMismatch } from '../src/golden';
+import { canRefreshGolden } from '../src/golden';
 import { indexComposeFile, stripComposeComments } from '../src/golden/compose';
 import { composeFileUrl } from '../src/golden/source';
 import {
@@ -45,9 +45,9 @@ import {
   createSignatureFetch,
   createTestGateway,
   inferenceClientOptions,
-  verifyDeploymentOptions,
   model,
   type TestGateway,
+  verifyDeploymentOptions,
 } from './inference-client-fixtures';
 
 const snapshot = readFileSync(
@@ -1467,12 +1467,13 @@ function acceptReports({
 
 test.each(retryCases)(
   'Golden mismatch classification for $reason',
-  ({ reason, retry }) => {
+  ({ reason, catalog, attestations }) => {
     const error = new VerificationError({
       code: 'policy.golden_measurements',
       details: { reason },
     });
-    expect(isGoldenMismatch(error)).toBe(retry);
+    expect(canRefreshGolden(error, 'catalog')).toBe(catalog);
+    expect(canRefreshGolden(error, 'attestations')).toBe(attestations);
   },
 );
 

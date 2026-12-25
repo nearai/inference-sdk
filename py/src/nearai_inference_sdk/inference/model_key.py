@@ -3,21 +3,36 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from nacl import bindings
 
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo
 from ..utils.common import hex_to_bytes
-from ..utils.errors import verification_failure
+from ..utils.errors import api_failure, verification_failure
 
 
 @dataclass(frozen=True, kw_only=True)
 class ModelKey:
     """A model public key for routing and optional request encryption."""
 
-    signing_algo: SigningAlgo
+    signing_algo: ClassicalSigningAlgo
     public_key: str
+    key_mode: Literal['standard', 'ephemeral'] | None = None
+
+
+def resolve_key_mode(
+    key: ModelKey, explicit: Literal['ephemeral'] | None, field: str = 'key_mode'
+) -> Literal['ephemeral'] | None:
+    """A manual key may omit the mode. A verified key fixes it at selection."""
+    if key.key_mode not in (None, 'standard', 'ephemeral') or (
+        explicit is not None and (explicit != 'ephemeral' or key.key_mode == 'standard')
+    ):
+        raise api_failure(
+            'api.invalid_input', {'field': field, 'reason': 'unsupported_value'}
+        )
+    return 'ephemeral' if explicit or key.key_mode == 'ephemeral' else None
 
 
 def canonical_public_key_bytes(key: ModelKey) -> bytes:

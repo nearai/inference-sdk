@@ -16,6 +16,10 @@ pub(crate) struct Session {
 }
 
 impl Session {
+    pub(super) fn missing_route(&self) -> bool {
+        !self.models.is_empty() && self.selected_index.is_none()
+    }
+
     pub(crate) fn selected_model(&self) -> Option<&VerifiedModelAttestation> {
         self.models.get(self.selected_index?)
     }
@@ -25,6 +29,11 @@ impl Session {
             m.signing_public_key.as_ref().map(|key| ModelKey {
                 signing_algo: m.evidence.signer.signing_algo,
                 public_key: key.clone(),
+                key_mode: Some(if m.report.key_mode.as_deref() == Some("ephemeral") {
+                    ModelKeyMode::Ephemeral
+                } else {
+                    ModelKeyMode::Standard
+                }),
             })
         })
     }

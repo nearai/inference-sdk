@@ -15,6 +15,52 @@ pub(super) fn message_request_body(streaming: bool) -> Value {
 }
 
 #[tokio::test]
+async fn keyless_evidence_allows_messages_but_cannot_disable_chat_pinning() {
+    use wiremock::{
+        matchers::{path, query_param},
+        Mock,
+    };
+    let (server, fixture, options) = setup(Fixture::default()).await;
+    let missing = Fixture {
+        missing_model_key: true,
+        ..Default::default()
+    };
+    Mock::given(path("/v1/attestation/report"))
+        .and(query_param("model", "vendor/model"))
+        .respond_with(missing)
+        .with_priority(1)
+        .up_to_n_times(3)
+        .expect(3)
+        .mount(&server)
+        .await;
+    let client = InferenceClient::with_options(options).unwrap();
+    client
+        .create_message(message_request_body(false))
+        .await
+        .unwrap();
+    let requests = server.received_requests().await.unwrap();
+    let sent = requests
+        .iter()
+        .find(|r| r.url.path() == "/v1/messages")
+        .unwrap();
+    assert!(!sent.headers.contains_key("x-model-pub-key"));
+    for error in [
+        client
+            .create_chat_completion(super::body())
+            .await
+            .unwrap_err(),
+        client.verify_deployment("vendor/model").await.unwrap_err(),
+    ] {
+        assert_eq!(error.code(), "e2ee.model_public_key_required");
+        assert_eq!(error.partial_result().unwrap().models.len(), 1);
+    }
+    assert_eq!(fixture.chat.load(Ordering::SeqCst), 1);
+    client.create_chat_completion(super::body()).await.unwrap();
+    assert_eq!(fixture.chat.load(Ordering::SeqCst), 2);
+    assert_eq!(fixture.model.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn messages_custom_prefix_and_protocol_headers() {
     use wiremock::{matchers::path_regex, Mock, Request, Respond};
     for request_override in [false, true] {

@@ -42,12 +42,12 @@ import type {
 import type { SystemOneDecision, SystemOneParams } from '../types/systemone';
 import { invalidInput, VerificationError } from '../utils/errors';
 import { createSender } from './execute';
-import { type ModelKey, modelKeyPin } from './model-key';
+import { type ModelKey, modelKeyPin, resolveKeyMode } from './model-key';
 import { resolveE2ee } from './options';
 
 function resolveModelKey(key: ModelKey): ModelKey {
   try {
-    return { signingAlgo: key.signingAlgo, publicKey: modelKeyPin(key) };
+    return { ...key, publicKey: modelKeyPin(key) };
   } catch (cause) {
     throw new VerificationError(
       { code: 'e2ee.model_public_key_invalid' },
@@ -58,7 +58,10 @@ function resolveModelKey(key: ModelKey): ModelKey {
 
 function providerOptions(options: StandaloneOptions): ProviderOptions {
   const cloud = resolveCloudApiOptions(options);
-  const e2ee = resolveE2ee(options);
+  const e2ee = resolveE2ee({
+    ...options,
+    modelKeyMode: resolveKeyMode(options.modelKey, options.modelKeyMode),
+  });
   const modelKey = options.modelKey && resolveModelKey(options.modelKey);
   if (e2ee && !modelKey) {
     throw invalidInput({

@@ -280,6 +280,63 @@ async fn standalone_verification_rechecks_model_evidence_and_honors_the_supplied
 }
 
 #[tokio::test]
+async fn selected_key_mode_cannot_be_overridden_or_enable_encryption() {
+    let (server, _, options) = setup(Fixture::default()).await;
+    let mut check = deployment_options(&options);
+    for (mode, conflict) in [
+        (ModelKeyMode::Ephemeral, ModelKeyMode::Standard),
+        (ModelKeyMode::Standard, ModelKeyMode::Ephemeral),
+    ] {
+        check.model_key_mode = Some(mode);
+        let key = verify_deployment("vendor/model", check.clone())
+            .await
+            .unwrap()
+            .model_key
+            .unwrap();
+        assert_eq!(key.key_mode, Some(mode));
+        let mut request = chat(&options);
+        request.model_key = Some(key.clone());
+        if mode == ModelKeyMode::Ephemeral {
+            assert_eq!(
+                create_chat_completion(body(), request.clone())
+                    .await
+                    .unwrap_err()
+                    .code(),
+                "api.invalid_input"
+            );
+        }
+        request.e2ee = true;
+        request.model_key_mode = Some(conflict);
+        assert_eq!(
+            create_chat_completion(body(), request)
+                .await
+                .unwrap_err()
+                .code(),
+            "api.invalid_input"
+        );
+        let raw = || {
+            reqwest::Client::new()
+                .post(format!("{}/v1/chat/completions", server.uri()))
+                .json(&body())
+                .build()
+                .unwrap()
+        };
+        assert!(prepare_e2ee_v4_request_with_key_mode(raw(), &key, None, Some(conflict)).is_err());
+        let prepared = prepare_e2ee_chat_request(raw(), &key).unwrap();
+        assert_eq!(
+            prepared.request.headers().contains_key("x-key-mode"),
+            mode == ModelKeyMode::Ephemeral
+        );
+    }
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|r| r.method != reqwest::Method::POST));
+}
+
+#[tokio::test]
 async fn standalone_ephemeral_stream_requires_the_successful_attempts_model_signature() {
     let (server, fixture, options) = setup(Fixture::default()).await;
     let mut check = deployment_options(&options);
@@ -315,7 +372,10 @@ async fn standalone_ephemeral_stream_requires_the_successful_attempts_model_sign
     let receipt = ResponseReceipt::new();
     let mut request = chat(&options).with_receipt(&receipt);
     request.e2ee = true;
-    request.model_key_mode = Some(ModelKeyMode::Ephemeral);
+    assert_eq!(
+        deployment.model_key.as_ref().unwrap().key_mode,
+        Some(ModelKeyMode::Ephemeral)
+    );
     request.model_key = deployment.model_key.clone();
     request.connection.max_retries = 1;
     let connection = request.connection.clone();
@@ -326,6 +386,19 @@ async fn standalone_ephemeral_stream_requires_the_successful_attempts_model_sign
         .await
         .unwrap();
     assert_eq!(events.len(), 2);
+    for request in server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.path() == "/v1/chat/completions")
+    {
+        assert_eq!(request.headers["x-key-mode"], "ephemeral");
+        assert_eq!(
+            request.headers["x-model-pub-key"],
+            deployment.model_key.as_ref().unwrap().public_key
+        );
+    }
     let reports = [default.models.clone(), deployment.models.clone()].concat();
     let verify = VerifyResponseOptions {
         models: &reports,

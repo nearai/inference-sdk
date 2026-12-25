@@ -93,7 +93,7 @@ func (c *inference) prepare(input *inferenceRequest) (*exchange, error) {
 	if call := c.standalone; call != nil {
 		x.transport, key = c.api.transport(), call.key
 	} else {
-		s, err := c.sessionForRequest(input.original.Context(), input.model)
+		s, err := c.sessionForRequest(input.original.Context(), input.model, input.endpoint)
 		if err != nil {
 			return nil, err
 		}

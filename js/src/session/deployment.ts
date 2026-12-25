@@ -1,7 +1,7 @@
 import { validateModelPathSegment } from '../cloud-api/metadata';
 import {
+  canRefreshGolden,
   type GoldenMeasurementsVerifier,
-  isGoldenMismatch,
   runGoldenVerifier,
 } from '../golden';
 import { type DeploymentConfig, resolveDeployment } from '../inference/options';
@@ -15,7 +15,11 @@ import type {
   VerifyDeploymentOptions,
 } from '../types/standalone';
 import { awaitWithAbort } from '../utils/abort';
-import { invalidInput, withPartialResult } from '../utils/errors';
+import {
+  invalidInput,
+  VerificationError,
+  withPartialResult,
+} from '../utils/errors';
 import { establishSession, nextCandidate, type Session } from './gateway';
 import type { GatewayTransport } from './transport';
 
@@ -38,6 +42,18 @@ async function checkGolden(
   }
 }
 
+function missingRoute(session: Session) {
+  return session.evidence.models.length > 0 && !session.route;
+}
+
+function requireModelRoute(session: Session, pinModelKey: boolean) {
+  if (pinModelKey && missingRoute(session))
+    throw withPartialResult(
+      new VerificationError({ code: 'e2ee.model_public_key_required' }),
+      session.evidence,
+    );
+}
+
 export class Sessions {
   #config: DeploymentConfig;
   #transport: GatewayTransport;
@@ -49,7 +65,7 @@ export class Sessions {
     this.#transport = transport;
   }
 
-  async #authorize(model: string, forceRefresh = false) {
+  async #authorize(model: string, forceRefresh = false, pinModelKey = true) {
     if (!model)
       throw invalidInput({
         field: 'model',
@@ -59,15 +75,17 @@ export class Sessions {
     validateModelPathSegment(model);
     const { golden } = this.#config;
     const { session, cached } = await this.#load(model, forceRefresh);
+    requireModelRoute(session, pinModelKey);
     if (!golden) return { session, summary: undefined };
 
     try {
       return await checkGolden(session, golden, { forceRefresh });
     } catch (error) {
-      if (!cached || !isGoldenMismatch(error)) throw error;
+      if (!cached || !canRefreshGolden(error, 'attestations')) throw error;
     }
 
     const fresh = await this.#load(model, true);
+    requireModelRoute(fresh.session, pinModelKey);
     return checkGolden(fresh.session, golden, { isRetry: true });
   }
 
@@ -86,9 +104,13 @@ export class Sessions {
     return result;
   }
 
-  async forRequest(model: string, signal?: AbortSignal): Promise<Session> {
+  async forRequest(
+    model: string,
+    signal?: AbortSignal,
+    pinModelKey = true,
+  ): Promise<Session> {
     signal?.throwIfAborted();
-    const operation = this.#authorize(model);
+    const operation = this.#authorize(model, false, pinModelKey);
     const { session } = await (signal
       ? awaitWithAbort(operation, signal)
       : operation);
@@ -127,7 +149,9 @@ export class Sessions {
       this.#transport,
     );
     const ttl = this.#config.sessionTtl;
-    if (ttl) this.#cached.set(model, { session, expiresAt: Date.now() + ttl });
+    // A report without a routing key can serve Messages, but must not block later pinned requests.
+    if (ttl && !missingRoute(session))
+      this.#cached.set(model, { session, expiresAt: Date.now() + ttl });
     return session;
   }
 }

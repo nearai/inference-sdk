@@ -40,6 +40,8 @@ class Operation:
     model: str
     resource: Literal['completion', 'systemone']
     prepare: Callable[[Route], tuple[httpx.Request, DecryptResponse | None]]
+    pin_model_key: bool = True
+    stream: bool | None = None
 
 
 @dataclass(frozen=True)

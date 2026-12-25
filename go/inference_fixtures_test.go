@@ -320,7 +320,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err != nil || message != "review" {
 				f.t.Errorf("E2EE request: %q %v", message, err)
 			}
-			encrypted, err := encryptText("answer", ModelKey{f.a.Signer.SigningAlgo, r.Header.Get("X-Client-Pub-Key")})
+			encrypted, err := encryptText("answer", ModelKey{SigningAlgo: f.a.Signer.SigningAlgo, PublicKey: r.Header.Get("X-Client-Pub-Key")})
 			if err != nil {
 				f.t.Error(err)
 			}

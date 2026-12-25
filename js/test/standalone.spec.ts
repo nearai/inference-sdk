@@ -19,6 +19,29 @@ const body = {
 };
 afterEach(() => jest.restoreAllMocks());
 
+test.each([true, false])(
+  'rejects response framing that conflicts with stream=%s before recording a receipt',
+  async (stream) => {
+    const fetch = jest.fn(async () =>
+      stream
+        ? Response.json({ id: 'unexpected' })
+        : new Response('data: {"id":"unexpected"}\n\ndata: [DONE]\n\n', {
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+    );
+    const receipt = browser.createResponseReceipt();
+    const error = await browser
+      .createChatCompletion(
+        { ...body, stream },
+        { baseUrl, apiKey: 'test', receipt, fetch, maxRetries: 1 },
+      )
+      .catch(browser.getSdkError);
+    expect(error).toMatchObject({ failure: { code: 'api.invalid_response' } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(() => receipt.id).toThrow();
+  },
+);
+
 test.each([
   { runtime: 'browser', sdk: browser },
   { runtime: 'Node', sdk: node },

@@ -1,4 +1,5 @@
 import * as v from 'valibot';
+import { signingAddressBytes } from '../algorithms';
 import {
   CloudApiCompletionSignatureResultSchema,
   CloudApiGatewayAttestationResponseSchema,
@@ -7,19 +8,19 @@ import {
   CloudApiModelCandidatesSchema,
   ModelAttestationCapabilitiesResponseSchema,
 } from '../schemas';
-import type { GatewayAttestation } from '../types/attestation-gateway';
-import type { ModelAttestation } from '../types/attestation-model';
 import type {
   AttestationEvidence,
   SigningAlgo,
 } from '../types/attestation-common';
+import type { GatewayAttestation } from '../types/attestation-gateway';
+import type { ModelAttestation } from '../types/attestation-model';
+import type { CompletionSignature } from '../types/chat';
 import type {
+  CloudApiCompletionSignatureResult,
   CloudApiGatewayAttestation,
   CloudApiModelAttestation,
-  CloudApiCompletionSignatureResult,
   ModelAttestationCapabilities,
 } from '../types/cloud-api';
-import type { CompletionSignature } from '../types/chat';
 import type {
   OhttpAttestation,
   OhttpAttestationResponse,
@@ -281,7 +282,7 @@ type WireSigner = {
 
 function mapSigner(wire: WireSigner, label: string) {
   const signingAlgo = wire.signing_algo;
-  const expectedBytes = signingAlgo === 'ecdsa' ? 20 : 32;
+  const expectedBytes = signingAddressBytes[signingAlgo];
   const signingAddress = validateWireHex({
     value: wire.signing_address,
     label: `${label}.signing_address`,

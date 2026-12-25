@@ -109,7 +109,9 @@ class Inference:
         await self.receipts.aclose()
         await self.connection.aclose()
 
-    async def send(self, request: httpx.Request) -> httpx.Response:
+    async def send(
+        self, request: httpx.Request, *, provider: bool = False
+    ) -> httpx.Response:
         endpoint = self._route(request)
         if endpoint is SYSTEM_ONE:
             return await send_system_one(self, request)
@@ -123,7 +125,13 @@ class Inference:
         reply = await self.exchange(operation)
         if not reply.response.is_success:
             return reply.response
-        return await receive(reply, endpoint, self.receipts, generation)
+        return await receive(
+            reply,
+            endpoint,
+            self.receipts,
+            generation,
+            expected_stream=operation.stream if provider else None,
+        )
 
     async def exchange(
         self, operation: Operation, max_retries: int | None = None
@@ -136,7 +144,9 @@ class Inference:
         async def send_once() -> Reply:
             if isinstance(self.connection, StandaloneRoute):
                 return await send_to(self.connection)
-            session = await self.connection.for_request(operation.model)
+            session = await self.connection.for_request(
+                operation.model, pin_model_key=operation.pin_model_key
+            )
             reply = await send_to(session)
             if session.ephemeral and await _key_rejected(reply.response):
                 self.connection.reject_key(operation.model, session)

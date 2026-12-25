@@ -18,7 +18,7 @@ func (c *inference) createSession(ctx context.Context, model string) (*session, 
 		return nil, withEvidence(err, s.result)
 	}
 	s.selected = selectModelAttestation(s, c.options, rand.IntN)
-	if len(s.result.Models) > 0 && s.selected == nil {
+	if s.missingRoutingKey() && !s.hasModelSigner(c.options.SigningAlgo) {
 		return nil, withEvidence(failure("e2ee.model_public_key_required", nil), s.result)
 	}
 	return s, nil
@@ -87,9 +87,26 @@ type session struct {
 	expires     time.Time
 }
 
+func (s *session) missingRoutingKey() bool {
+	return len(s.result.Models) > 0 && s.selected == nil
+}
+
+func (s *session) hasModelSigner(algo SigningAlgo) bool {
+	for _, report := range s.result.Models {
+		if report.Signer.SigningAlgo == algo {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *session) modelKey() *ModelKey {
 	if s.selected == nil {
 		return nil
 	}
-	return &ModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey}
+	mode := s.selected.Report.KeyMode
+	if mode == "" {
+		mode = "standard"
+	}
+	return &ModelKey{SigningAlgo: s.selected.Signer.SigningAlgo, PublicKey: s.selected.SigningPublicKey, KeyMode: mode}
 }

@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from nacl import bindings
 from nacl.signing import SigningKey
 
-from ..types.attestation_common import SigningAlgo
+from ..types.attestation_common import ClassicalSigningAlgo
 from ..utils.common import hex_to_bytes
 from ..utils.errors import verification_failure
 from .model_key import ModelKey, canonical_public_key_bytes
@@ -39,7 +39,7 @@ type E2eeClientKeyPair = Ed25519E2eeClientKeyPair | EcdsaE2eeClientKeyPair
 
 
 def create_e2ee_client_key_pair(
-    signing_algo: SigningAlgo = 'ed25519',
+    signing_algo: ClassicalSigningAlgo = 'ed25519',
 ) -> E2eeClientKeyPair:
     """Create a fresh response key; never reuse it between Chat requests."""
 
@@ -82,13 +82,13 @@ def derive_hkdf_sha256(
     )
 
 
-def symmetric_nonce_bytes(signing_algo: SigningAlgo) -> int:
+def symmetric_nonce_bytes(signing_algo: ClassicalSigningAlgo) -> int:
     """Return the symmetric AEAD nonce length for the selected suite."""
     return 12 if signing_algo == 'ecdsa' else 24
 
 
 def encrypt_e2ee_symmetric(
-    signing_algo: SigningAlgo,
+    signing_algo: ClassicalSigningAlgo,
     key: bytes,
     plaintext: bytes,
     aad: bytes = b'',
@@ -113,7 +113,7 @@ def encrypt_e2ee_symmetric(
 
 
 def decrypt_e2ee_symmetric(
-    signing_algo: SigningAlgo,
+    signing_algo: ClassicalSigningAlgo,
     key: bytes,
     nonce: bytes,
     ciphertext_with_tag: bytes,

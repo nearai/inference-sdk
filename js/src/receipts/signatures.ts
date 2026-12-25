@@ -63,6 +63,11 @@ function assertSignatureKind(
   }
 }
 
+const verifyAddress = {
+  ecdsa: verifyEcdsaSignature,
+  ed25519: verifyEd25519Signature,
+};
+
 function verifySignature(
   signature: CompletionSignature,
   expectedText: string,
@@ -74,10 +79,7 @@ function verifySignature(
       details: { source: 'signed_payload', reason: 'text_mismatch' },
     });
   }
-  const address =
-    signature.signer.signingAlgo === 'ecdsa'
-      ? verifyEcdsaSignature(signature)
-      : verifyEd25519Signature(signature);
+  const address = verifyAddress[signature.signer.signingAlgo](signature);
   if (
     signature.signer.signingAlgo !== signer.signingAlgo ||
     !address.equals(hexToBuffer(signer.signingAddress))

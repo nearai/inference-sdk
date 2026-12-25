@@ -121,7 +121,7 @@ func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAtt
 		return nil, err
 	}
 	result, err := catalog.match(ctx, shared, gateway, models)
-	if !cached || options.IsRetry || !shouldRefreshGoldenInputs(err) {
+	if !cached || options.IsRetry || !goldenRefreshFor(err).catalog {
 		return result, err
 	}
 	fresh, _, err := g.get(ctx, shared, true)
@@ -131,14 +131,20 @@ func (g *goldenVerifier) verify(ctx, shared context.Context, gateway VerifiedAtt
 	return fresh.match(ctx, shared, gateway, models)
 }
 
-func shouldRefreshGoldenInputs(err error) bool {
+type goldenRefresh struct {
+	catalog, attestations bool
+}
+
+func goldenRefreshFor(err error) goldenRefresh {
 	var e *Error
 	if !errors.As(err, &e) || e.Code != "policy.golden_measurements" {
-		return false
+		return goldenRefresh{}
 	}
 	switch e.Details["reason"] {
-	case "keys", "os_image", "shape", "image", "instance_binding", "compose_file", "missing_manager", "unsupported_snp_manager", "invalid_evidence":
-		return true
+	case "keys", "os_image", "shape", "image", "compose_file":
+		return goldenRefresh{catalog: true, attestations: true}
+	case "instance_binding", "missing_manager", "invalid_evidence":
+		return goldenRefresh{attestations: true}
 	}
-	return false
+	return goldenRefresh{}
 }
