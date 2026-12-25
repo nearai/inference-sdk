@@ -138,44 +138,55 @@ test.each([{}, { id: '' }, { id: '  ' }])(
   },
 );
 
-test('a rejected quote stops the request before inference', async () => {
+test('only uniform collateral failures are retryable before inference', async () => {
   const signing = new Uint8Array(1952);
-  const verifyQuote = jest.fn(async () => {
-    throw new Error('quote policy rejected');
+  const unavailable = new VerificationError({
+    code: 'quote.collateral_unavailable',
+    retryable: true,
   });
+  const rejected = new Error('quote policy rejected');
   const fetch = jest.fn(async (input: RequestInfo | URL) => {
     const url = new URL(input instanceof Request ? input.url : input);
     return Response.json({
-      model_attestations: [
-        {
-          signing_algo: 'ml-dsa-65',
-          model_name: cases[0].model,
-          request_nonce: url.searchParams.get('nonce'),
-          key_mode: 'ephemeral',
-          signing_address: bytesToHex(sha512(signing)),
-          signing_public_key: bytesToHex(signing),
-          encryption_public_key: bytesToHex(new Uint8Array(1216)),
-        },
-      ],
+      model_attestations: Array.from({ length: 2 }, () => ({
+        signing_algo: 'ml-dsa-65',
+        model_name: cases[0].model,
+        request_nonce: url.searchParams.get('nonce'),
+        key_mode: 'ephemeral',
+        signing_address: bytesToHex(sha512(signing)),
+        signing_public_key: bytesToHex(signing),
+        encryption_public_key: bytesToHex(new Uint8Array(1216)),
+      })),
     });
   });
 
-  await expect(
+  const request = (...failures: Error[]) =>
     exchange(
       {
         baseUrl: 'https://example.test',
         apiKey: '',
         algorithm: 'ml-dsa-65',
         fetch,
-        verifyQuote,
+        verifyQuote: async () => {
+          throw failures.shift();
+        },
       },
       '/v1/embeddings',
       { model: cases[0].model },
-    ),
-  ).rejects.toMatchObject({ cause: { message: 'quote policy rejected' } });
+    );
 
-  expect(verifyQuote).toHaveBeenCalledTimes(1);
-  expect(fetch).toHaveBeenCalledTimes(1);
+  await expect(request(unavailable, unavailable)).rejects.toBe(unavailable);
+  for (const failures of [
+    [rejected, unavailable],
+    [unavailable, rejected],
+  ]) {
+    await expect(request(...failures)).rejects.toMatchObject({
+      failure: { code: 'binding.model_public_key_mismatch' },
+      cause: rejected,
+      retryable: false,
+    });
+  }
+  expect(fetch).toHaveBeenCalledTimes(3);
 });
 
 for (const c of JSON.parse(

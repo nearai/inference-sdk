@@ -237,7 +237,8 @@ async function select(
   const evidence = object(entry.evidence);
   const reports = evidence.model_attestations;
   if (!Array.isArray(reports)) throw bindingError();
-  let failure: unknown;
+  let collateralError: VerificationError | undefined;
+  let failure: VerificationError | undefined;
   const checks = reports.map(
     async (candidate): Promise<Selected | undefined> => {
       options.signal?.throwIfAborted();
@@ -292,7 +293,15 @@ async function select(
           attestation,
         };
       } catch (error) {
-        failure = error;
+        if (
+          error instanceof VerificationError &&
+          error.failure.code === 'quote.collateral_unavailable' &&
+          error.retryable
+        ) {
+          collateralError = error;
+        } else {
+          failure = bindingError(error);
+        }
         return undefined;
       }
     },
@@ -301,7 +310,9 @@ async function select(
     (value): value is Selected => value !== undefined,
   );
   options.signal?.throwIfAborted();
-  if (!verified.length && !entry.retired) throw bindingError(failure);
+  if (!verified.length && !entry.retired) {
+    throw failure ?? collateralError ?? bindingError();
+  }
   return chooseActive(verified, entry.verified?.[0]);
 }
 

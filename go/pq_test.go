@@ -574,6 +574,63 @@ func TestPQSNPModelPolicy(t *testing.T) {
 	}
 }
 
+func TestPQCandidateCollateralErrors(t *testing.T) {
+	tc := pqKeyCases(t)[0]
+	signing, err := hex.DecodeString(tc.SigningKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := make([]byte, 32)
+	report := map[string]string{
+		"model_name":            tc.Model,
+		"key_mode":              "ephemeral",
+		"request_nonce":         hex.EncodeToString(nonce),
+		"signing_algo":          tc.Algorithm,
+		"signing_address":       pqDigest(signing),
+		"signing_public_key":    tc.SigningKey,
+		"encryption_public_key": tc.PublicKey,
+	}
+	body, err := json.Marshal(map[string]any{"model_attestations": []any{report, report}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unavailable := &Error{Code: "quote.collateral_unavailable", Retryable: true}
+	rejected := failure("binding.model_public_key_mismatch", nil)
+	for _, failures := range [][]error{
+		{unavailable, unavailable},
+		{rejected, unavailable},
+		{unavailable, rejected},
+	} {
+		i := 0
+		client := pqClient{
+			Algorithm: tc.Algorithm,
+			VerifyQuote: func(context.Context, json.RawMessage) ([]byte, error) {
+				err := failures[i]
+				i++
+				return nil, err
+			},
+		}
+		entry := &pqEvidence{nonce: nonce, body: body}
+
+		_, _, err := client.selectCandidate(t.Context(), &pqExchange{model: tc.Model}, entry, nil, 0)
+
+		if i != len(failures) {
+			t.Fatal("expected verification of both candidates")
+		}
+		if !slices.Contains(failures, rejected) {
+			if err != unavailable {
+				t.Fatalf("expected original collateral error, got %v", err)
+			}
+		} else {
+			requireCode(t, err, "binding.model_public_key_mismatch")
+			if !errors.Is(err, rejected) {
+				t.Fatal("lost binding failure")
+			}
+		}
+	}
+}
+
 func pqTestVerifier(tc pqKeyCase) func(context.Context, json.RawMessage, []byte) ([]byte, error) {
 	enc, _ := hex.DecodeString(tc.PublicKey)
 	return func(_ context.Context, report json.RawMessage, nonce []byte) ([]byte, error) {

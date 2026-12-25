@@ -293,7 +293,20 @@ async def test_invalid_model_evidence_json(algorithm, body):
 
 
 @pytest.mark.asyncio
-async def test_pq_rejects_an_unbound_quote_before_inference():
+@pytest.mark.parametrize(
+    'failures',
+    [
+        ('collateral', 'collateral'),
+        ('collateral', 'binding'),
+        ('binding', 'collateral'),
+        ('binding', 'binding'),
+    ],
+)
+async def test_pq_preserves_collateral_errors_before_inference(failures):
+    from nearai_inference_sdk.utils.errors import verification_failure
+
+    unavailable = verification_failure('quote.collateral_unavailable', retryable=True)
+    outcomes = iter(failures)
     case = json.loads(CASES.read_text())[0]
     signing = bytes(case['signing_size'])
     requests = []
@@ -314,18 +327,19 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
                         'encryption_public_key': bytes(1216).hex(),
                     }
                 ]
+                * len(failures)
             },
         )
 
     async def verify(_report):
+        if next(outcomes) == 'collateral':
+            raise unavailable
         return bytes(64)
 
     async with httpx.AsyncClient(
         transport=httpx.MockTransport(respond), base_url='https://example.test/v1/'
     ) as client:
-        with pytest.raises(
-            VerificationError, match='binding.model_public_key_mismatch'
-        ):
+        with pytest.raises(VerificationError) as caught:
             await _exchange(
                 client,
                 '/v1/embeddings',
@@ -335,6 +349,11 @@ async def test_pq_rejects_an_unbound_quote_before_inference():
             )
 
     assert requests == ['GET']
+    if 'binding' in failures:
+        assert caught.value.failure.code == 'binding.model_public_key_mismatch'
+        assert not caught.value.retryable
+    else:
+        assert caught.value is unavailable
 
 
 @pytest.mark.parametrize(

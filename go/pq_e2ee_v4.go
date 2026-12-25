@@ -492,7 +492,7 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 	}
 
 	var candidates []pqCandidate
-	var last error = invalidCiphertext()
+	var rejection, collateralErr error
 	for _, report := range wrapper.Reports {
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -500,7 +500,12 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 		candidate := pqExchange{model: x.model}
 		encryption, signing, err := c.selectKeys(ctx, &candidate, entry, report)
 		if err != nil {
-			last = err
+			var sdkErr *Error
+			if errors.As(err, &sdkErr) && sdkErr.Code == "quote.collateral_unavailable" && sdkErr.Retryable {
+				collateralErr = err
+			} else {
+				rejection = err
+			}
 			continue
 		}
 		candidates = append(candidates, pqCandidate{
@@ -509,7 +514,10 @@ func (c *pqClient) selectCandidate(ctx context.Context, x *pqExchange, entry, ca
 		})
 	}
 	if len(candidates) == 0 {
-		return nil, nil, failure("binding.model_public_key_mismatch", last)
+		if rejection == nil && collateralErr != nil {
+			return nil, nil, collateralErr
+		}
+		return nil, nil, failure("binding.model_public_key_mismatch", rejection)
 	}
 
 	// Randomize once per session. Custom verifiers recheck the active key on reuse.
