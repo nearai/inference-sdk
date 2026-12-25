@@ -26,6 +26,7 @@ from pyhpke.kdf import KDF
 from ..schemas import CloudModelAttestationSchema
 from ..types.verification import ModelClientBinding, VerifiedModelAttestation
 from ..utils.errors import (
+    VerificationError,
     api_failure,
     verification_failure,
 )
@@ -106,7 +107,7 @@ async def _select(entry, verify_quote, policy, verifiers):
         if (encryption, signing) in entry.retired:
             return None
         if report.get('signing_address') != sha512(signing).hexdigest():
-            return None
+            raise ValueError('Signing address does not match the signing key')
         if verify_quote is not None:
             verified = None
             data = await verify_quote(deepcopy(report), entry.nonce)
@@ -139,9 +140,16 @@ async def _select(entry, verify_quote, policy, verifiers):
         *(check(report) for report in reports), return_exceptions=True
     )
     verified = []
+    collateral_error = None
     failure = None
     for result in results:
-        if isinstance(result, Exception):
+        if (
+            isinstance(result, VerificationError)
+            and result.failure.code == 'quote.collateral_unavailable'
+            and result.retryable
+        ):
+            collateral_error = result
+        elif isinstance(result, Exception):
             failure = result
         elif isinstance(result, BaseException):
             raise result
@@ -149,6 +157,8 @@ async def _select(entry, verify_quote, policy, verifiers):
             verified.append(result)
     if verified or entry.retired:
         return _choose_active(verified, entry.verified)
+    if failure is None and collateral_error is not None:
+        raise collateral_error
     raise verification_failure(
         'binding.model_public_key_mismatch', cause=failure
     ) from failure

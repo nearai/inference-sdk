@@ -44,7 +44,7 @@ impl Evidence {
         Fut: Future<Output = Result<(ModelKeys, VerifiedModelAttestation), VerificationError>>,
     {
         let binding = &self.fetched.client_binding;
-        let mut last_error = invalid();
+        let mut last_error = None;
         let mut verified = Vec::new();
 
         for report in &self.fetched.attestations {
@@ -65,12 +65,14 @@ impl Evidence {
 
             match verify(report.clone(), binding.clone()).await {
                 Ok((keys, model)) => verified.push(Arc::new(Selection { keys, model, id })),
-                Err(error) => last_error = error,
+                // Missing collateral must not hide a different verification failure.
+                Err(VerificationError::QuoteCollateralUnavailable) if last_error.is_some() => {}
+                Err(error) => last_error = Some(error),
             }
         }
 
         if verified.is_empty() {
-            return Err(last_error);
+            return Err(last_error.unwrap_or_else(invalid));
         }
 
         // Keep a random order for this session, including failover after retirement.
@@ -423,6 +425,49 @@ mod tests {
             key_mode: Some(ModelKeyMode::Ephemeral),
             model_name: Some(model.to_owned()),
             signing_algo: Some(algorithm),
+        }
+    }
+
+    #[tokio::test]
+    async fn collateral_errors_do_not_mask_other_candidate_failures() {
+        let binding = test_binding("m", SigningAlgo::MlDsa65, [1; 32]);
+        let mut report = (*fixtures::model().report).clone();
+        report.evidence.nonce = binding.nonce.clone();
+        report.evidence.signer.signing_algo = SigningAlgo::MlDsa65;
+        report.model_name = binding.model_name.clone();
+        report.key_mode = Some("ephemeral".into());
+        report.signing_public_key = Some(hex::encode([1; 1952]));
+        report.encryption_public_key = Some(hex::encode([2; 1216]));
+
+        let entry = Evidence {
+            started: Instant::now(),
+            fetched: Arc::new(FetchedModelAttestations {
+                attestations: vec![report.clone(), report],
+                client_binding: binding,
+            }),
+            verified: Vec::new(),
+            retired: HashSet::new(),
+        };
+
+        let unavailable = VerificationError::QuoteCollateralUnavailable;
+        let mismatch = VerificationError::ReportDataMismatch { binding: "model" };
+        for (failures, expected) in [
+            ([&unavailable, &unavailable], &unavailable),
+            ([&unavailable, &mismatch], &mismatch),
+            ([&mismatch, &unavailable], &mismatch),
+        ] {
+            let failures = std::cell::RefCell::new(failures.into_iter());
+
+            let result = entry
+                .verify_all(&|_, _| {
+                    let error = failures.borrow_mut().next().unwrap().clone();
+                    std::future::ready(Err(error))
+                })
+                .await;
+
+            let error = result.err().expect("no candidate verified");
+            assert_eq!(error.code(), expected.code());
+            assert_eq!(error.retryable(), expected.retryable());
         }
     }
 
