@@ -20,6 +20,7 @@ def pytest_configure(config: pytest.Config) -> None:
                 'provider': model['provider'],
                 'endpoint': endpoint,
                 'ephemeral': endpoint == 'chat' and model.get('ephemeral', False),
+                'pq': endpoint == 'chat' and model.get('pq', False),
             }
             for model in models
             for endpoint in model['endpoints']
