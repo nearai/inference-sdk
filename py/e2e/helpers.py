@@ -9,12 +9,15 @@ from pathlib import Path
 from nearai_inference_sdk import (
     ApiError,
     AttestationVerificationResult,
+    CpuVerifiers,
     InferenceClient,
     ModelAttestationPolicy,
+    ModelAttestationVerifiers,
     ModelVerificationOptions,
     SigningIdentity,
     SystemOneParams,
     VerifiedCompletionResult,
+    create_default_amd_cpu_verifier,
 )
 
 CASES = json.loads(
@@ -22,12 +25,17 @@ CASES = json.loads(
 )
 
 
-def chat_model_verification(provider: str) -> ModelVerificationOptions | None:
-    if provider != 'near':
+def model_verification(entry: dict) -> ModelVerificationOptions | None:
+    if entry['provider'] != 'near':
         return None
-    return ModelVerificationOptions(
-        policy=ModelAttestationPolicy(gpu_evidence='required')
-    )
+    verifiers = None
+    if entry.get('amd'):
+        amd = create_default_amd_cpu_verifier(kds_url=CASES['amd_kds_url'])
+        verifiers = ModelAttestationVerifiers(cpu=CpuVerifiers(amd=amd))
+    policy = None
+    if entry['endpoint'] == 'chat':
+        policy = ModelAttestationPolicy(gpu_evidence='required')
+    return ModelVerificationOptions(policy=policy, verifiers=verifiers)
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:
@@ -83,12 +91,12 @@ def required_env(name: str) -> str:
     return value
 
 
-def endpoint_models(
+def live_models(
     endpoint: str, *, ephemeral: bool = False, pq: bool = False
-) -> list[tuple[str, str]]:
+) -> list[dict]:
     selected = json.loads(required_env('NEARAI_E2E_MODELS'))
     models = [
-        (model['id'], model['provider'])
+        model
         for model in selected
         if model['endpoint'] == endpoint
         and (not ephemeral or model.get('ephemeral'))
@@ -96,6 +104,10 @@ def endpoint_models(
     ]
     assert models, f'Expected {endpoint} models from the catalog'
     return models
+
+
+def endpoint_models(endpoint: str) -> list[tuple[str, str]]:
+    return [(model['id'], model['provider']) for model in live_models(endpoint)]
 
 
 def selected_models(endpoint: str, provider: str) -> list[str]:

@@ -6,8 +6,8 @@ import pytest
 
 from e2e.helpers import (
     CASES,
-    chat_model_verification,
-    endpoint_models,
+    live_models,
+    model_verification,
     required_env,
     retry_receipt,
     selected_models,
@@ -24,26 +24,26 @@ PQ_ALGORITHMS = ('ml-dsa-65', 'ml-dsa-87')
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'mode, model, provider',
+    'mode, entry',
     [
-        pytest.param(mode, model, provider, id=f'{mode["id"]}/{model}')
+        pytest.param(mode, entry, id=f'{mode["id"]}/{entry["id"]}')
         for mode in CASES['chat']
-        for model, provider in endpoint_models(
+        for entry in live_models(
             'chat',
             ephemeral=mode.get('model_key_mode') == 'ephemeral',
             pq=mode['signing_algo'] in PQ_ALGORITHMS,
         )
-        if not mode['e2ee'] or provider == 'near'
+        if not mode['e2ee'] or entry['provider'] == 'near'
     ],
 )
-async def test_chat(mode, model, provider):
+async def test_chat(mode, entry):
+    model, provider = entry['id'], entry['provider']
     pq = mode['signing_algo'] in PQ_ALGORITHMS
     pq_encrypted = pq and mode['e2ee']
     expects_model = provider == 'near' and (not pq or mode['e2ee'])
     key_mode = mode.get('model_key_mode')
     # Encrypted ML-DSA requests select ephemeral keys automatically.
     evidence_mode = 'ephemeral' if pq_encrypted else key_mode
-    model_verification = chat_model_verification(provider) if expects_model else None
 
     async with (
         asyncio.timeout(180),
@@ -56,7 +56,7 @@ async def test_chat(mode, model, provider):
             model_key_mode=key_mode,
             **({'e2ee_version': mode['version']} if 'version' in mode else {}),
             ohttp=mode['ohttp'],
-            model_verification=model_verification,
+            model_verification=model_verification(entry) if expects_model else None,
         ) as client,
     ):
         preflight = await client.verify(model) if mode['verify_first'] else None
@@ -79,6 +79,9 @@ async def test_chat(mode, model, provider):
 
                 for report in preflight.models:
                     assert report.gpu_evidence == 'verified'
+                    if entry.get('amd'):
+                        measurements = report.deployment.runtime_measurements
+                        assert len(measurements.snp_launch_measurement or '') == 96
                     if evidence_mode == 'ephemeral':
                         assert report.report.key_mode == 'ephemeral'
                         assert report.report.reported_model_name == model

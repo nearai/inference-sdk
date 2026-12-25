@@ -4,10 +4,12 @@ mod messages;
 mod responses;
 mod systemone;
 
-use nearai_inference_sdk::{SigningAlgo, SigningIdentity};
+use nearai_inference_sdk::{
+    DefaultAmdCpuVerifier, ModelVerificationOptions, SigningAlgo, SigningIdentity,
+};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{env, error::Error, io};
+use std::{env, error::Error, io, sync::Arc};
 
 #[derive(Clone, Deserialize)]
 struct ReceiptMode {
@@ -47,6 +49,7 @@ struct GoldenMeasurementsCase {
 struct LiveCases {
     // golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
+    amd_kds_url: String,
     receipts: Vec<ReceiptMode>,
     systemone: Vec<SigningAlgo>,
 }
@@ -64,6 +67,18 @@ struct LiveModel {
     ephemeral: bool,
     #[serde(default)]
     pq: bool,
+    #[serde(default)]
+    amd: bool,
+}
+
+impl LiveModel {
+    fn model_verification(&self, kds_url: &str) -> ModelVerificationOptions {
+        let mut options = ModelVerificationOptions::default();
+        if self.amd {
+            options.cpu.amd = Some(Arc::new(DefaultAmdCpuVerifier::new(kds_url)));
+        }
+        options
+    }
 }
 
 fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
@@ -216,6 +231,7 @@ fn main() -> io::Result<()> {
                         "endpoint": endpoint,
                         "ephemeral": model["ephemeral"].as_bool().unwrap_or(false),
                         "pq": model["pq"].as_bool().unwrap_or(false),
+                        "amd": model["amd"].as_bool().unwrap_or(false),
                     }));
                 }
             }
@@ -263,11 +279,12 @@ fn main() -> io::Result<()> {
         for (index, model) in selected.into_iter().enumerate() {
             let model = model.clone();
             let mode = mode.clone();
+            let kds_url = cases.amd_kds_url.clone();
 
             trials.push(live_test(
                 format!("chat/{}/{}", mode.receipt.id, model.id),
                 move || async move {
-                    integrated::verify_chat(&model, &mode, version, index == 0).await
+                    integrated::verify_chat(&model, &mode, version, index == 0, &kds_url).await
                 },
             ));
         }
@@ -276,14 +293,15 @@ fn main() -> io::Result<()> {
         for model in select_models(&catalog, endpoint)? {
             for mode in &cases.receipts {
                 let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
-                let id = model.id.clone();
+                let model = model.clone();
+                let kds_url = cases.amd_kds_url.clone();
                 trials.push(live_test(
-                    format!("{endpoint}/{}/{id}", mode.id),
+                    format!("{endpoint}/{}/{}", mode.id, model.id),
                     move || async move {
                         if endpoint == "messages" {
-                            messages::verify_messages(&id, algo, ohttp).await
+                            messages::verify_messages(&model.id, algo, ohttp).await
                         } else {
-                            responses::verify_responses(&id, algo, ohttp).await
+                            responses::verify_responses(&model, algo, ohttp, &kds_url).await
                         }
                     },
                 ));
