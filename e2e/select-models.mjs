@@ -102,7 +102,7 @@ async function main() {
     if (endpoint === 'responses' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'openai', `Expected an OpenAI Responses model: ${id}`);
     }
-    if (endpoint === 'messages') {
+    if (endpoint === 'messages' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'anthropic', `Expected an Anthropic Messages model: ${id}`);
     }
   }

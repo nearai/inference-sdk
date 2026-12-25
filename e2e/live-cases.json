@@ -137,6 +137,18 @@
       "ohttp": true
     }
   ],
+  "pq_messages": [
+    {
+      "id": "ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false
+    },
+    {
+      "id": "ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false
+    }
+  ],
   "systemone": [
     "ed25519",
     "ecdsa"

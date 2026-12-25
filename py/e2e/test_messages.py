@@ -13,8 +13,8 @@ from nearai_inference_sdk import InferenceClient
     'signing_algo,ohttp,model',
     [
         pytest.param(c['signing_algo'], c['ohttp'], model, id=f'{c["id"]}/{model}')
-        for c in CASES['receipts']
-        for model, _ in endpoint_models('messages')
+        for model, provider in endpoint_models('messages')
+        for c in CASES['pq_messages' if provider == 'near' else 'receipts']
     ],
 )
 async def test_messages(signing_algo: str, ohttp: bool, model: str) -> None:
@@ -33,7 +33,7 @@ async def test_messages(signing_algo: str, ohttp: bool, model: str) -> None:
         request = {
             'model': model,
             'messages': [{'role': 'user', 'content': 'Reply with the word OK.'}],
-            'max_tokens': 128,
+            'max_tokens': 256,
         }
         for stream in (False, True):
             text = ''

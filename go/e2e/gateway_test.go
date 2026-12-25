@@ -262,10 +262,11 @@ type liveCases struct {
 		BaseURL string `json:"base_url"`
 		Model   string `json:"model"`
 	} `json:"golden_measurements"`
-	Chat      []chatMode
-	AMDKDSURL string `json:"amd_kds_url"`
-	Receipts  []receiptMode
-	SystemOne []nearai.SigningAlgo
+	Chat       []chatMode
+	AMDKDSURL  string `json:"amd_kds_url"`
+	Receipts   []receiptMode
+	PQMessages []receiptMode `json:"pq_messages"`
+	SystemOne  []nearai.SigningAlgo
 }
 
 func readCases(t *testing.T) liveCases {
