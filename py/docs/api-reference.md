@@ -43,7 +43,9 @@ even when the response includes an ID.
 Install the [Python `pq` extra](../../docs/post-quantum.md) for ML-DSA.
 
 ```python
-async with InferenceClient(api_key=api_key, e2ee=True, signing_algo='ml-dsa-65') as client:
+async with InferenceClient(
+    api_key=api_key, e2ee=True, signing_algo='ml-dsa-65'
+) as client:
     result = await client.embeddings.create(model=model, input=['hello', 'world'])
     if result.id:
         await client.verify_response(result.id)
