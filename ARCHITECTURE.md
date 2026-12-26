@@ -1,15 +1,25 @@
 # SDK architecture
 
-Use the client to manage verified sessions and verify responses by ID.
-Use standalone functions to choose when to verify a deployment and which
-requests to record. The diagrams use TypeScript names throughout.
+Use [`InferenceClient`](./examples/example-js/chat-completions.ts) to verify
+deployments automatically and check individual responses by ID. Standalone
+functions let you choose when to verify a deployment and which requests
+to record.
 
 ## Client and standalone functions
 
-Both entry points share the same inference path. For each HTTP attempt,
-the client obtains a verified session for the model. A standalone call
-uses the connection and optional model key you supply. It sends the
-request without fetching attestations.
+In a chat app, reuse one client across messages. You can call
+`client.verifyDeployment` when the user selects a model or let the first
+message trigger verification. Even after a session refresh, the client
+can check an earlier reply against the evidence saved with its receipt.
+
+| Stage | With `InferenceClient` | With standalone functions |
+| --- | --- | --- |
+| [Deployment](#deployment) | The client reuses a valid session for the model or verifies the deployment before sending. | Call `verifyDeployment` separately. Inference does not fetch attestations. |
+| [Inference](#inference) | The client supplies the connection and any required model key. By default, it saves the receipt and evidence by response ID. | Supply the connection and an optional model key. Pass a fresh receipt for each reply you want to verify. |
+| [Response](#response) | Pass the response ID to `client.verifyResponse` on the same client. | Pass the receipt and verified attestations to `verifyResponse`. |
+
+Both entry points share the same inference path. The diagrams use
+TypeScript names throughout.
 
 ```mermaid
 flowchart LR
