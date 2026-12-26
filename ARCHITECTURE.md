@@ -122,50 +122,65 @@ flowchart TB
 
 ## Routing and signatures
 
-A routing pin asks the Gateway to use a replica with the specified model
-key. With Ed25519 and ECDSA, the endpoint determines whose signature the
-SDK accepts. Responses can pin a model key and still require a Gateway signature.
+Pinning a model key asks the Gateway to route the request to a replica
+with that key. Responses can pin a model key and still require a Gateway
+signature.
+
+These are the default rules for Ed25519 and ECDSA. A model signature
+must match a verified model report.
 
 | Endpoint | Supports a model key pin | Model E2EE | Accepted signer |
 | --- | --- | --- | --- |
 | Chat Completions | Yes | v4 or v3 | Gateway or model |
-| Embeddings | Yes | v4 with the default key | Gateway or model |
-| Image generation | Yes | v4 with the default key | Gateway or model |
+| Embeddings | Yes | v4 with the standard key | Gateway or model |
+| Image generation | Yes | v4 with the standard key | Gateway or model |
 | Responses | Yes | No | Gateway |
 | Messages | No | No | Gateway |
 | System One | Yes | No | Gateway or model |
 
-A model signature requires a matching verified report. Chat with an
-ephemeral key requires v4 and a signature from the selected model.
-In this mode the SDK skips replicas with invalid reports. At least one
-replica must qualify. If the service rejects the key, a client can select
-another verified key on retry. Standalone calls keep the supplied key.
+### Classical and post-quantum E2EE
 
-### ML-DSA and X-Wing
-
-With ML-DSA-65 or ML-DSA-87, the encryption mode determines whose signature
-is required. Plaintext requests verify only the Gateway. E2EE v4 uses the
-X-Wing encryption key and ML-DSA signing key from the same model report.
+Both E2EE v4 paths pin the request to a verified model key. The SDK
+decrypts the response for the caller. `verifyResponse` checks the signature
+against the encrypted request and response bytes saved in the receipt.
 
 ```mermaid
-flowchart LR
-    D("verifyDeployment"):::entry -->|plaintext| G["Verified Gateway"]:::data
-    D -->|E2EE v4| M["Verified Gateway<br/>and model replica"]:::data
-    G --> P("Send without a<br/>model pin"):::fn
-    M --> E("Pin the replica and<br/>encrypt with X-Wing"):::fn
-    P -->|Gateway signature| V("verifyResponse"):::entry
-    E -->|model signature| V
+flowchart TB
+    D("verifyDeployment"):::entry -->|Classical| C["Ed25519 or ECDSA<br/>model key"]:::data
+    D -->|Post-quantum| P["ML-DSA signing key<br/>X-Wing encryption key"]:::data
+
+    C -->|ECDH| CE("Encrypt request<br/>Decrypt response"):::fn
+    P -->|HPKE with X-Wing| PE("Encrypt request<br/>Decrypt response"):::fn
+
+    CE -->|standard key| G["Signature from the<br/>Gateway or model"]:::data
+    CE -->|ephemeral key| M["Signature from the<br/>selected replica"]:::data
+    PE -->|ephemeral key| M
+    G --> V("verifyResponse"):::entry
+    M --> V
 
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
     classDef data fill:#FFF3DC,stroke:#D9A354,color:#844B08,stroke-width:1.5px
 ```
 
-Golden Measurements requires the encrypted path because it checks both
-reports. If the service rejects a replica key, the call ends without
-replaying the prompt. The client selects a new key on the next call.
+With ephemeral keys, the SDK skips replicas whose reports fail verification.
+At least one replica must pass, and the selected replica must sign the response.
 
-[Supported endpoints and receipt IDs](./docs/post-quantum.md#verify-the-response) ·
+**Classical E2EE** uses a standard model key by default. Only Chat with v4
+can opt into ephemeral keys. If a replica rejects an ephemeral key, the
+client can select another verified replica on retry. Standalone calls
+keep the supplied key.
+
+**Post-quantum E2EE** always uses v4. The same model report binds the
+X-Wing encryption key and the ML-DSA-65 or ML-DSA-87 signing key. If the
+replica rejects the key, the call ends without replaying the prompt.
+The client selects a new key on the next call.
+
+Plaintext ML-DSA requests skip model pinning and verify only the Gateway.
+Using Golden Measurements with ML-DSA requires E2EE because the check
+also needs a model report.
+
+[Post-quantum endpoints and receipt IDs](./docs/post-quantum.md#verify-the-response) ·
 [Post-quantum Chat examples](./examples/README.md#post-quantum-chat)
 
 ## Online and offline verification

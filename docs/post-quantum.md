@@ -14,7 +14,7 @@ if the selected algorithm is unavailable.
 For Python, install the extra with `pip install 'nearai-inference-sdk[pq]'`.
 
 [Client and standalone Chat settings](../examples/README.md#post-quantum-chat) ·
-[Signing flow](../ARCHITECTURE.md#ml-dsa-and-x-wing)
+[Classical and post-quantum E2EE](../ARCHITECTURE.md#classical-and-post-quantum-e2ee)
 
 ## Choose the signer
 
