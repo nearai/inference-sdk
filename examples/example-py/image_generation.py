@@ -14,7 +14,7 @@ async def main() -> None:
             model=MODEL, prompt='A small sailboat on a calm lake'
         )
         await client.verify_response(result.id)
-        print(f'Generated images: {len(result.data)}')
+        print(f'Generated images: {len(result.data or [])}')
 
 
 if __name__ == '__main__':

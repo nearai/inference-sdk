@@ -1,7 +1,12 @@
 import asyncio
 import os
+from typing import cast
 
-from nearai_inference_sdk import DEFAULT_NEAR_AI_CLOUD_BASE_URL, InferenceClient
+from nearai_inference_sdk import (
+    DEFAULT_NEAR_AI_CLOUD_BASE_URL,
+    CreateEmbeddingResponse,
+    InferenceClient,
+)
 from openai import AsyncOpenAI
 
 BASE_URL = os.environ.get('NEARAI_BASE_URL', DEFAULT_NEAR_AI_CLOUD_BASE_URL)
@@ -21,10 +26,13 @@ async def main() -> None:
             max_retries=0,
         ) as openai,
     ):
-        result = await openai.embeddings.create(
-            model=MODEL,
-            input=['hello', 'world'],
-            encoding_format='float',
+        result = cast(
+            CreateEmbeddingResponse,
+            await openai.embeddings.create(
+                model=MODEL,
+                input=['hello', 'world'],
+                encoding_format='float',
+            ),
         )
         await client.verify_response(result.id)
         for item in result.data:
