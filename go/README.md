@@ -76,10 +76,9 @@ Reuse the client to cache verified deployments. For streaming, use
 request directly. An API key is enough for plaintext Chat. For E2EE, call
 `nearai.VerifyDeployment` first, then set `E2EE: true` and pass the returned
 `ModelKey` in `ChatCompletionOptions`.
-The [standalone example](../examples/example-go/cmd/chat-completions-standalone/main.go)
-reuses the verified deployment for JSON and streaming, with a separate
-`ResponseReceipt` for each call. `nearai.VerifyResponse` fetches the signature
-and checks the receipt.
+The [Standalone Chat example](../examples/example-go/cmd/chat-completions-standalone/main.go)
+passes a fresh `ResponseReceipt` to `nearai.NewChatCompletion`, then calls
+`nearai.VerifyResponse` to fetch the signature and check the receipt.
 
 ## Client configuration
 

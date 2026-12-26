@@ -49,7 +49,7 @@ directly, without deployment checks. For explicit verification, call
 `ResponseReceipt` to inference. Call `verify_response(&receipt, options)`
 with the verified reports and `SignatureSource::Online(&connection)`
 to fetch the signature and check the receipt.
-[JSON and streaming example](../examples/example-rs/src/bin/chat-completions-standalone.rs)
+[Standalone Chat example](../examples/example-rs/src/bin/chat-completions-standalone.rs)
 
 ## Client configuration
 

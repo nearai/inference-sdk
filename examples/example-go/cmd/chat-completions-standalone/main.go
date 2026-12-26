@@ -53,6 +53,8 @@ func run(ctx context.Context) error {
 		return fmt.Errorf("missing verified model key")
 	}
 
+	// 2. Send an encrypted Chat request
+
 	// Pin both inference and signature lookups to the verified Gateway.
 	pinned, err := nearai.NewPinnedTransport(nil, deployment.Gateway.SPKIFingerprint)
 	if err != nil {
@@ -64,82 +66,32 @@ func run(ctx context.Context) error {
 		BaseURL:    baseURL,
 		HTTPClient: &http.Client{Transport: pinned},
 	}
-
-	options := nearai.ChatCompletionOptions{
+	receipt := nearai.NewResponseReceipt()
+	completion, err := nearai.NewChatCompletion(ctx, utils.ChatParams(model), nearai.ChatCompletionOptions{
 		ClientOptions: connection,
-		E2EE:          true,
 		ModelKey:      deployment.ModelKey,
-	}
-	verification := nearai.VerifyResponseOptions{
-		ClientOptions: connection,
-		Gateway:       deployment.Gateway,
-		Models:        deployment.Models,
-	}
-
-	// Reuse the deployment for both requests. Each gets its own receipt.
-	if err := runNonStreamingExample(ctx, model, options, verification); err != nil {
-		return err
-	}
-	return runStreamingExample(ctx, model, options, verification)
-}
-
-func runNonStreamingExample(
-	ctx context.Context,
-	model string,
-	options nearai.ChatCompletionOptions,
-	verification nearai.VerifyResponseOptions,
-) error {
-	// 2. Send an encrypted Chat request
-
-	options.Receipt = nearai.NewResponseReceipt()
-	completion, err := nearai.NewChatCompletion(ctx, utils.ChatParams(model), options)
+		E2EE:          true,
+		Receipt:       receipt,
+	})
 	if err != nil {
 		return err
 	}
 
 	// 3. Verify the response signature
 
-	verified, err := nearai.VerifyResponse(ctx, options.Receipt, verification)
+	verified, err := nearai.VerifyResponse(ctx, receipt, nearai.VerifyResponseOptions{
+		ClientOptions: connection,
+		Gateway:       deployment.Gateway,
+		Models:        deployment.Models,
+	})
 	if err != nil {
 		return err
 	}
+
 	fmt.Printf("Verified %s response.\n", verified.SignatureKind)
 	if len(completion.Choices) > 0 {
 		fmt.Print(completion.Choices[0].Message.Content)
 	}
 	fmt.Println()
-	return nil
-}
-
-func runStreamingExample(
-	ctx context.Context,
-	model string,
-	options nearai.ChatCompletionOptions,
-	verification nearai.VerifyResponseOptions,
-) error {
-	// 2. Send an encrypted Chat request
-
-	options.Receipt = nearai.NewResponseReceipt()
-	stream := nearai.NewChatCompletionStreaming(ctx, utils.ChatParams(model), options)
-	defer stream.Close()
-
-	// Streamed text is provisional until the stream ends and the receipt verifies.
-	for stream.Next() {
-		if choices := stream.Current().Choices; len(choices) > 0 {
-			fmt.Print(choices[0].Delta.Content)
-		}
-	}
-	fmt.Println()
-	if err := stream.Err(); err != nil {
-		return err
-	}
-
-	// 3. Verify the response signature
-
-	verified, err := nearai.VerifyResponse(ctx, options.Receipt, verification)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Verified %s streaming response.\n", verified.SignatureKind)
 	return nil
 }

@@ -102,7 +102,7 @@ raises the stream error.
 The receipt keeps the signed bytes, ID and routing information. It holds no
 credentials or deployment reports. Release it when finished.
 
-[Standalone JSON and streaming example](../../examples/example-py/chat_completions_standalone.py)
+[Standalone Chat example](../../examples/example-py/chat_completions_standalone.py)
 
 All standalone inference options accept `api_key`, `base_url`, `headers`, `signing_algo` and
 `max_retries` with the [client defaults](#client-options). They also accept a

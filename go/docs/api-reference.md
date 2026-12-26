@@ -108,6 +108,8 @@ if err != nil {
 fmt.Println(completion.ID, verified.SignatureKind)
 ```
 
+[Standalone Chat example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
+
 All five option types include `ClientOptions`, `MaxRetries`, `SigningAlgo`
 and an optional `Receipt`. A supplied `ModelKey` determines the signing
 algorithm. If you also pass `SigningAlgo`, the two must match. Configure TLS pinning or OHTTP on `HTTPClient.Transport`.
@@ -134,7 +136,6 @@ mode fails before the request is sent. Use named fields in Go struct literals.
 For streams, use `NewStreaming` on the client resource or call
 `NewChatCompletionStreaming`, `NewResponseStreaming` or `NewMessageStreaming`.
 Check `stream.Err()` after iteration, even for an empty stream, then close it.
-[Standalone JSON and streaming example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
 
 ## Inference endpoints
 

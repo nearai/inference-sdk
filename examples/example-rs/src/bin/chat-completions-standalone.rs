@@ -1,7 +1,5 @@
 use example_rs::utils::{api_key, base_url, chat_params, model_or, Result};
-use futures_util::TryStreamExt;
 use nearai_inference_sdk::*;
-use std::io::{self, Write};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -35,6 +33,8 @@ async fn main() -> Result<()> {
         return Err("Missing verified model key".into());
     }
 
+    // 2. Send an encrypted Chat request
+
     // Pin both inference and signature lookups to the verified Gateway.
     let pinned = create_pinned_tls_client(std::slice::from_ref(spki_fingerprint))?;
     let connection = CloudApiOptions {
@@ -42,73 +42,37 @@ async fn main() -> Result<()> {
         http_client: Some(pinned),
         ..CloudApiOptions::new(api_key)
     };
-    let options = ChatCompletionOptions {
-        connection: connection.clone(),
-        model_key: deployment.model_key,
-        e2ee: true,
-        ..Default::default()
-    };
-    let verification = VerifyResponseOptions {
-        signature: SignatureSource::Online(&connection),
-        gateway: &deployment.gateway,
-        models: &deployment.models,
-    };
-
-    // Reuse the deployment for both requests. Each gets its own receipt.
-    run_non_streaming_example(&model, options.clone(), verification).await?;
-    run_streaming_example(&model, options, verification).await
-}
-
-async fn run_non_streaming_example(
-    model: &str,
-    options: ChatCompletionOptions<'_>,
-    verification: VerifyResponseOptions<'_>,
-) -> Result<()> {
-    // 2. Send an encrypted Chat request
-
     let receipt = ResponseReceipt::new();
-    let completion =
-        create_chat_completion(chat_params(model), options.with_receipt(&receipt)).await?;
+    let completion = create_chat_completion(
+        chat_params(&model),
+        ChatCompletionOptions {
+            connection: connection.clone(),
+            model_key: deployment.model_key,
+            e2ee: true,
+            receipt: Some(&receipt),
+            ..Default::default()
+        },
+    )
+    .await?;
 
     // 3. Verify the response signature
 
-    let verified = verify_response(&receipt, verification).await?;
+    let verified = verify_response(
+        &receipt,
+        VerifyResponseOptions {
+            signature: SignatureSource::Online(&connection),
+            gateway: &deployment.gateway,
+            models: &deployment.models,
+        },
+    )
+    .await?;
+
     println!("Verified {:?} response.", verified.signature_kind());
     println!(
         "{}",
         completion["choices"][0]["message"]["content"]
             .as_str()
             .unwrap_or_default()
-    );
-    Ok(())
-}
-
-async fn run_streaming_example(
-    model: &str,
-    options: ChatCompletionOptions<'_>,
-    verification: VerifyResponseOptions<'_>,
-) -> Result<()> {
-    // 2. Send an encrypted Chat request
-
-    let receipt = ResponseReceipt::new();
-    let mut stream =
-        create_chat_completion_stream(chat_params(model), options.with_receipt(&receipt)).await?;
-
-    // Streamed text is provisional until the stream ends and the receipt verifies.
-    while let Some(chunk) = stream.try_next().await? {
-        if let Some(text) = chunk["choices"][0]["delta"]["content"].as_str() {
-            print!("{text}");
-            io::stdout().flush()?;
-        }
-    }
-    println!();
-
-    // 3. Verify the response signature
-
-    let verified = verify_response(&receipt, verification).await?;
-    println!(
-        "Verified {:?} streaming response.",
-        verified.signature_kind()
     );
     Ok(())
 }

@@ -99,7 +99,7 @@ permits them.
 `ApiError::CompletionNotFound` until a response ID is recorded.
 For streams the ID can appear before the full response is ready.
 
-[Standalone JSON and streaming example](../../examples/example-rs/src/bin/chat-completions-standalone.rs)
+[Standalone Chat example](../../examples/example-rs/src/bin/chat-completions-standalone.rs)
 
 ## Inference endpoints
 

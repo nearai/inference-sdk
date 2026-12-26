@@ -43,8 +43,8 @@ For [standalone inference](./api-reference.md#standalone-inference), call
 E2EE. Set `ChatCompletionOptions.Receipt` to a fresh receipt for each
 call. After reading the reply, pass the verified Gateway and model reports
 to `nearai.VerifyResponse(ctx, receipt, verifyOptions)`.
-The [standalone example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
-reuses one verified deployment and checks each response with its own receipt.
+The [Standalone Chat example](../../examples/example-go/cmd/chat-completions-standalone/main.go)
+uses the same TLS-pinned connection for inference and signature lookup.
 
 ## Verify a deployment before Chat
 
