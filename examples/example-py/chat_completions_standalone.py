@@ -22,6 +22,9 @@ MODEL = os.environ.get('NEARAI_MODEL', 'deepseek-ai/DeepSeek-V4.1-Flash-1017')
 
 async def main() -> None:
     api_key = os.environ['NEARAI_API_KEY']
+
+    # 1. Verify the deployment
+
     deployment = await verify_deployment(
         MODEL,
         options=VerifyDeploymentOptions(base_url=BASE_URL, golden_measurements=True),
@@ -38,6 +41,7 @@ async def main() -> None:
     if pin is None or deployment.model_key is None:
         raise RuntimeError('Missing verified Gateway TLS pin or model key')
 
+    # Pin both inference and signature lookups to the verified Gateway.
     async with create_pinned_tls_client(pin) as pinned:
         options = ChatCompletionOptions(
             api_key=api_key,
@@ -47,6 +51,7 @@ async def main() -> None:
             model_key=deployment.model_key,
         )
 
+        # Reuse the deployment for both requests. Each gets its own receipt.
         await run_non_streaming_example(options, deployment)
         await run_streaming_example(options, deployment)
 
@@ -55,6 +60,8 @@ async def run_non_streaming_example(
     options: ChatCompletionOptions,
     deployment: AttestationVerificationResult,
 ) -> None:
+    # 2. Send an encrypted Chat request
+
     receipt = create_response_receipt()
     completion = await create_chat_completion(
         model=MODEL,
@@ -62,6 +69,8 @@ async def run_non_streaming_example(
         max_completion_tokens=1024,
         options=replace(options, receipt=receipt),
     )
+
+    # 3. Verify the response signature
 
     verified = await verify_response(
         receipt,
@@ -79,6 +88,8 @@ async def run_streaming_example(
     options: ChatCompletionOptions,
     deployment: AttestationVerificationResult,
 ) -> None:
+    # 2. Send an encrypted Chat request
+
     receipt = create_response_receipt()
     stream = await create_chat_completion(
         model=MODEL,
@@ -87,12 +98,15 @@ async def run_streaming_example(
         stream=True,
         options=replace(options, receipt=receipt),
     )
+
     # Streamed text is provisional until the stream ends and the receipt verifies.
     async with stream:
         async for chunk in stream:
             if chunk.choices:
                 print(chunk.choices[0].delta.content or '', end='', flush=True)
     print()
+
+    # 3. Verify the response signature
 
     verified = await verify_response(
         receipt,

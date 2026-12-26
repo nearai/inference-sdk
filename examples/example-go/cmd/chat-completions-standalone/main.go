@@ -26,6 +26,9 @@ func run(ctx context.Context) error {
 	}
 	model := utils.ModelOr("deepseek-ai/DeepSeek-V4.1-Flash-1017")
 	baseURL := utils.BaseURL()
+
+	// 1. Verify the deployment
+
 	verifier, err := nearai.CreateDefaultGoldenMeasurementsVerifier()
 	if err != nil {
 		return err
@@ -73,6 +76,7 @@ func run(ctx context.Context) error {
 		Models:        deployment.Models,
 	}
 
+	// Reuse the deployment for both requests. Each gets its own receipt.
 	if err := runNonStreamingExample(ctx, model, options, verification); err != nil {
 		return err
 	}
@@ -85,11 +89,16 @@ func runNonStreamingExample(
 	options nearai.ChatCompletionOptions,
 	verification nearai.VerifyResponseOptions,
 ) error {
+	// 2. Send an encrypted Chat request
+
 	options.Receipt = nearai.NewResponseReceipt()
 	completion, err := nearai.NewChatCompletion(ctx, utils.ChatParams(model), options)
 	if err != nil {
 		return err
 	}
+
+	// 3. Verify the response signature
+
 	verified, err := nearai.VerifyResponse(ctx, options.Receipt, verification)
 	if err != nil {
 		return err
@@ -108,9 +117,12 @@ func runStreamingExample(
 	options nearai.ChatCompletionOptions,
 	verification nearai.VerifyResponseOptions,
 ) error {
+	// 2. Send an encrypted Chat request
+
 	options.Receipt = nearai.NewResponseReceipt()
 	stream := nearai.NewChatCompletionStreaming(ctx, utils.ChatParams(model), options)
 	defer stream.Close()
+
 	// Streamed text is provisional until the stream ends and the receipt verifies.
 	for stream.Next() {
 		if choices := stream.Current().Choices; len(choices) > 0 {
@@ -121,6 +133,8 @@ func runStreamingExample(
 	if err := stream.Err(); err != nil {
 		return err
 	}
+
+	// 3. Verify the response signature
 
 	verified, err := nearai.VerifyResponse(ctx, options.Receipt, verification)
 	if err != nil {

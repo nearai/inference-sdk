@@ -16,6 +16,8 @@ const MODEL =
 async function main(): Promise<void> {
   if (!API_KEY) throw new Error('NEARAI_API_KEY is required');
 
+  // 1. Verify the deployment
+
   const deployment = await verifyDeployment(MODEL, {
     baseUrl: BASE_URL,
     goldenMeasurements: true,
@@ -30,6 +32,7 @@ async function main(): Promise<void> {
   if (gateway.tlsBinding.kind !== 'attested' || !modelKey)
     throw new Error('Missing verified Gateway TLS pin or model key');
 
+  // Pin both inference and signature lookups to the verified Gateway.
   const connection = {
     apiKey: API_KEY,
     baseUrl: BASE_URL,
@@ -39,6 +42,7 @@ async function main(): Promise<void> {
   const options = { ...connection, modelKey, e2ee: true };
   const verification = { ...connection, gateway, models };
 
+  // Reuse the deployment for both requests. Each gets its own receipt.
   await runNonStreamingExample(options, verification);
   await runStreamingExample(options, verification);
 }
@@ -47,6 +51,8 @@ async function runNonStreamingExample(
   options: ChatCompletionOptions,
   verification: VerifyResponseOptions,
 ): Promise<void> {
+  // 2. Send an encrypted Chat request
+
   const receipt = createResponseReceipt();
   const completion = await createChatCompletion(
     {
@@ -57,6 +63,8 @@ async function runNonStreamingExample(
     { ...options, receipt },
   );
 
+  // 3. Verify the response signature
+
   const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} response.`);
   console.log(completion.choices[0]?.message.content ?? '');
@@ -66,6 +74,8 @@ async function runStreamingExample(
   options: ChatCompletionOptions,
   verification: VerifyResponseOptions,
 ): Promise<void> {
+  // 2. Send an encrypted Chat request
+
   const receipt = createResponseReceipt();
   const stream = await createChatCompletion(
     {
@@ -76,11 +86,14 @@ async function runStreamingExample(
     },
     { ...options, receipt },
   );
+
   // Streamed text is provisional until the stream ends and the receipt verifies.
   for await (const chunk of stream) {
     process.stdout.write(chunk.choices[0]?.delta.content ?? '');
   }
   process.stdout.write('\n');
+
+  // 3. Verify the response signature
 
   const verified = await verifyResponse(receipt, verification);
   console.log(`Verified ${verified.signatureKind} streaming response.`);
