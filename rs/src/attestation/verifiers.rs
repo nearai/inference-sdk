@@ -11,12 +11,15 @@ pub trait DeploymentVerifier: Send + Sync {
     async fn verify(&self, deployment: &MeasuredDeployment) -> Result<(), VerificationError>;
 }
 
-/// TCB statuses accepted during attestation verification.
+/// TCB policy for a Gateway attestation.
 #[derive(Clone, Debug, Default)]
-pub struct AttestationPolicy {
+pub struct GatewayAttestationPolicy {
     /// Defaults to `UpToDate`, `OutOfDate`, and `TDRelaunchAdvised` when omitted.
     pub accepted_tcb_statuses: Option<Vec<TcbStatus>>,
 }
+
+#[deprecated(note = "use GatewayAttestationPolicy")]
+pub type AttestationPolicy = GatewayAttestationPolicy;
 
 /// Model-specific policy.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

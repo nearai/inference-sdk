@@ -102,13 +102,18 @@ export type DeploymentVerifier = (
   deployment: MeasuredDeployment,
 ) => Awaitable<void>;
 
-export type AttestationPolicy = {
+export type TcbPolicy = {
   readonly acceptedTcbStatuses?: readonly TcbStatus[];
 };
 
-export type ModelAttestationPolicy = AttestationPolicy & {
+export type GatewayAttestationPolicy = TcbPolicy;
+
+export type ModelAttestationPolicy = TcbPolicy & {
   readonly gpuEvidence?: 'if-present' | 'required';
 };
+
+/** @deprecated Use GatewayAttestationPolicy instead. */
+export type AttestationPolicy = GatewayAttestationPolicy;
 
 export type CpuVerifiers = {
   intel?: IntelCpuVerifier;
@@ -168,7 +173,7 @@ export type VerifyGatewayAttestationParams = {
   readonly attestation: GatewayAttestation;
   readonly clientBinding: GatewayClientBinding;
   /** TCB statuses accepted for this Gateway attestation. */
-  readonly policy?: AttestationPolicy;
+  readonly policy?: GatewayAttestationPolicy;
   readonly verifiers?: GatewayAttestationVerifiers;
 };
 

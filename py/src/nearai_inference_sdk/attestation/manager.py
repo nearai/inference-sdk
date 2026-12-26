@@ -8,9 +8,9 @@ from ..types.compose_manager import (
     VerifiedComposeManagerAttestation,
 )
 from ..types.verification import (
-    AttestationPolicy,
     IntelCpuVerifier,
     RuntimeMeasurements,
+    TcbPolicy,
     TdxBootMeasurements,
 )
 from ..utils.common import require_byte_length, sha256, trim_hex_prefix
@@ -27,7 +27,7 @@ async def verify_compose_manager_attestation(
     attestation: ComposeManagerAttestation,
     app_compose: str,
     nonce: str,
-    policy: AttestationPolicy | None = None,
+    policy: TcbPolicy | None = None,
     tdx_quote_verifier: IntelCpuVerifier | None = None,
     *,
     model_boot: TdxBootMeasurements | None,

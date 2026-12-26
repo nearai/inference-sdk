@@ -5,8 +5,8 @@ use super::bindings::{
 use super::event_log::verify_and_replay_rtmr3;
 use crate::VerificationError;
 use crate::{
-    AttestationEvidence, AttestationPolicy, DefaultIntelCpuVerifier, IntelCpuVerifier,
-    MeasuredDeployment, SigningIdentity, TcbStatus, TdxQuoteVerificationResult,
+    AttestationEvidence, DefaultIntelCpuVerifier, IntelCpuVerifier, MeasuredDeployment,
+    SigningIdentity, TcbStatus, TdxQuoteVerificationResult,
 };
 
 const DEFAULT_ACCEPTED_TCB_STATUSES: [TcbStatus; 3] = [
@@ -24,14 +24,18 @@ pub(super) struct VerifiedDstackQuote<'a> {
 pub(super) async fn verify_dstack_quote<'a>(
     attestation: &'a AttestationEvidence,
     nonce: &str,
-    policy: Option<&AttestationPolicy>,
+    accepted_tcb_statuses: Option<&[TcbStatus]>,
     tdx_quote_verifier: Option<&dyn IntelCpuVerifier>,
     reported_quote_data: Option<&str>,
 ) -> Result<VerifiedDstackQuote<'a>, VerificationError> {
     verify_reported_nonce(&attestation.nonce, nonce, "attestation_nonce")?;
     let signer = validate_signing_identity(&attestation.signer)?;
-    let quote =
-        verify_tdx_quote_policy(&attestation.intel_quote, policy, tdx_quote_verifier).await?;
+    let quote = verify_tdx_quote_policy(
+        &attestation.intel_quote,
+        accepted_tcb_statuses,
+        tdx_quote_verifier,
+    )
+    .await?;
     verify_report_data_claim(reported_quote_data, &quote.report_data)?;
     Ok(VerifiedDstackQuote {
         attestation,
@@ -42,7 +46,7 @@ pub(super) async fn verify_dstack_quote<'a>(
 
 pub(super) async fn verify_tdx_quote_policy(
     intel_quote: &str,
-    policy: Option<&AttestationPolicy>,
+    accepted_tcb_statuses: Option<&[TcbStatus]>,
     tdx_quote_verifier: Option<&dyn IntelCpuVerifier>,
 ) -> Result<TdxQuoteVerificationResult, VerificationError> {
     let quote = match tdx_quote_verifier {
@@ -62,9 +66,7 @@ pub(super) async fn verify_tdx_quote_policy(
     if quote.debug_enabled {
         return Err(VerificationError::DebugEnabled);
     }
-    let accepted = policy
-        .and_then(|policy| policy.accepted_tcb_statuses.as_deref())
-        .unwrap_or(&DEFAULT_ACCEPTED_TCB_STATUSES);
+    let accepted = accepted_tcb_statuses.unwrap_or(&DEFAULT_ACCEPTED_TCB_STATUSES);
     if !accepted.contains(&quote.tcb_status) {
         return Err(VerificationError::TcbStatusNotAllowed {
             actual: quote.tcb_status,

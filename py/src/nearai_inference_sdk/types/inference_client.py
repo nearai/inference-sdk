@@ -16,7 +16,7 @@ from ..encryption.model_key import RoutingKey
 from .chat import CompletionSignature
 from .golden_measurements import GoldenMeasurementsResult
 from .verification import (
-    AttestationPolicy,
+    GatewayAttestationPolicy,
     GatewayAttestationVerifiers,
     GatewayDeploymentPolicy,
     MeasuredDeployment,
@@ -70,7 +70,7 @@ type DeploymentPolicy = Callable[[str, MeasuredDeployment], Awaitable[None] | No
 
 
 @dataclass(frozen=True, kw_only=True)
-class GatewayVerificationPolicy(AttestationPolicy):
+class GatewayVerificationPolicy(GatewayAttestationPolicy):
     """Apply a deployment check before sending requests through the Gateway."""
 
     deployment: GatewayDeploymentPolicy | None = None
@@ -86,7 +86,7 @@ class ModelVerificationPolicy(ModelAttestationPolicy):
 @dataclass(frozen=True, kw_only=True)
 class GatewayVerificationOptions:
     include_spki_fingerprint: bool = True
-    policy: GatewayVerificationPolicy | AttestationPolicy | None = None
+    policy: GatewayVerificationPolicy | GatewayAttestationPolicy | None = None
     verifiers: GatewayAttestationVerifiers | None = None
 
 

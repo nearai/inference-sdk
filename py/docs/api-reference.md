@@ -324,6 +324,9 @@ queries also accept `signing_address` and `key_mode='ephemeral'`.
 | Find all reports for the model signer | `find_model_attestations_for_signature(models, signature)` |
 | Verify the exact signed bytes | `verify_model_response(request_body, response_body, signature, attestation)` or `verify_gateway_response(...)` |
 
+To filter TCB statuses, set `accepted_tcb_statuses` on `GatewayAttestationPolicy`
+or `ModelAttestationPolicy`. The model policy also accepts `gpu_evidence='required'`.
+
 Await fetches and attestation checks. Signer matching, `verify_model_response`
 and `verify_gateway_response` are synchronous. Pass the verified attestation
 and the original request and response bytes to the verifier.
@@ -423,8 +426,8 @@ that accept HTTPX.
 - Replace `await client.verify(model)` with `await client.verify_deployment(model)`.
   For individual reports and signatures, replace `AttestationClient` with
   the [standalone functions](#manual-verification).
-- Replace `AttestationVerifiers` with `GatewayAttestationVerifiers` for the
-  Gateway. Keep `ModelAttestationVerifiers` for models.
+- For Gateway checks, replace `AttestationPolicy` with `GatewayAttestationPolicy`
+  and `AttestationVerifiers` with `GatewayAttestationVerifiers`.
 - Move `deployment_policy` to `model_verification.policy.deployment`. Move
   `verifiers.deployment` to the corresponding [deployment policy](./verification-guide.md#set-deployment-policy).
   The model callback receives the requested model ID before the deployment.

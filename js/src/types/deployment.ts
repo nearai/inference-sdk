@@ -8,7 +8,7 @@ import type { CloudApiOptions } from './cloud-api';
 import type { ModelKeyOptions } from './e2ee';
 import type { Awaitable } from './shared';
 import type {
-  AttestationPolicy,
+  GatewayAttestationPolicy,
   GatewayAttestationVerifiers,
   MeasuredDeployment,
   ModelAttestationPolicy,
@@ -32,7 +32,7 @@ export type DeploymentPolicyParams = {
   readonly deployment: MeasuredDeployment;
 };
 
-export type GatewayVerificationPolicy = AttestationPolicy & {
+export type GatewayVerificationPolicy = GatewayAttestationPolicy & {
   readonly deployment?: GatewayDeploymentPolicy;
 };
 

@@ -1,7 +1,7 @@
 mod support;
 
 use nearai_inference_sdk::{
-    verify_gateway_attestation, AttestationEventLog, AttestationPolicy, CpuVerifiers,
+    verify_gateway_attestation, AttestationEventLog, CpuVerifiers, GatewayAttestationPolicy,
     GatewayAttestationVerifiers, GatewayClientBinding, GatewayTlsBinding, TcbStatus,
     VerificationError,
 };
@@ -204,7 +204,7 @@ async fn applies_an_explicit_gateway_tcb_policy() {
     ] {
         let mut quote = gateway_tls_quote(status);
         quote.advisory_ids = vec!["example-advisory".into()];
-        let policy = AttestationPolicy {
+        let policy = GatewayAttestationPolicy {
             accepted_tcb_statuses: Some(accepted.clone()),
         };
         let intel = FixtureIntelCpuVerifier(quote);

@@ -6,6 +6,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
+from typing_extensions import deprecated
+
 from .attestation_common import SigningAlgo, SigningIdentity, TcbStatus
 from .attestation_gateway import GatewayAttestation
 from .attestation_model import ModelAttestation
@@ -98,15 +100,25 @@ class GpuVerifiers:
 
 
 @dataclass(frozen=True, kw_only=True)
-class AttestationPolicy:
+class TcbPolicy:
     """Filter Intel TCB results. SEV-SNP maps successful verification to UpToDate."""
 
     accepted_tcb_statuses: tuple[TcbStatus, ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
-class ModelAttestationPolicy(AttestationPolicy):
+class GatewayAttestationPolicy(TcbPolicy):
+    """TCB policy for a Gateway attestation."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class ModelAttestationPolicy(TcbPolicy):
     gpu_evidence: Literal['if-present', 'required'] = 'if-present'
+
+
+@deprecated('Use GatewayAttestationPolicy instead.', category=None)
+class AttestationPolicy(GatewayAttestationPolicy):
+    pass
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -183,6 +195,7 @@ __all__ = [
     'AttestationPolicy',
     'CpuVerifiers',
     'DeploymentVerifier',
+    'GatewayAttestationPolicy',
     'GatewayAttestationVerifiers',
     'GatewayClientBinding',
     'GatewayDeploymentPolicy',

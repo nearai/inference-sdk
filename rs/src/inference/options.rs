@@ -214,8 +214,8 @@ pub struct GatewayVerificationPolicy {
     pub deployment: Option<Arc<dyn GatewayDeploymentPolicy>>,
 }
 
-impl From<AttestationPolicy> for GatewayVerificationPolicy {
-    fn from(value: AttestationPolicy) -> Self {
+impl From<GatewayAttestationPolicy> for GatewayVerificationPolicy {
+    fn from(value: GatewayAttestationPolicy) -> Self {
         Self {
             accepted_tcb_statuses: value.accepted_tcb_statuses,
             deployment: None,

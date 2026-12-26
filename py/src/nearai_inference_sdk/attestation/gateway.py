@@ -7,7 +7,7 @@ from ..types.attestation_common import is_pq
 from ..types.attestation_gateway import GatewayAttestation
 from ..types.collateral import GatewayCollateral
 from ..types.verification import (
-    AttestationPolicy,
+    GatewayAttestationPolicy,
     GatewayAttestationVerifiers,
     GatewayClientBinding,
     GatewayTlsBinding,
@@ -28,7 +28,7 @@ async def verify_gateway_attestation(
     attestation: GatewayAttestation,
     client_binding: GatewayClientBinding,
     *,
-    policy: AttestationPolicy | None = None,
+    policy: GatewayAttestationPolicy | None = None,
     verifiers: GatewayAttestationVerifiers | None = None,
     collateral: GatewayCollateral | None = None,
 ) -> VerifiedGatewayAttestation:

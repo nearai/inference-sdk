@@ -9,9 +9,9 @@ use super::verifiers::check_legacy_deployment;
 use crate::hardware::nvidia;
 use crate::VerificationError;
 use crate::{
-    AttestationPolicy, DefaultNvidiaGpuVerifier, GpuEvidenceRequirement, GpuEvidenceStatus,
-    ModelAttestation, ModelAttestationVerifiers, ModelClientBinding, NvidiaGpuVerifier,
-    VerifiedAttestationEvidence, VerifiedModelAttestation,
+    DefaultNvidiaGpuVerifier, GpuEvidenceRequirement, GpuEvidenceStatus, ModelAttestation,
+    ModelAttestationVerifiers, ModelClientBinding, NvidiaGpuVerifier, VerifiedAttestationEvidence,
+    VerifiedModelAttestation,
 };
 
 /// Verify model evidence returned through NEAR AI Cloud. A successful model
@@ -65,13 +65,11 @@ pub async fn verify_model_attestation<'a>(
         }
         (cpu, verifiers.nvidia, cpu.intel)
     };
-    let common_policy = policy.map(|policy| AttestationPolicy {
-        accepted_tcb_statuses: policy.accepted_tcb_statuses.clone(),
-    });
+    let accepted_tcb_statuses = policy.and_then(|policy| policy.accepted_tcb_statuses.as_deref());
     let model = &attestation.evidence;
     verify_reported_nonce(&model.nonce, &client_binding.nonce, "attestation_nonce")?;
     let signer = validate_signing_identity(&model.signer)?;
-    let hardware = verify_model_hardware(attestation, common_policy.as_ref(), cpu).await?;
+    let hardware = verify_model_hardware(attestation, accepted_tcb_statuses, cpu).await?;
     let (verified_key, model_key_id) =
         verify_model_binding(attestation, client_binding, &signer, &hardware.report_data)?;
     let manager = if let Some((manager, verifier)) = manager_report.zip(manager_verifier) {
@@ -81,7 +79,7 @@ pub async fn verify_model_attestation<'a>(
                 &model.app_compose,
                 &hardware,
                 &client_binding.nonce,
-                common_policy.as_ref(),
+                accepted_tcb_statuses,
                 Some(verifier),
             )
             .await?,

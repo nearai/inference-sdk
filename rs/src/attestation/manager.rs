@@ -9,8 +9,7 @@ use super::dstack::ModelHardware;
 use super::event_log::verify_and_replay_rtmr3;
 use crate::utils::{decode_hex, present, require_input_bytes, sha256};
 use crate::{
-    AttestationEventLog, AttestationPolicy, IntelCpuVerifier, RuntimeMeasurements, TcbStatus,
-    VerificationError,
+    AttestationEventLog, IntelCpuVerifier, RuntimeMeasurements, TcbStatus, VerificationError,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -87,11 +86,12 @@ pub(super) async fn verify_compose_manager_attestation(
     app_compose: &str,
     model: &ModelHardware,
     nonce: &str,
-    policy: Option<&AttestationPolicy>,
+    accepted_tcb_statuses: Option<&[TcbStatus]>,
     verifier: Option<&dyn IntelCpuVerifier>,
 ) -> Result<VerifiedComposeManagerAttestation, VerificationError> {
     verify_reported_nonce(&attestation.nonce, nonce, "compose_manager_attestation")?;
-    let quote = verify_tdx_quote_policy(&attestation.intel_quote, policy, verifier).await?;
+    let quote =
+        verify_tdx_quote_policy(&attestation.intel_quote, accepted_tcb_statuses, verifier).await?;
     verify_report_data_claim(
         attestation.reported_quote_data.as_deref(),
         &quote.report_data,

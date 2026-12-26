@@ -144,7 +144,7 @@ async fn authenticate_gateway(
     options: &InferenceClientOptions,
 ) -> Result<VerifiedGatewayAttestation, VerificationError> {
     let settings = &options.gateway_verification;
-    let policy = settings.policy.as_ref().map(|p| AttestationPolicy {
+    let policy = settings.policy.as_ref().map(|p| GatewayAttestationPolicy {
         accepted_tcb_statuses: p.accepted_tcb_statuses.clone(),
     });
     let gateway = verify_gateway_attestation(

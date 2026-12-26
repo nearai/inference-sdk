@@ -296,8 +296,13 @@ Supply that transport as `fetch` for model and signature lookups.
 
 `fetchModelAttestations` accepts `signingAddress` to filter by signer and
 `keyMode: 'ephemeral'` to request process keys. Verify each report with the
-returned `clientBinding`. Signature lookup requires a bearer credential
-with access to the completion. Pass the matching verified `attestation`,
+returned `clientBinding`.
+
+To filter TCB statuses, set `acceptedTcbStatuses` on `GatewayAttestationPolicy`
+or `ModelAttestationPolicy`. The model policy also accepts `gpuEvidence: 'required'`.
+
+Signature lookup requires a bearer credential with access to the completion.
+Pass the matching verified `attestation`,
 `signature`, `requestBody` and `responseBody` to the response verifier.
 For E2EE, use the encrypted bytes. For ML-DSA, pass `responseId` to
 `verifyGatewayResponse` or the prepared request’s `endpointPath` and
@@ -409,8 +414,8 @@ of the 0.6.0 root import.
   For individual reports and signatures, replace `AttestationClient` with
   [standalone functions](#manual-verification) such as
   `fetchModelAttestations({ model, apiKey, baseUrl })`.
-- Replace `AttestationVerifiers` with `GatewayAttestationVerifiers` for the
-  Gateway. Keep `ModelAttestationVerifiers` for models.
+- For Gateway checks, replace `AttestationPolicy` with `GatewayAttestationPolicy`
+  and `AttestationVerifiers` with `GatewayAttestationVerifiers`.
 - Move `deploymentPolicy` to `modelVerification.policy.deployment` with the same
   callback. Move each `verifiers.deployment` to the corresponding
   `policy.deployment`. The model callback now receives `{ model, deployment }`.

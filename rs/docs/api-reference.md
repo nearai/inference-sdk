@@ -281,14 +281,13 @@ Use the same `signing_algo` for reports and signatures. Model report queries als
 accept `signing_address` and `key_mode`. Verify each report with the original
 `client_binding`.
 
-| Report | Options | Verifiers |
-| --- | --- | --- |
-| Gateway | `GatewayAttestationOptions` | `GatewayAttestationVerifiers` |
-| Model | `ModelAttestationOptions` | `ModelAttestationVerifiers` |
+| Report | Options | Policy | Verifiers |
+| --- | --- | --- | --- |
+| Gateway | `GatewayAttestationOptions` | `GatewayAttestationPolicy` | `GatewayAttestationVerifiers` |
+| Model | `ModelAttestationOptions` | `ModelAttestationPolicy` | `ModelAttestationVerifiers` |
 
 Use the options type's `default()` for online checks or `offline(&collateral)`
-for fixed materials.
-Apply `AttestationPolicy` or `ModelAttestationPolicy` with `with_policy(&policy)`.
+for fixed materials. Apply the policy with `with_policy(&policy)`.
 
 For custom downloads, `parse_model_collateral_params(&report)` reads CPU
 and optional Compose Manager lookup parameters. Use
@@ -376,6 +375,8 @@ a receipt ID. Pass the ID in `result["id"]` to `client.verify_response`.
 - Replace `client.verify(model).await` with `client.verify_deployment(model).await`.
   For individual lookups, use the [standalone functions](#manual-verification)
   with `CloudApiOptions` in place of `AttestationClient`.
+- For Gateway checks, replace `AttestationPolicy` with `GatewayAttestationPolicy`
+  and `AttestationVerifiers` with `GatewayAttestationVerifiers`.
 - Convert an existing Gateway or model policy with `Some(policy.into())`.
   Move deployment checks to `gateway_verification.policy.deployment` or
   `model_verification.policy.deployment`. The [model callback](verification-guide.md#deployment-policies)

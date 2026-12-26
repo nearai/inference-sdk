@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from nearai_inference_sdk import (
-    AttestationPolicy,
     CpuVerifiers,
+    GatewayAttestationPolicy,
     GatewayAttestationVerifiers,
     GatewayClientBinding,
     GatewayVerificationPolicy,
@@ -133,7 +133,7 @@ async def test_gateway_attestation_honors_accepted_tcb_statuses(
                 nonce=NONCE,
                 spki_fingerprint=TLS_FINGERPRINT,
             ),
-            policy=AttestationPolicy(accepted_tcb_statuses=accepted),
+            policy=GatewayAttestationPolicy(accepted_tcb_statuses=accepted),
             verifiers=GatewayAttestationVerifiers(
                 cpu=CpuVerifiers(
                     intel=lambda _: create_gateway_tls_quote(

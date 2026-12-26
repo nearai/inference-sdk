@@ -34,7 +34,7 @@ pub use verifiers::*;
 
 /// Verification inputs for one Gateway report.
 pub type GatewayAttestationOptions<'a> =
-    AttestationOptions<'a, AttestationPolicy, GatewayCollateral>;
+    AttestationOptions<'a, GatewayAttestationPolicy, GatewayCollateral>;
 
 /// Verification inputs for one model report.
 pub type ModelAttestationOptions<'a> =

@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import bootEvents from '../../test-fixtures/boot-events.json';
 import type {
   GatewayAttestation,
+  GatewayAttestationPolicy,
   GatewayVerificationPolicy,
 } from '../src/browser';
 import { verifyGatewayAttestation } from '../src/browser';
@@ -120,11 +121,14 @@ describe('gateway attestation verification', () => {
     async ({ actual, accepted }) => {
       const advisoryIds = ['example-advisory'];
       const quote = createGatewayTlsQuote({ tcbStatus: actual, advisoryIds });
+      const policy: GatewayAttestationPolicy = {
+        acceptedTcbStatuses: accepted,
+      };
       await expect(
         verifyGatewayAttestation({
           attestation: createGatewayAttestation(),
           clientBinding: { nonce, spkiFingerprint: tlsFingerprint },
-          policy: { acceptedTcbStatuses: [...accepted] },
+          policy,
           verifiers: { cpu: { intel: () => quote } },
         }),
       ).rejects.toMatchObject({

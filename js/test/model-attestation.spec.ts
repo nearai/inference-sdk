@@ -6,7 +6,11 @@ import { computeAddress, SigningKey } from 'ethers';
 import eventErrors from '../../test-fixtures/attestation-event-errors.json';
 import payloadErrors from '../../test-fixtures/nvidia-payload-errors.json';
 import requestErrors from '../../test-fixtures/nvidia-request-errors.json';
-import type { IntelCpuVerifier, ModelVerificationPolicy } from '../src/browser';
+import type {
+  IntelCpuVerifier,
+  ModelAttestationPolicy,
+  ModelVerificationPolicy,
+} from '../src/browser';
 import {
   ApiError,
   createDefaultNvidiaGpuVerifier,
@@ -342,11 +346,14 @@ describe('model attestation verification', () => {
 
     expect(accepted.tcbStatus).toBe('OutOfDate');
 
+    const policy: ModelAttestationPolicy = {
+      acceptedTcbStatuses: ['UpToDate'],
+    };
     await expect(
       verifyModelAttestation({
         attestation: createModelAttestation(),
         clientBinding: { nonce },
-        policy: { acceptedTcbStatuses: ['UpToDate'] },
+        policy,
         verifiers: {
           cpu: {
             intel: async () => createModelQuote({ tcbStatus: 'OutOfDate' }),

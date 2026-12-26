@@ -17,7 +17,7 @@ from nearai_inference_sdk.attestation.dstack import verify_tdx_quote
 from nearai_inference_sdk.hardware import intel
 from nearai_inference_sdk.types.attestation_common import TcbStatus
 from nearai_inference_sdk.types.verification import (
-    AttestationPolicy,
+    GatewayAttestationPolicy,
     TdxQuoteVerificationResult,
 )
 
@@ -176,7 +176,7 @@ async def test_dcap_td15_reports_and_tcb_policy(
         with pytest.raises(VerificationError) as raised:
             await verify_tdx_quote('aabb', None, None)
         assert raised.value.failure.code == 'policy.tcb_status_not_allowed'
-    policy = AttestationPolicy(accepted_tcb_statuses=(status,))
+    policy = GatewayAttestationPolicy(accepted_tcb_statuses=(status,))
     assert await verify_tdx_quote('aabb', policy, None) == result
 
 

@@ -13,9 +13,9 @@ from ..types.attestation_common import (
     TcbStatus,
 )
 from ..types.verification import (
-    AttestationPolicy,
     IntelCpuVerifier,
     MeasuredDeployment,
+    TcbPolicy,
     TdxBootMeasurements,
     TdxQuoteVerificationResult,
 )
@@ -47,7 +47,7 @@ async def verify_dstack_quote(
     attestation: AttestationEvidence,
     reported_quote_data: str | None,
     nonce: str,
-    policy: AttestationPolicy | None,
+    policy: TcbPolicy | None,
     tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> VerifiedDstackQuote:
     signer = verify_signer(attestation, nonce)
@@ -59,7 +59,7 @@ async def verify_dstack_quote(
 
 async def verify_tdx_quote(
     intel_quote: str,
-    policy: AttestationPolicy | None,
+    policy: TcbPolicy | None,
     tdx_quote_verifier: IntelCpuVerifier | None,
 ) -> TdxQuoteVerificationResult:
     verifier = (
@@ -88,7 +88,7 @@ async def verify_tdx_quote(
 
 
 def require_tcb_status(
-    status: TcbStatus, advisory_ids: tuple[str, ...], policy: AttestationPolicy | None
+    status: TcbStatus, advisory_ids: tuple[str, ...], policy: TcbPolicy | None
 ) -> None:
     accepted = _accepted_tcb_statuses(policy)
     if status not in accepted:
@@ -114,7 +114,7 @@ def verify_dstack_deployment(
     )
 
 
-def _accepted_tcb_statuses(policy: AttestationPolicy | None) -> tuple[TcbStatus, ...]:
+def _accepted_tcb_statuses(policy: TcbPolicy | None) -> tuple[TcbStatus, ...]:
     if policy is None or policy.accepted_tcb_statuses is None:
         return DEFAULT_ACCEPTED_TCB_STATUSES
     return policy.accepted_tcb_statuses

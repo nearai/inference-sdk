@@ -1,10 +1,7 @@
 use super::cpu::{verify_dstack_deployment, verify_tdx_quote_policy, VerifiedDstackQuote};
 use crate::hardware::dstack::{CheckFailure, Evidence, HardwareClaims, Prepared};
 use crate::utils::errors::{protocol, VerificationError};
-use crate::{
-    AmdCpuVerifier, AttestationPolicy, CpuVerifiers, IntelCpuVerifier, RuntimeMeasurements,
-    TcbStatus,
-};
+use crate::{AmdCpuVerifier, CpuVerifiers, IntelCpuVerifier, RuntimeMeasurements, TcbStatus};
 use crate::{AmdSnpCollateralParams, DefaultAmdCpuVerifier};
 
 pub(super) struct ModelHardware {
@@ -80,12 +77,17 @@ pub fn model_intel_quote(model: &crate::ModelAttestation) -> Result<String, Veri
 
 pub(super) async fn verify_model_hardware(
     model: &crate::ModelAttestation,
-    policy: Option<&AttestationPolicy>,
+    accepted_tcb_statuses: Option<&[TcbStatus]>,
     cpu: CpuVerifiers<&dyn IntelCpuVerifier, &dyn AmdCpuVerifier>,
 ) -> Result<ModelHardware, VerificationError> {
     let app_compose = &model.evidence.app_compose;
     let Some((proof, prepared)) = prepare_model(model)? else {
-        let quote = verify_tdx_quote_policy(&model.evidence.intel_quote, policy, cpu.intel).await?;
+        let quote = verify_tdx_quote_policy(
+            &model.evidence.intel_quote,
+            accepted_tcb_statuses,
+            cpu.intel,
+        )
+        .await?;
         let verified = VerifiedDstackQuote {
             attestation: &model.evidence,
             signer: model.evidence.signer.clone(),
@@ -102,7 +104,8 @@ pub(super) async fn verify_model_hardware(
     };
     let (claims, tcb_status, advisory_ids, boot_measurements) = match prepared {
         Prepared::Tdx { quote } => {
-            let verified = verify_tdx_quote_policy(&quote, policy, cpu.intel).await?;
+            let verified =
+                verify_tdx_quote_policy(&quote, accepted_tcb_statuses, cpu.intel).await?;
             (
                 HardwareClaims::Tdx {
                     report_data: verified.report_data,
@@ -115,11 +118,11 @@ pub(super) async fn verify_model_hardware(
             )
         }
         Prepared::SevSnp(evidence) => {
-            if let Some(accepted) = policy.and_then(|p| p.accepted_tcb_statuses.as_ref()) {
+            if let Some(accepted) = accepted_tcb_statuses {
                 if !accepted.contains(&TcbStatus::UpToDate) {
                     return Err(VerificationError::TcbStatusNotAllowed {
                         actual: TcbStatus::UpToDate,
-                        accepted: accepted.clone(),
+                        accepted: accepted.to_vec(),
                         advisory_ids: vec![],
                     });
                 }

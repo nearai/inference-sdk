@@ -1,8 +1,8 @@
 import type { AttestationEvidence } from '../types/attestation-common';
 import { type CpuChecks, intelVerifier } from './verifiers';
 import type {
-  AttestationPolicy,
   RuntimeMeasurements,
+  TcbPolicy,
   TcbStatus,
   TdxBootMeasurements,
   VerifiedTdxQuote,
@@ -49,7 +49,7 @@ export async function verifyIntelCpu(
 export function requireTcbStatus(
   actual: TcbStatus,
   advisoryIds: readonly string[],
-  policy?: AttestationPolicy,
+  policy?: TcbPolicy,
 ) {
   const accepted = policy?.acceptedTcbStatuses ?? DEFAULT_ACCEPTED_TCB_STATUSES;
   if (!accepted.includes(actual)) {

@@ -43,7 +43,7 @@ export type {
 export { verifyGatewayAttestation } from './attestation/gateway';
 export { verifyModelAttestation } from './attestation/model';
 export type {
-  AttestationPolicy,
+  GatewayAttestationPolicy,
   GatewayAttestationVerifiers,
   VerifiedAttestationEvidence,
   TcbStatus,
@@ -296,7 +296,10 @@ export * as typesafe from './typesafe.js';
 /** @deprecated Use anthropic instead. */
 export * as ant from './anthropic.js';
 export type { E2eeModelKey, PreparedE2eeChatRequest } from './compat/e2ee';
-export type { DeploymentVerifier } from './types/verification';
+export type {
+  AttestationPolicy,
+  DeploymentVerifier,
+} from './types/verification';
 export type {
   AttestationClientOptions,
   ModelMetadata,

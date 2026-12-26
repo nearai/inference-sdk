@@ -34,7 +34,7 @@ pub async fn verify_gateway_attestation<'a>(
     let verified_quote = verify_dstack_quote(
         &attestation.evidence,
         &client_binding.nonce,
-        policy,
+        policy.and_then(|policy| policy.accepted_tcb_statuses.as_deref()),
         tdx_quote,
         Some(&attestation.reported_quote_data),
     )

@@ -1,9 +1,9 @@
 import type { Awaitable } from '../types/shared';
-import type { AttestationPolicy } from '../types/verification';
+import type { TcbPolicy } from '../types/verification';
 import { inputError, VerificationError } from '../utils/errors';
 
 // A client policy can be structurally assignable to a single-report policy.
-export function requireHardwarePolicy(policy?: AttestationPolicy) {
+export function requireHardwarePolicy(policy?: TcbPolicy) {
   if (policy && 'deployment' in policy && policy.deployment !== undefined) {
     throw inputError({
       field: 'policy.deployment',
