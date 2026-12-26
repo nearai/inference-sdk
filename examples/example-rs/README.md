@@ -20,12 +20,13 @@ These commands work without an API key.
 Set `NEARAI_API_KEY`. For [System One](../README.md#system-one-images), also set
 `NEARAI_MODEL`. See [what gets verified](../README.md#what-gets-verified)
 for receipt and streaming behavior. The [post-quantum Chat settings](../README.md#post-quantum-chat)
-apply to both Chat examples.
+apply to **Chat** and **Standalone Chat**. The step-by-step example uses Ed25519.
 
 | Example | Command |
 | --- | --- |
 | [Chat](src/bin/chat-completions.rs) | `cargo run --locked --bin chat-completions` |
 | [Standalone Chat](src/bin/chat-completions-standalone.rs) | `cargo run --locked --bin chat-completions-standalone` |
+| [Standalone Chat, step by step](src/bin/chat-completions-standalone-detailed.rs) | `cargo run --locked --bin chat-completions-standalone-detailed` |
 | [Verify a Chat receipt offline](src/bin/verify-offline.rs) | `cargo run --locked --bin verify-offline -- --chat` |
 | [Embeddings](src/bin/embeddings.rs) | `cargo run --locked --bin embeddings` |
 | [Image generation](src/bin/image-generation.rs) | `cargo run --locked --bin image-generation` |

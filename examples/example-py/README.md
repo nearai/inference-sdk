@@ -20,12 +20,13 @@ These commands work without an API key.
 Set `NEARAI_API_KEY`. For [System One](../README.md#system-one-images), also set
 `NEARAI_MODEL`. See [what gets verified](../README.md#what-gets-verified)
 for receipt and streaming behavior. The [post-quantum Chat settings](../README.md#post-quantum-chat)
-apply to both Chat examples.
+apply to **Chat** and **Standalone Chat**. The step-by-step example uses Ed25519.
 
 | Example | Command |
 | --- | --- |
 | [Chat](chat_completions.py) | `uv run chat_completions.py` |
 | [Standalone Chat](chat_completions_standalone.py) | `uv run chat_completions_standalone.py` |
+| [Standalone Chat, step by step](chat_completions_standalone_detailed.py) | `uv run chat_completions_standalone_detailed.py` |
 | [Verify a Chat receipt offline](verify_offline.py) | `uv run verify_offline.py --chat` |
 | [Chat with OpenAI](chat_completions_with_openai_sdk.py) | `uv run chat_completions_with_openai_sdk.py` |
 | [Embeddings](embeddings.py) | `uv run embeddings.py` |

@@ -59,9 +59,9 @@ cargo build --locked --bins
 ### Post-quantum Chat
 
 Set `NEARAI_MODEL` to a model that supports [ML-DSA and X-Wing](../docs/post-quantum.md).
-Both Chat examples already enable E2EE v4. In **Chat**, set the signing
-algorithm on the client. In **Standalone Chat**, set both options on the
-deployment check. The verified model key carries them into each request.
+**Chat** and **Standalone Chat** already enable E2EE v4. In **Chat**, set the
+signing algorithm on the client. In **Standalone Chat**, set both options on
+the deployment check. The verified model key carries them into each request.
 
 | SDK | Signing algorithm | Standalone key mode |
 | --- | --- | --- |
@@ -97,6 +97,9 @@ System One example. Unset it for text questions.
   the pinned Gateway connection and selected model key. Each request gets
   a fresh receipt. After reading the JSON response or stream, the example
   verifies that receipt against the original deployment evidence.
+- **Standalone Chat, step by step** expands the same three stages for one
+  encrypted request. It fetches hardware collateral, the Golden catalog and
+  the response signature separately so you can see what each local check needs.
 - **Embeddings** encrypts two inputs with E2EE v4, verifies the ML-DSA
   model receipt and prints the vector dimensions.
 - **Image generation** encrypts a prompt with E2EE v4 and verifies the

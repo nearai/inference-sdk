@@ -55,8 +55,9 @@ flowchart LR
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
 ```
 
-The next three diagrams expand this example. Solid arrows show data flow.
-Dashed arrows show the operations behind a public function.
+The [step-by-step example](./examples/example-js/chat-completions-standalone-detailed.ts)
+follows the three stages below. Solid arrows show data flow. Dashed arrows
+show the operations behind a public function.
 
 ### Deployment
 
