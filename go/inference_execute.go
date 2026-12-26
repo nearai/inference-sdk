@@ -92,7 +92,7 @@ func (x *exchange) receive(res *http.Response) (*http.Response, error) {
 	}
 	if x.input.endpoint.jsonOnly {
 		media := mediaTypeEssence(res.Header.Get("Content-Type"))
-		if media == "text/event-stream" || x.input.endpoint == embeddingsEndpoint && media != "application/json" {
+		if media != "application/json" {
 			res.Body.Close()
 			return nil, detail("api.invalid_response", "path", x.input.endpoint.path)
 		}

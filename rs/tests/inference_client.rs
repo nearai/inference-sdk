@@ -1,3 +1,5 @@
+#[path = "inference/batches.rs"]
+mod batches;
 #[path = "inference/deployment_cache.rs"]
 mod deployment_cache;
 #[path = "inference/embeddings.rs"]
@@ -10,6 +12,8 @@ mod ephemeral_recovery;
 mod fixture;
 #[path = "inference/gateway_only.rs"]
 mod gateway_only;
+#[path = "inference/image_generation.rs"]
+mod image_generation;
 #[path = "inference/legacy.rs"]
 mod legacy;
 #[path = "inference/messages.rs"]

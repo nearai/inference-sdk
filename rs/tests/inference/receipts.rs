@@ -723,14 +723,12 @@ async fn standalone_endpoints_verify_independently_including_visible_terminal_ev
     )
     .await
     .unwrap();
-    assert!(embedding.get("id").is_none());
-    assert!(matches!(receipt.id(), Err(ApiError::CompletionNotFound)));
-    assert!(!embedding["data"].as_array().unwrap().is_empty());
+    assert_eq!(embedding["id"], receipt.id().unwrap());
     assert_eq!(
-        verify_response(&receipt, verify).await.unwrap_err().code(),
-        "api.completion_not_found"
+        verify_response(&receipt, verify).await.unwrap().id,
+        "emb-test"
     );
-    assert_eq!(counters.signatures.load(Ordering::SeqCst), 3);
+    assert_eq!(counters.signatures.load(Ordering::SeqCst), 4);
     assert_eq!(counters.gateway.load(Ordering::SeqCst), 1);
     assert_eq!(counters.model.load(Ordering::SeqCst), 1);
 }

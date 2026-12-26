@@ -4,10 +4,9 @@ import {
   sendLegacySystemOne,
 } from '../compat/systemone';
 import type { GatewayTransport } from '../deployment/gateway';
-import { providerRequest, sendInference } from '../inference/execute';
+import { providerOptions, sendInference } from '../inference/execute';
 import { createAnthropicResources } from '../providers/anthropic';
 import { createOpenAiResources } from '../providers/openai';
-import type { ProviderOptions } from '../providers/provider';
 import { createTypeSafeResources } from '../providers/typesafe';
 import { retryCount } from '../transport/retry';
 import type { SigningAlgo } from '../types/attestation-common';
@@ -20,6 +19,7 @@ import type {
 import type {
   InferenceChat,
   InferenceEmbeddings,
+  InferenceImages,
   InferenceMessages,
   InferenceResponses,
   SystemOneMethod,
@@ -41,6 +41,7 @@ export abstract class InferenceClientBase {
   protected readonly signingAlgo: SigningAlgo;
   readonly chat: InferenceChat;
   readonly embeddings: InferenceEmbeddings;
+  readonly images: InferenceImages;
   readonly responses: InferenceResponses;
   readonly messages: InferenceMessages;
   readonly systemOne: SystemOneMethod;
@@ -58,16 +59,14 @@ export abstract class InferenceClientBase {
       connect: (fingerprint) => this.createGatewayFetch(fingerprint),
     });
     this.#receipts = new Receipts(config.receiptTtl);
-    const provider: ProviderOptions = {
-      cloud: config.cloud,
-      startRequest: () => providerRequest(config, this.#target()),
-    };
+    const provider = providerOptions(config, () => this.#target());
     const openai = createOpenAiResources(provider);
     const anthropic = createAnthropicResources(provider);
     const typesafe = createTypeSafeResources(provider);
 
     this.chat = openai.chat;
     this.embeddings = openai.embeddings;
+    this.images = openai.images;
     this.responses = openai.responses;
     this.messages = anthropic.messages;
     this.systemOne = typesafe.systemOne;

@@ -29,6 +29,7 @@ apply to both Chat examples.
 | [Verify a Chat receipt offline](verify-offline.ts) | `node verify-offline.ts --chat` |
 | [Chat with OpenAI](chat-completions-with-openai-sdk.ts) | `node chat-completions-with-openai-sdk.ts` |
 | [Embeddings](embeddings.ts) | `node embeddings.ts` |
+| [Image generation](image-generation.ts) | `node image-generation.ts` |
 | [Embeddings with OpenAI](embeddings-with-openai-sdk.ts) | `node embeddings-with-openai-sdk.ts` |
 | [Responses](responses.ts) | `node responses.ts` |
 | [Responses with OpenAI](responses-with-openai-sdk.ts) | `node responses-with-openai-sdk.ts` |

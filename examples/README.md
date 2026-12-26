@@ -97,9 +97,10 @@ System One example. Unset it for text questions.
   the pinned Gateway connection and selected model key. Each request gets
   a fresh receipt. After reading the JSON response or stream, the example
   verifies that receipt against the original deployment evidence.
-- The **Embeddings** example encrypts two inputs with E2EE v4 and prints
-  the vector dimensions. It verifies the receipt only if the response
-  includes an ID.
+- **Embeddings** encrypts two inputs with E2EE v4, verifies the ML-DSA
+  model receipt and prints the vector dimensions.
+- **Image generation** encrypts a prompt with E2EE v4 and verifies the
+  model receipt before reporting the number of images.
 - **System One** uses the decision ID from `X-Generation-Id` to verify
   the receipt before printing the result.
 

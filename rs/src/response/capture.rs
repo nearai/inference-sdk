@@ -110,7 +110,7 @@ impl ResponseCapture {
             wire.extend_from_slice(&chunk?);
         }
         let wire = Bytes::from(wire);
-        let (value, raw) = match &self.enc_ctx {
+        let (mut value, raw) = match &self.enc_ctx {
             Some(ctx) => ctx.decrypt_json(&wire)?,
             None => (
                 serde_json::from_slice(json_bytes(&wire))
@@ -121,9 +121,11 @@ impl ResponseCapture {
         let id = self
             .endpoint
             .receipt_id(&value, self.header_id.as_deref())?;
-        if let Some(id) = id {
-            self.receipts
-                .register(id, self.generation, self.binding, wire)?;
+        self.receipts
+            .register(id, self.generation, self.binding, wire)?;
+        // Only the parsed result exposes the Gateway ID. Raw HTTP keeps the signed bytes.
+        if let Some(id) = self.header_id {
+            value["id"] = Value::String(id);
         }
         Ok((value, raw))
     }

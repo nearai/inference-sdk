@@ -30,8 +30,8 @@ export type SecureChatCompletionStreamChunk = JsonObject;
 
 export type E2eeOptions = ModelKeyOptions & {
   /**
-   * Encrypt Chat or Embeddings payloads to the model key.
-   * Embeddings require v4. ML-DSA selects an ephemeral key automatically.
+   * Encrypt Chat, Embeddings or image generation payloads to the model key.
+   * Embeddings and image generation require v4. ML-DSA selects an ephemeral key automatically.
    * Defaults to `false`.
    * Clients select a verified key. Standalone calls require an explicit modelKey.
    */
@@ -100,7 +100,7 @@ export type EmbeddingCreateParamsBase64 = EmbeddingCreateParams & {
 };
 
 export type CreateEmbeddingResponse = openai.OpenAI.CreateEmbeddingResponse & {
-  id?: string;
+  id: string;
 };
 
 type Base64Embedding = Omit<openai.OpenAI.Embedding, 'embedding'> & {
@@ -124,6 +124,21 @@ export type InferenceEmbeddings = {
     body: EmbeddingCreateParams,
     requestOptions?: OpenAIRequestOptions,
   ): OpenAIPromise<CreateEmbeddingResponse | Base64EmbeddingResponse>;
+};
+
+// Image generation
+export type ImageGenerationOptions = RoutedInferenceOptions & {
+  e2ee?: boolean;
+};
+export type ImageGenerateParams =
+  openai.OpenAI.ImageGenerateParamsNonStreaming & { model: string };
+export type ImagesResponse = openai.OpenAI.ImagesResponse & { id: string };
+
+export type InferenceImages = {
+  generate(
+    body: ImageGenerateParams,
+    requestOptions?: OpenAIRequestOptions,
+  ): OpenAIPromise<ImagesResponse>;
 };
 
 // Responses

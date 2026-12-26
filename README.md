@@ -19,7 +19,7 @@
 
 ## NEAR AI Inference SDK
 
-Send Chat Completions, Embeddings, Responses, Messages and System One requests
+Send Chat Completions, Embeddings, image generation, Responses, Messages and System One requests
 through the NEAR AI Cloud Gateway. Verify where your request runs and
 who signed the response.
 
@@ -38,7 +38,7 @@ who signed the response.
    the model. The Gateway uses Intel TDX. Models can use Intel TDX or AMD SEV-SNP.
    Enable [Golden Measurements](./GOLDEN_MEASUREMENTS.md) to check both deployments
    against a signed catalog.
-2. **Send the request.** For Chat and Embeddings, enable end-to-end encryption
+2. **Send the request.** For Chat, Embeddings and image generation, enable end-to-end encryption
    (E2EE) to encrypt the payload for the model. You can also use Oblivious HTTP
    (OHTTP) to encrypt supported requests to the Gateway.
 3. **Verify the response.** After reading the full response or stream, check

@@ -23,8 +23,7 @@ pub async fn create_chat_completion_stream(
         .await
 }
 
-/// Create a non-streaming embedding list. An `id` is optional.
-/// Only a reply with an `id` can be verified using [`verify_response`].
+/// Create embeddings and return their receipt ID.
 pub async fn create_embedding(
     request: CreateEmbeddingParams,
     options: EmbeddingOptions<'_>,
@@ -32,6 +31,17 @@ pub async fn create_embedding(
     options
         .scope()?
         .create_json(Endpoint::Embeddings, request)
+        .await
+}
+
+/// Generate images and return their receipt ID.
+pub async fn generate_image(
+    request: GenerateImageParams,
+    options: ImageGenerationOptions<'_>,
+) -> Result<ImagesResponse, InferenceError> {
+    options
+        .scope()?
+        .create_json(Endpoint::Images, request)
         .await
 }
 
@@ -99,7 +109,7 @@ impl Inference {
         endpoint: Endpoint,
         body: Value,
     ) -> Result<Value, InferenceError> {
-        if endpoint != Endpoint::Embeddings && body["stream"] == true {
+        if !endpoint.non_streaming() && body["stream"] == true {
             return Err(input("stream", "use the streaming creation method").into());
         }
         let (response, capture) = self.send_creation(endpoint, body).await?;

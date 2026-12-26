@@ -17,8 +17,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/openai/openai-go/v3/option"
 )
 
 // The two replicas share a signing key but have different X-Wing keys.
@@ -147,6 +145,9 @@ func (f *pqCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		response := []byte(`{"id":"body-id","choices":[],"data":[{"embedding":[1,2]}]}`)
+		if path == "/v1/images/generations" {
+			response = []byte(`{"id":"body-id","data":[{"b64_json":"YQ=="}]}`)
+		}
 		w.Header().Set("Inference-Id", "header-id")
 		signer, kind := f.gateway, "gateway"
 		var text []byte
@@ -497,27 +498,39 @@ func TestPQRetirementKeepsOriginalReceipt(t *testing.T) {
 	}
 }
 
-func TestPQEmbeddingReceiptIDs(t *testing.T) {
+func TestPQBatchReceiptIDs(t *testing.T) {
 	for _, encrypted := range []bool{false, true} {
-		f := newPQCloud(t, MLDSA65)
-		c, err := NewInferenceClient(f.options(encrypted))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer c.Close()
-		var response *http.Response
-		result, err := c.Embeddings.New(t.Context(), embeddingParams(), option.WithResponseInto(&response))
-		if err != nil || len(result.Data) != 1 {
-			t.Fatalf("embeddings: %v", err)
-		}
-		id := response.Header.Get("Inference-Id")
-		if encrypted {
-			if err := json.Unmarshal([]byte(result.JSON.ExtraFields["id"].Raw()), &id); err != nil {
+		for _, endpoint := range []string{"embeddings", "images/generations"} {
+			f := newPQCloud(t, MLDSA65)
+			c, err := NewInferenceClient(f.options(encrypted))
+			if err != nil {
 				t.Fatal(err)
 			}
-		}
-		if _, err = c.VerifyResponse(t.Context(), id); err != nil {
-			t.Fatal(err)
+			defer c.Close()
+			var id string
+			if endpoint == "embeddings" {
+				result, err := c.Embeddings.New(t.Context(), embeddingParams())
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = result.ID
+			} else {
+				result, err := c.Images.Generate(t.Context(), ImageGenerateParams{Model: "canonical/model", Prompt: "a sailboat"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				id = result.ID
+			}
+			want := "header-id"
+			if encrypted {
+				want = "body-id"
+			}
+			if id != want {
+				t.Fatalf("%s encrypted=%v: ID %q, want %q", endpoint, encrypted, id, want)
+			}
+			if _, err = c.VerifyResponse(t.Context(), id); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }

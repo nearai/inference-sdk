@@ -17,6 +17,7 @@ for (const { id: model } of selectedModels('embeddings')) {
       { model, input: 'hello', encoding_format: 'float' },
       { signal: t.signal },
     );
+    assert.ok(result.id.trim());
     assert.equal(result.data.length, 1);
     assert.ok(result.data[0].embedding.length > 0);
   });

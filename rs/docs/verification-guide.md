@@ -141,16 +141,11 @@ receipt before the SDK checks the signature.
 A valid Responses receipt can authenticate `response.incomplete` or
 `response.failed`. Check the generation status before using its output.
 
-### Embeddings and System One
+### Embeddings, image generation and System One
 
-With Ed25519 or ECDSA, an [embedding](../../examples/example-rs/src/bin/embeddings.rs)
-can succeed without an ID. Even if an ID is present, the service may have
-no signature for it. If your application requires a signature, use the
-vectors only after verification succeeds.
-
-For plaintext ML-DSA Embeddings, use `client.send` to read the `Inference-Id`
-response header, or obtain it from `receipt.id()?` on a standalone call.
-The JSON body retains its original ID.
+[Embeddings](../../examples/example-rs/src/bin/embeddings.rs) and
+[image generation](../../examples/example-rs/src/bin/image-generation.rs)
+return the lookup ID in `result["id"]`, including for plaintext ML-DSA.
 
 ```rust
 let vectors = client.create_embedding(json!({
@@ -200,8 +195,8 @@ before verifying the receipt. HTTP chunks can split or combine events.
 ## Encryption and TLS binding
 
 - **E2EE** encrypts the payload to a model key. Enable `e2ee: true`
-  for Chat or Embeddings. Standalone E2EE requires a trusted `model_key`
-  and fails before sending if it is missing. Chat also supports field
+  for Chat, Embeddings or image generation. Standalone E2EE requires
+  a trusted `model_key`. Chat also supports field
   encryption with `E2eeVersion::V3`. The default v4 encrypts the full payload. Routing
   information such as the model ID remains visible to the Gateway.
 - **Ephemeral keys** use `model_key_mode: Some(ModelKeyMode::Ephemeral)`
@@ -377,8 +372,8 @@ Use these lower-level steps if your application owns the transport.
    reports and verify each with the matching model binding. Apply your
    deployment policy and any Golden checks before selecting a model key.
 3. For E2EE, pass the verified key to `prepare_e2ee_chat_request` for Chat
-   or `prepare_e2ee_v4_request` for Embeddings. Keep the exact encrypted
-   request and response bodies before decryption.
+   or `prepare_e2ee_v4_request` for Embeddings and image generation.
+   Keep the exact encrypted request and response bodies before decryption.
 4. Call `fetch_completion_signature` with the response ID and the signing
    algorithm used for the request. Check a Gateway signature with
    `verify_gateway_response`. For a model signature, call

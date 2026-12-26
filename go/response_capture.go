@@ -74,6 +74,10 @@ func (x *exchange) receiveJSON(res *http.Response) (*http.Response, error) {
 			return nil, err
 		}
 	}
+	// OpenAI's image and embedding types have no receipt ID. Keep the wire body intact.
+	if x.input.resultID != nil {
+		*x.input.resultID = id
+	}
 	res.Body = io.NopCloser(bytes.NewReader(visible))
 	removeBodyHeaders(res.Header)
 	res.ContentLength = int64(len(visible))
@@ -94,22 +98,17 @@ func (x *exchange) responseID(headers http.Header, body []byte) (string, error) 
 		return "", failure("api.invalid_response", err)
 	}
 	pq := x.client.options.SigningAlgo.isMLDSA()
-	if r.endpoint == embeddingsEndpoint {
-		if data, ok := obj["data"].([]any); !ok || len(data) == 0 {
-			return "", invalidEmbeddingResponse()
-		}
-		if r.plan.receiptID == optionalBodyID {
-			return embeddingReceiptID(obj)
-		}
+	if r.endpoint.jsonOnly && !validBatch(r.endpoint, obj["data"]) {
+		return "", detail("api.invalid_response", "path", r.endpoint.path)
 	}
 	id, _ := obj["id"].(string)
 	if r.plan.receiptID == inferenceHeaderID {
-		id = headers.Get("Inference-Id")
+		id = strings.TrimSpace(headers.Get("Inference-Id"))
 	}
 	if x.encryption != nil && x.encryption.pq != nil && !validPQLookupID(id) {
 		return "", invalidCiphertext()
 	}
-	if id == "" || pq && strings.TrimSpace(id) == "" {
+	if id == "" || (pq || r.endpoint.jsonOnly) && strings.TrimSpace(id) == "" {
 		return "", failure("api.invalid_response", nil)
 	}
 	return id, nil

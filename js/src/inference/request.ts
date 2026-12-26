@@ -82,7 +82,8 @@ export async function parseRequest(
       );
     },
     receive(reply) {
-      if (response.kind === 'json') return receiveJson(response, reply);
+      if (response.kind === 'json')
+        return receiveJson(response, reply, context.config);
       return captureCompletion(response.kind, reply, expectedStream);
     },
   };

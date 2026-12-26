@@ -28,6 +28,7 @@ apply to both Chat examples.
 | [Standalone Chat](src/bin/chat-completions-standalone.rs) | `cargo run --locked --bin chat-completions-standalone` |
 | [Verify a Chat receipt offline](src/bin/verify-offline.rs) | `cargo run --locked --bin verify-offline -- --chat` |
 | [Embeddings](src/bin/embeddings.rs) | `cargo run --locked --bin embeddings` |
+| [Image generation](src/bin/image-generation.rs) | `cargo run --locked --bin image-generation` |
 | [Responses](src/bin/responses.rs) | `cargo run --locked --bin responses` |
 | [Messages](src/bin/messages.rs) | `cargo run --locked --bin messages` |
 | [System One](src/bin/systemone.rs) | `cargo run --locked --bin systemone` |

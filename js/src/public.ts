@@ -158,6 +158,15 @@ export type {
   Base64EmbeddingResponse,
 } from './types/inference';
 
+// Image generation
+export { generateImage, type GenerateImage } from './inference/api';
+export type {
+  ImageGenerationOptions,
+  InferenceImages,
+  ImageGenerateParams,
+  ImagesResponse,
+} from './types/inference';
+
 // Responses
 export { createResponse, type CreateResponse } from './inference/api';
 export type {

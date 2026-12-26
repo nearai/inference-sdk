@@ -1,7 +1,7 @@
 //! Request preparation and execution shared by client and standalone calls.
 mod api;
-mod embeddings;
 mod execute;
+mod json;
 mod options;
 mod plan;
 pub(crate) mod protocol;
@@ -43,6 +43,9 @@ pub type ChatCompletionsStream = BoxStream<'static, Result<ChatCompletionChunk, 
 
 pub type CreateEmbeddingParams = Value;
 pub type CreateEmbeddingResponse = Value;
+
+pub type GenerateImageParams = Value;
+pub type ImagesResponse = Value;
 
 pub type CreateResponseParams = Value;
 pub type Response = Value;

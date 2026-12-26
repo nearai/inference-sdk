@@ -10,6 +10,7 @@ async function main(): Promise<void> {
   const client = new InferenceClient({
     apiKey: API_KEY,
     baseUrl: BASE_URL,
+    signingAlgo: 'ml-dsa-65',
     e2ee: true,
   });
 
@@ -18,7 +19,7 @@ async function main(): Promise<void> {
     input: ['hello', 'world'],
     encoding_format: 'float',
   });
-  if (result.id) await client.verifyResponse(result.id);
+  await client.verifyResponse(result.id);
   for (const { index, embedding } of result.data) {
     console.log(`Embedding ${index} has ${embedding.length} dimensions.`);
   }

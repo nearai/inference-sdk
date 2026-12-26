@@ -7,6 +7,7 @@ async fn main() -> Result<()> {
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(api_key()?),
         base_url: base_url(),
+        signing_algo: SigningAlgo::MlDsa65,
         e2ee: true,
         ..Default::default()
     })?;
@@ -18,9 +19,8 @@ async fn main() -> Result<()> {
             "encoding_format": "float"
         }))
         .await?;
-    if let Some(id) = result["id"].as_str().filter(|id| !id.is_empty()) {
-        client.verify_response(id).await?;
-    }
+    let id = result["id"].as_str().ok_or("missing receipt ID")?;
+    client.verify_response(id).await?;
     for item in result["data"].as_array().ok_or("Missing embeddings")? {
         let dimensions = item["embedding"]
             .as_array()

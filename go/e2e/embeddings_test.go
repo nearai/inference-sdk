@@ -27,13 +27,16 @@ func TestEmbeddings(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer client.Close()
-			result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
+			result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
 				Model:          model.ID,
 				Input:          openai.EmbeddingNewParamsInputUnion{OfString: openai.String("hello")},
 				EncodingFormat: openai.EmbeddingNewParamsEncodingFormatFloat,
 			})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if result.ID == "" {
+				t.Fatal("missing receipt ID")
 			}
 			if len(result.Data) != 1 || len(result.Data[0].Embedding) == 0 {
 				t.Fatal("expected one nonempty embedding vector")

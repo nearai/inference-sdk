@@ -50,6 +50,8 @@ for (const [name, expected] of [
   ['verifyGatewayAttestation', []],
   ['createResponseReceipt', []],
   ['createChatCompletion', ['openai']],
+  ['createEmbedding', ['openai']],
+  ['generateImage', ['openai']],
   ['createMessage', ['@anthropic-ai/sdk']],
   ['systemOne', ['@typesafe-ai/sdk']],
 ] as const) {

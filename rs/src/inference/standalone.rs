@@ -31,6 +31,9 @@ pub struct EmbeddingOptions<'a> {
     pub receipt: Option<&'a ResponseReceipt>,
 }
 
+/// Image generation supports the same E2EE v4 options as embeddings.
+pub type ImageGenerationOptions<'a> = EmbeddingOptions<'a>;
+
 /// Responses support a routing pin and OHTTP.
 #[derive(Clone, Default)]
 pub struct ResponseOptions<'a> {

@@ -25,7 +25,7 @@ test.each(['chat', 'messages'])(
       );
     const cloud = resolveCloudApiOptions({ baseUrl, maxRetries: 1 });
     const startRequest = jest.fn(() => send);
-    const provider = { cloud, startRequest };
+    const provider = { cloud, startRequest, jsonReceiptId: jest.fn() };
     const call =
       endpoint === 'messages'
         ? createAnthropicResources(provider).messages.create({

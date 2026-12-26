@@ -127,10 +127,10 @@ defer client.Close()
 | ML-DSA mode | Endpoints | Receipt lookup ID | Signer |
 | --- | --- | --- | --- |
 | Plaintext | Chat, Text Completions, Responses, Messages | Response or stream ID | Gateway |
-| Plaintext | Embeddings, Image Generations | `Inference-Id` header | Gateway |
-| E2EE v4 | Chat, Embeddings, Image Generations | Decrypted ID | Selected model |
+| Plaintext | Embeddings, image generation | `Inference-Id` header | Gateway |
+| E2EE v4 | Chat, Embeddings, image generation | Decrypted ID | Selected model |
 
-Use the HTTP adapter for Text Completions and Image Generations.
+Use the HTTP adapter for Text Completions.
 Only Chat supports encrypted streaming. ML-DSA excludes OHTTP, E2EE v3
 and System One. Plaintext verifies only the Gateway, so a model policy
 or Golden Measurements prevents the call. Encrypted inference selects an
@@ -230,38 +230,23 @@ calling `client.VerifyResponse(ctx, id)`.
 
 ## Verify embeddings
 
-For plaintext ML-DSA, use `receipt.ID()` on a standalone request. With the
-client, pass `option.WithResponseInto(&response)` where `response` is a
-`*http.Response` and verify `response.Header.Get("Inference-Id")`. For
-encrypted ML-DSA, read the decrypted ID from the result.
-
-With Ed25519, Embeddings support E2EE v4 with the default model key, OHTTP or both.
-Go decodes base64 vectors into floating-point values and preserves the
-original response in `RawJSON()`. Use `encoding/json` to extract the optional
-receipt ID from the native OpenAI result.
+Use `result.ID` for every signing algorithm, including for
+[image generation](../../examples/example-go/cmd/image-generation/main.go).
+Go decodes base64 vectors into floating-point values and preserves the original response in `RawJSON()`.
 
 ```go
-result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
+result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
     Model: "Qwen/Qwen3-Embedding-0.6B",
     Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
 })
 if err != nil {
     return err
 }
-if field, ok := result.JSON.ExtraFields["id"]; ok {
-    var id string
-    if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
-        return err
-    }
-    if _, err := client.VerifyResponse(ctx, id); err != nil {
-        return err
-    }
+if _, err := client.VerifyResponse(ctx, result.ID); err != nil {
+    return err
 }
 ```
 
-For Ed25519 and ECDSA, a response ID does not guarantee that a signature
-is available. If the response has no ID, the SDK returns the vectors without a receipt.
-Applications that require a signed result should reject that case.
 [Client example](../../examples/example-go/cmd/embeddings/main.go) · [OpenAI example](../../examples/example-go/cmd/embeddings-with-openai-sdk/main.go)
 
 ## Verify System One decisions
@@ -287,8 +272,9 @@ api := openai.NewClient(
 )
 ```
 
-Call `api.Chat.Completions.New`, `api.Embeddings.New` or `api.Responses.New`,
-then use `client.VerifyResponse` as above. The official Anthropic SDK appends
+Call `api.Chat.Completions.New`, `api.Embeddings.New`, `api.Images.Generate`
+or `api.Responses.New`, then use `client.VerifyResponse` as above.
+The official Anthropic SDK appends
 `v1/messages`, so supply the API root without the trailing `v1/` and set its
 retry count to zero too.
 [OpenAI example](../../examples/example-go/cmd/chat-completions-with-openai-sdk/main.go) · [Anthropic example](../../examples/example-go/cmd/messages-with-anthropic-sdk/main.go)
@@ -368,7 +354,7 @@ still requires a fresh verdict.
 
 ## Encryption and TLS binding
 
-E2EE defaults to off. When enabled, Chat and Embeddings use v4 by default.
+E2EE defaults to off. When enabled, Chat, Embeddings and image generation use v4 by default.
 The model name and Chat streaming flag remain visible for routing. Chat also
 supports v3 field encryption. Set `ModelKeyMode: "ephemeral"` in `InferenceOptions`
 or `VerifyDeploymentOptions` to select a verified replica at random.
@@ -385,7 +371,7 @@ To select a new key, run another deployment check.
 
 OHTTP encapsulates supported inference requests to the Gateway and requires
 Ed25519. Authorization and configured forwarded headers can remain visible to
-the relay. Chat and Embeddings can combine OHTTP and E2EE.
+the relay. Chat, Embeddings and image generation can combine OHTTP and E2EE.
 
 The client binds the Gateway's TLS public key to the verified attestation by
 default. A custom transport must be an `*http.Transport` for pinning.

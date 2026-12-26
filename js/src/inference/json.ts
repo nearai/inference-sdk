@@ -1,59 +1,71 @@
 import * as v from 'valibot';
 import { captureJson, type Reply } from '../response/capture';
-import { parseCompletionId } from '../response/events';
+import { invalidCompletionId, parseCompletionId } from '../response/events';
 import { isJsonContentType } from '../transport/headers';
+import { isPqAlgorithm } from '../utils/algorithms';
 import { ApiError } from '../utils/errors';
+import type { InferenceConfig } from './options';
 import type { JsonResponsePlan } from './plan';
 
-const embeddingList = v.object({
-  data: v.custom<unknown[]>(
-    (value) => Array.isArray(value) && value.length > 0,
-  ),
-  id: v.optional(v.pipe(v.string(), v.minLength(1))),
+const nonBlank = v.pipe(
+  v.string(),
+  v.check((text) => !!text.trim()),
+);
+const embedding = v.object({
+  embedding: v.union([
+    nonBlank,
+    v.pipe(v.array(v.pipe(v.number(), v.finite())), v.nonEmpty()),
+  ]),
 });
+const image = v.union([
+  v.object({ url: nonBlank }),
+  v.object({ b64_json: nonBlank }),
+]);
+const payloads = {
+  embeddings: v.object({ data: v.pipe(v.array(embedding), v.nonEmpty()) }),
+  images: v.object({ data: v.pipe(v.array(image), v.nonEmpty()) }),
+};
 
-function invalidResult(path: string, expected: string) {
-  return new ApiError({
-    code: 'api.invalid_response',
-    details: { path, expected, actual: 'missing or invalid' },
-  });
+// A plaintext ML-DSA signature belongs to the Gateway, even if the body has its own ID.
+export function jsonReceiptId(
+  value: unknown,
+  headers: Headers,
+  config: InferenceConfig,
+) {
+  const id =
+    isPqAlgorithm(config.signingAlgo) && !config.encryption
+      ? headers.get('inference-id')?.trim()
+      : parseCompletionId(value);
+  if (!id?.trim()) throw invalidCompletionId();
+  return id;
 }
 
-const expectedEmbeddings =
-  'a non-empty JSON embedding list with an optional non-empty ID';
-
 export async function receiveJson(
-  { payload, receiptId }: JsonResponsePlan,
+  { payload }: JsonResponsePlan,
   reply: Reply,
+  config: InferenceConfig,
 ) {
   const { response } = reply;
   if (!response.ok) return response;
-  const id =
-    receiptId === 'inference-id'
-      ? response.headers.get('inference-id')?.trim()
-      : undefined;
-  const optionalId = receiptId === 'optional-body';
+  function invalidResult() {
+    return new ApiError({
+      code: 'api.invalid_response',
+      details: {
+        path: payload,
+        expected: 'a non-empty list of valid results',
+        actual: 'missing or invalid',
+      },
+    });
+  }
   if (
     !response.body ||
-    !isJsonContentType(response.headers.get('content-type')) ||
-    (receiptId === 'inference-id' && !id)
+    !isJsonContentType(response.headers.get('content-type'))
   ) {
     void response.body?.cancel().catch(() => undefined);
-    if (optionalId) throw invalidResult('embeddings', expectedEmbeddings);
-    throw invalidResult(
-      'inference',
-      receiptId === 'inference-id' ? 'JSON with Inference-Id' : 'JSON',
-    );
+    throw invalidResult();
   }
   return captureJson(reply, (value) => {
-    if (payload === 'embeddings') {
-      const parsed = v.safeParse(embeddingList, value);
-      if (!parsed.success)
-        throw invalidResult('embeddings', expectedEmbeddings);
-      if (optionalId) return parsed.output.id;
-    } else if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      throw invalidResult('inference', 'a JSON object');
-    }
-    return id ?? parseCompletionId(value);
+    if (!v.is(payloads[payload], value)) throw invalidResult();
+    return jsonReceiptId(value, response.headers, config);
   });
 }

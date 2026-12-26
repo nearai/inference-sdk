@@ -29,6 +29,7 @@ apply to both Chat examples.
 | [Verify a Chat receipt offline](verify_offline.py) | `uv run verify_offline.py --chat` |
 | [Chat with OpenAI](chat_completions_with_openai_sdk.py) | `uv run chat_completions_with_openai_sdk.py` |
 | [Embeddings](embeddings.py) | `uv run embeddings.py` |
+| [Image generation](image_generation.py) | `uv run image_generation.py` |
 | [Embeddings with OpenAI](embeddings_with_openai_sdk.py) | `uv run embeddings_with_openai_sdk.py` |
 | [Responses](responses.py) | `uv run responses.py` |
 | [Responses with OpenAI](responses_with_openai_sdk.py) | `uv run responses_with_openai_sdk.py` |

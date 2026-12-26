@@ -18,12 +18,36 @@ type ChatCompletionsService = resource[ChatCompletionsNewParams, ChatCompletion,
 type ResponsesService = resource[ResponsesNewParams, Response, ResponsesStream, option.RequestOption]
 type MessagesService = resource[MessagesNewParams, Message, MessagesStream, aoption.RequestOption]
 
-// EmbeddingsService exposes OpenAI's non-streaming embeddings operation.
 type EmbeddingsService struct{ client *inference }
 
-func (s EmbeddingsService) New(ctx context.Context, params EmbeddingsNewParams, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
+func (s EmbeddingsService) New(ctx context.Context, params EmbeddingNewParams, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
 	api := openai.NewEmbeddingService()
-	return api.New(ctx, params, s.client.openAIOptions(ctx, opts)...)
+	var result CreateEmbeddingResponse
+	data, err := api.New(ctx, params, s.client.openAIOptionsWithID(ctx, opts, &result.ID)...)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil || result.ID == "" {
+		return nil, failure("api.invalid_response", nil)
+	}
+	result.CreateEmbeddingResponse = data
+	return &result, nil
+}
+
+type ImagesService struct{ client *inference }
+
+func (s ImagesService) Generate(ctx context.Context, params ImageGenerateParams, opts ...option.RequestOption) (*ImagesResponse, error) {
+	api := openai.NewImageService()
+	var result ImagesResponse
+	data, err := api.Generate(ctx, params, s.client.openAIOptionsWithID(ctx, opts, &result.ID)...)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil || result.ID == "" {
+		return nil, failure("api.invalid_response", nil)
+	}
+	result.ImagesResponse = data
+	return &result, nil
 }
 
 type resource[Params, Result, Stream, Option any] interface {
@@ -55,10 +79,11 @@ type providerRequest struct {
 	client       *inference
 	selectTarget selectTarget
 	failure      error
+	resultID     *string
 }
 
-func (c *inference) providerClient(count int) *http.Client {
-	req := &providerRequest{client: c, selectTarget: c.startRequest()}
+func (c *inference) providerClient(count int, resultID *string) *http.Client {
+	req := &providerRequest{client: c, selectTarget: c.startRequest(), resultID: resultID}
 	if count < 0 {
 		req.failure = detail("api.invalid_input", "field", "MaxRetries")
 	}
@@ -82,6 +107,7 @@ func (p *providerRequest) RoundTrip(req *http.Request) (*http.Response, error) {
 		p.failure = err
 		return nil, err
 	}
+	input.resultID = p.resultID
 	res, err := p.client.execute(input, sendOnce)
 	var transient transientSendError
 	if err != nil && req.Context().Err() == nil && !errors.As(err, &transient) {
@@ -95,16 +121,20 @@ func sendOnce(_ context.Context, send func() (*http.Response, error)) (*http.Res
 }
 
 func (c *inference) openAIOptions(ctx context.Context, opts []option.RequestOption) []option.RequestOption {
+	return c.openAIOptionsWithID(ctx, opts, nil)
+}
+
+func (c *inference) openAIOptionsWithID(ctx context.Context, opts []option.RequestOption, id *string) []option.RequestOption {
 	count := c.retryCount(ctx)
 	return slices.Concat([]option.RequestOption{option.WithMaxRetries(max(0, count))}, opts, []option.RequestOption{
-		option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(c.providerClient(count)),
+		option.WithBaseURL(c.BaseURL()), option.WithHTTPClient(c.providerClient(count, id)),
 	})
 }
 
 func (c *inference) messageOptions(ctx context.Context, opts []aoption.RequestOption) []aoption.RequestOption {
 	count := c.retryCount(ctx)
 	return slices.Concat([]aoption.RequestOption{aoption.WithMaxRetries(max(0, count))}, opts, []aoption.RequestOption{
-		aoption.WithBaseURL(c.BaseURL()), aoption.WithHTTPClient(c.providerClient(count)),
+		aoption.WithBaseURL(c.BaseURL()), aoption.WithHTTPClient(c.providerClient(count, nil)),
 		aoption.WithMiddleware(c.routeMessages),
 	})
 }

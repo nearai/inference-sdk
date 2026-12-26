@@ -9,7 +9,7 @@ import type { ProviderOptions } from '../providers/provider';
 import { claimReceipt } from '../response/receipt';
 import type { StandaloneOptions } from '../types/inference';
 import { invalidInput, VerificationError } from '../utils/errors';
-import { providerRequest, type Target } from './execute';
+import { providerOptions, type Target } from './execute';
 import { resolveEncryption } from './options';
 
 function resolveModelKey(key: ModelKey): ModelKey {
@@ -52,8 +52,5 @@ export function standalone(options: StandaloneOptions): ProviderOptions {
     modelKey: key,
     record: receipt && claimReceipt(receipt, { modelKey: key, signingAlgo }),
   };
-  return {
-    cloud,
-    startRequest: () => providerRequest(config, () => target),
-  };
+  return providerOptions(config, () => () => target);
 }

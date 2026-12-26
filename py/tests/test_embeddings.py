@@ -43,11 +43,11 @@ def embedding_list(vector=ENCODED):
     }
 
 
-def install(monkeypatch, gateway, respond):
+def install(monkeypatch, gateway, respond, path=PATH):
     original = gateway.handle
 
     async def handle(request):
-        if request.url.path != PATH:
+        if request.url.path != path:
             return await original(request)
         assert gateway.gateway_requests == 1
         assert request.headers['authorization'] == 'Bearer test-key'
@@ -77,10 +77,15 @@ def signed_response(gateway, request, payload):
     return response
 
 
+@pytest.mark.parametrize('path', [PATH, '/v1/images/generations'])
 @pytest.mark.parametrize('mode', ['client', 'ohttp', 'standalone'])
-async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
-    monkeypatch, mode
-):
+async def test_v4_verifies_encrypted_batch_wire_bytes(monkeypatch, mode, path):
+    images = path == '/v1/images/generations'
+    params = (
+        {'model': MODEL, 'prompt': 'a sailboat'}
+        if images
+        else {'model': MODEL, 'input': [[1, 2]], 'dimensions': 2}
+    )
     gateway = ObliviousGateway() if mode == 'ohttp' else Gateway()
 
     def respond(request):
@@ -98,22 +103,23 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
             envelope['encrypted_request'],
             gateway.encryption_key,
             'encrypted_request',
-            build_e2ee_v4_request_aad(reply_key, PATH, MODEL, False),
+            build_e2ee_v4_request_aad(reply_key, path, MODEL, False),
         )
         frame = decode_e2ee_v4_request_frame(plaintext)
-        assert json.loads(frame.inner_json_bytes) == {
-            'model': MODEL,
-            'input': [[1, 2]],
-            'dimensions': 2,
-            'encoding_format': 'base64',
-        }
+        expected = params if images else {**params, 'encoding_format': 'base64'}
+        assert json.loads(frame.inner_json_bytes) == expected
+        payload = (
+            {'created': 1, 'data': [{'b64_json': 'YQ=='}]}
+            if images
+            else embedding_list()
+        )
         ciphertext = encrypt_e2ee_v4_blob(
-            {**embedding_list(), 'id': ID},
+            {**payload, 'id': ID},
             reply_key,
             secret,
             frame.request_nonce,
             secrets.token_bytes(16),
-            PATH,
+            path,
             False,
             E2EE_V4_FRAME_KIND_RESPONSE,
             0,
@@ -123,11 +129,13 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
             gateway, request, {'id': ID, 'encrypted_response': ciphertext}
         )
 
-    install(monkeypatch, gateway, respond)
-    request = {'model': MODEL, 'input': [[1, 2]], 'dimensions': 2}
+    install(monkeypatch, gateway, respond, path)
     if mode == 'standalone':
-        options, deployment = await prepare_standalone(monkeypatch, gateway, e2ee=True)
-        result = await sdk.create_embedding(**request, options=options)
+        options, deployment = await prepare_standalone(
+            monkeypatch, gateway, e2ee=True, images=images
+        )
+        send = sdk.generate_image if images else sdk.create_embedding
+        result = await send(**params, options=options)
         receipt = await sdk.verify_response(
             options.receipt,
             gateway=deployment.gateway,
@@ -136,10 +144,14 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
         )
     else:
         async with gateway.client(e2ee_version=4) as client:
-            result = await client.embeddings.create(**request)
+            send = client.images.generate if images else client.embeddings.create
+            result = await send(**params)
             receipt = await client.verify_response(result.id)
-    assert result.data[0].embedding == [1.0, -2.0]
-    assert result.usage.total_tokens == 2
+    if images:
+        assert result.data[0].b64_json == 'YQ=='
+    else:
+        assert result.data[0].embedding == [1.0, -2.0]
+        assert result.usage.total_tokens == 2
     assert result.id == ID
     assert receipt.signature_kind == 'provider_tee'
     assert gateway.signature_requests == 1
@@ -151,12 +163,13 @@ async def test_v4_embeds_token_arrays_and_verifies_encrypted_wire_bytes(
         assert b'encrypted_request' not in outer.content
 
 
-async def prepare_standalone(monkeypatch, gateway, *, e2ee=False):
+async def prepare_standalone(monkeypatch, gateway, *, e2ee=False, images=False):
     gateway.install_direct(monkeypatch)
     deployment = await sdk.verify_deployment(
         MODEL, options=gateway.deployment_options()
     )
-    options = sdk.EmbeddingOptions(
+    option_type = sdk.ImageGenerationOptions if images else sdk.EmbeddingOptions
+    options = option_type(
         api_key='test-key',
         base_url=BASE_URL,
         max_retries=1,
@@ -202,15 +215,16 @@ async def test_standalone_float_embedding_verifies_the_successful_retry(monkeypa
     ).signature_kind == 'gateway'
 
 
-async def test_standalone_base64_without_id_has_no_verifiable_receipt(monkeypatch):
+async def test_standalone_base64_keeps_the_encoded_vector_and_receipt_id(monkeypatch):
     gateway = Gateway(kind='gateway')
     gateway.metadata['attestationSupported'] = False
-
-    def respond(request):
-        assert json.loads(request.content)['encoding_format'] == 'base64'
-        return httpx.Response(200, json=embedding_list())
-
-    install(monkeypatch, gateway, respond)
+    install(
+        monkeypatch,
+        gateway,
+        lambda request: signed_response(
+            gateway, request, {**embedding_list(), 'id': ID}
+        ),
+    )
     options, deployment = await prepare_standalone(monkeypatch, gateway)
     result = await sdk.create_embedding(
         model=MODEL,
@@ -219,13 +233,12 @@ async def test_standalone_base64_without_id_has_no_verifiable_receipt(monkeypatc
         options=options,
     )
     assert result.data[0].embedding == ENCODED
-    assert getattr(result, 'id', None) is None
-    with pytest.raises(ApiError) as raised:
+    assert result.id == ID
+    assert (
         await sdk.verify_response(
             options.receipt, gateway=deployment.gateway, base_url=BASE_URL
         )
-    assert raised.value.failure.code == 'api.completion_not_found'
-    assert gateway.signature_requests == 0
+    ).id == ID
 
 
 @pytest.mark.parametrize(
@@ -268,10 +281,12 @@ async def test_unsupported_encryption_fails_before_reading_embedding_input(monke
     ('encrypted', 'response'),
     [
         (False, httpx.Response(204, headers={'content-type': 'application/json'})),
-        (False, httpx.Response(200, json={'data': []})),
-        (False, httpx.Response(200, json={'data': [{}], 'id': ''})),
-        (False, httpx.Response(200, json={'data': [{}], 'id': None})),
-        (False, httpx.Response(200, json={'data': [{}], 'id': 1})),
+        (False, httpx.Response(200, json={'data': [], 'id': ID})),
+        (False, httpx.Response(200, json=embedding_list())),
+        (False, httpx.Response(200, json={**embedding_list(), 'id': '  '})),
+        (False, httpx.Response(200, json={**embedding_list(), 'id': ''})),
+        (False, httpx.Response(200, json={**embedding_list(), 'id': None})),
+        (False, httpx.Response(200, json={**embedding_list(), 'id': 1})),
         (False, httpx.Response(200, text=json.dumps(embedding_list()))),
         (
             False,

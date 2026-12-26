@@ -123,12 +123,20 @@ impl InferenceClient {
         self.inference.create_stream(Endpoint::Chat, body).await
     }
 
-    /// Create a non-streaming embedding list. Use its ID, when present, to verify the receipt.
+    /// Create embeddings and return their receipt ID.
     pub async fn create_embedding(
         &self,
         body: CreateEmbeddingParams,
     ) -> Result<CreateEmbeddingResponse, InferenceError> {
         self.inference.create_json(Endpoint::Embeddings, body).await
+    }
+
+    /// Generate images and return their receipt ID.
+    pub async fn generate_image(
+        &self,
+        body: GenerateImageParams,
+    ) -> Result<ImagesResponse, InferenceError> {
+        self.inference.create_json(Endpoint::Images, body).await
     }
 
     pub async fn create_response(

@@ -16,6 +16,7 @@ type inferenceRequest struct {
 	plan             inferencePlan
 	selectTarget     selectTarget
 	validateDecision func([]byte) error
+	resultID         *string
 }
 
 func (c *inference) parseRequest(req *http.Request, selectTarget selectTarget) (*inferenceRequest, error) {
@@ -63,7 +64,7 @@ func (c *inference) parseRequest(req *http.Request, selectTarget selectTarget) (
 			return nil, invalidOption("stream", "unsupported_value")
 		}
 	}
-	if endpoint == embeddingsEndpoint && parsed["stream"] == true {
+	if endpoint.jsonOnly && parsed["stream"] == true {
 		return nil, detail("api.invalid_input", "field", "stream")
 	}
 	return input, nil

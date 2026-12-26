@@ -9,6 +9,8 @@ from typing import Literal
 import anthropic as ant
 import openai.types.chat
 import openai.types.responses
+from openai.types.create_embedding_response import Usage as EmbeddingUsage
+from openai.types.image_generate_params import ImageGenerateParamsNonStreaming
 
 from ..encryption.model_key import RoutingKey
 from .chat import CompletionSignature
@@ -25,7 +27,31 @@ from .verification import (
 )
 
 EmbeddingCreateParams = openai.types.EmbeddingCreateParams
-CreateEmbeddingResponse = openai.types.CreateEmbeddingResponse
+ImageGenerateParams = ImageGenerateParamsNonStreaming
+
+
+class CreateEmbeddingResponse(openai.types.CreateEmbeddingResponse):
+    id: str
+
+
+class Base64Embedding(openai.BaseModel):
+    embedding: str
+    index: int
+    object: Literal['embedding']
+
+
+class Base64EmbeddingResponse(openai.BaseModel):
+    data: list[Base64Embedding]
+    model: str
+    object: Literal['list']
+    usage: EmbeddingUsage
+    id: str
+
+
+class ImagesResponse(openai.types.ImagesResponse):
+    id: str
+
+
 ChatCompletionsCreateParams = openai.types.chat.CompletionCreateParams
 ChatCompletion = openai.types.chat.ChatCompletion
 ChatCompletionChunk = openai.types.chat.ChatCompletionChunk

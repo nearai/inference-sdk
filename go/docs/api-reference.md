@@ -9,6 +9,7 @@ Use [package functions](#standalone-inference) to control when verification runs
 | `client.Chat.Completions.New` | `NewChatCompletion` | `*ChatCompletion` |
 | `client.Chat.Completions.NewStreaming` | `NewChatCompletionStreaming` | `ChatCompletionsStream` |
 | `client.Embeddings.New` | `NewEmbedding` | `*CreateEmbeddingResponse` |
+| `client.Images.Generate` | `GenerateImage` | `*ImagesResponse` |
 | `client.Responses.New` | `NewResponse` | `*Response` |
 | `client.Responses.NewStreaming` | `NewResponseStreaming` | `ResponsesStream` |
 | `client.Messages.New` | `NewMessage` | `*Message` |
@@ -117,6 +118,7 @@ Use a fresh `ResponseReceipt` for each captured call. Never copy it after use.
 | --- | --- | --- |
 | Chat Completions | `ChatCompletionOptions` | `ModelKey`, `E2EE`, `E2EEVersion`, `ModelKeyMode` |
 | Embeddings | `EmbeddingOptions` | `ModelKey`, `E2EE` (v4 only) |
+| Image generation | `ImageGenerationOptions` | `ModelKey`, `E2EE` (v4 only) |
 | Responses | `ResponseOptions` | `ModelKey` |
 | Messages | `MessageOptions` | — |
 | System One | `SystemOneOptions` | `ModelKey` |
@@ -137,9 +139,7 @@ Check `stream.Err()` after iteration, even for an empty stream, then close it.
 ## Inference endpoints
 
 For [ML-DSA](./verification-guide.md#post-quantum-signatures-and-encryption),
-`client.HTTPClient()` also accepts POST requests to `completions` and
-`images/generations` under `client.BaseURL()`. Use the table in the
-verification guide to choose the encryption mode and receipt ID.
+`client.HTTPClient()` also accepts POST requests to `completions` under `client.BaseURL()`.
 
 ### Chat Completions
 
@@ -161,17 +161,31 @@ E2EE and OHTTP. [Chat example](../../examples/example-go/cmd/chat-completions/ma
 `POST /v1/embeddings`
 
 ```go
-result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
+result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
     Model: model,
     Input: openai.EmbeddingNewParamsInputUnion{OfString: openai.String("Hello")},
 })
 ```
 
-Read vectors from `result.Data[i].Embedding`. For Ed25519 and ECDSA the
-receipt ID is optional in `result.JSON.ExtraFields["id"]`. Plaintext ML-DSA
-uses the `Inference-Id` header. Encrypted ML-DSA uses the decrypted ID.
-[Receipt lookup by algorithm](./verification-guide.md#verify-embeddings)
+Read vectors from `result.Data[i].Embedding` and pass `result.ID` to
+[response verification](./verification-guide.md#verify-embeddings).
 [Embeddings example](../../examples/example-go/cmd/embeddings/main.go) · [OpenAI example](../../examples/example-go/cmd/embeddings-with-openai-sdk/main.go)
+
+### Image generation
+
+`POST /v1/images/generations`
+
+```go
+result, err := client.Images.Generate(ctx, nearai.ImageGenerateParams{
+    Model: model, Prompt: "A small sailboat",
+})
+if err != nil {
+    return err
+}
+_, err = client.VerifyResponse(ctx, result.ID)
+```
+
+[Image generation example](../../examples/example-go/cmd/image-generation/main.go)
 
 ### Responses
 
@@ -396,7 +410,7 @@ verification, save the encrypted request and response bytes. Pass
 For plaintext ML-DSA, pass the lookup ID to `VerifyGatewayResponse`.
 
 - `PrepareE2EEChatRequest` encrypts Chat requests. Select a version with `PrepareE2EEChatRequestWithVersion`.
-- `PrepareE2EEV4Request` encrypts supported v4 requests, including Chat and Embeddings.
+- `PrepareE2EEV4Request` encrypts supported v4 requests, including Chat, Embeddings and image generation.
 - `VerifyOHTTPKeyConfig` authenticates the Gateway key configuration for `NewOHTTPTransport`.
 - `NewPinnedTransport` pins HTTPS to a verified SPKI fingerprint.
 
@@ -414,12 +428,8 @@ replace `VerificationOptions` with `GatewayVerificationOptions` and
 aliases for `ModelVerificationOptions` and `ModelVerificationPolicy`.
 Use `*GatewayCollateral` for offline Gateway checks.
 
-- Rename `EmbeddingNewParams` to `EmbeddingsNewParams`. The result is now
-  the OpenAI response type. Read the optional body ID from
-  `result.JSON.ExtraFields["id"]` in place of `result.ID`. For plaintext ML-DSA,
-  [read the receipt ID from the header](verification-guide.md#verify-embeddings).
-- For ML-DSA images, replace `client.Images.Generate` with
-  [`client.HTTPClient().Do(req)`](../../MIGRATION.md#embeddings-and-image-generation).
+- [Embeddings](#embeddings) and [image generation](#image-generation) require
+  a receipt ID. Use `result.ID` for every signing algorithm.
 - Use `client.VerifyDeployment(ctx, model)` in place of `Verify`. For
   `VerifyWithOptions`, pass the options as the third argument to `VerifyDeployment`.
   The [standalone functions](#manual-verification) replace

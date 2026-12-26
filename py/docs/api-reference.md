@@ -8,7 +8,8 @@ Use [standalone functions](#standalone-inference) to control when to verify a de
 | --- | --- | --- |
 | `client.verify_deployment(model)` | `verify_deployment(model)` | `AttestationVerificationResult` |
 | `client.chat.completions.create(...)` | `create_chat_completion(...)` | `ChatCompletion` or `ChatCompletionsStream` |
-| `client.embeddings.create(...)` | `create_embedding(...)` | `CreateEmbeddingResponse` |
+| `client.embeddings.create(...)` | `create_embedding(...)` | `CreateEmbeddingResponse` or `Base64EmbeddingResponse` |
+| `client.images.generate(...)` | `generate_image(...)` | `ImagesResponse` |
 | `client.responses.create(...)` | `create_response(...)` | `Response` or `ResponsesStream` |
 | `client.messages.create(...)` | `create_message(...)` | `Message` or `MessagesStream` |
 | `client.system_one(...)` | `system_one(...)` | `SystemOneDecision` by default |
@@ -112,6 +113,7 @@ from `create_ohttp_client(deployment.ohttp_key_config, ...)` to a supported endp
 | --- | --- | --- |
 | `create_chat_completion` | `ChatCompletionOptions` | `model_key`, `e2ee`, `e2ee_version`, `model_key_mode` |
 | `create_embedding` | `EmbeddingOptions` | `model_key`, `e2ee` (v4 only) |
+| `generate_image` | `ImageGenerationOptions` | `model_key`, `e2ee` (v4 only) |
 | `create_response` | `ResponseOptions` | `model_key` |
 | `create_message` | `MessageOptions` | — |
 | `system_one` | `SystemOneOptions` | `model_key` |
@@ -133,14 +135,13 @@ and System One are unavailable with these profiles.
 | Mode | Endpoints | Signature lookup ID | Signer |
 | --- | --- | --- | --- |
 | Plaintext | Chat, Text Completions, Responses, Messages | Response or stream ID | Gateway |
-| Plaintext | Embeddings, Image Generations | `Inference-Id` response header | Gateway |
-| E2EE v4 | Chat, Embeddings, Image Generations | Decrypted response or stream ID | Selected model |
+| Plaintext | Embeddings, image generation | `Inference-Id` response header | Gateway |
+| E2EE v4 | Chat, Embeddings, image generation | Decrypted response or stream ID | Selected model |
 
-Use `client.send(request)` for Text Completions and Image Generations.
-For plaintext ML-DSA embeddings, read the header from the HTTP response
-or use the standalone `receipt.id`. A body ID can differ.
+Use `client.send(request)` for Text Completions. For embeddings and image
+generation, `result.id` contains the receipt ID in both modes.
 
-Embeddings and Image Generations accept `stream=False` in plaintext.
+Embeddings and image generation accept `stream=False` in plaintext.
 Omit `stream` when encrypting requests to these endpoints.
 
 ## Inference endpoints
@@ -167,15 +168,24 @@ and E2EE with a verified model key. [Chat example](../../examples/example-py/cha
 
 ```python
 result = await client.embeddings.create(model=model, input=['hello', 'world'])
-if receipt_id := getattr(result, 'id', None):
-    await client.verify_response(receipt_id)
+await client.verify_response(result.id)
 vector = result.data[0].embedding
 ```
 
 Set `encoding_format='float'` for numeric vectors or `'base64'` for strings.
-For classical algorithms a body `id` enables signature lookup, but a signature
-may be unavailable. See [ML-DSA lookup IDs](#post-quantum-endpoints).
+Both formats expose the receipt ID as `result.id`.
 [Native example](../../examples/example-py/embeddings.py) · [OpenAI example](../../examples/example-py/embeddings_with_openai_sdk.py)
+
+### Image generation
+
+`POST /v1/images/generations` · `ImageGenerateParams`
+
+```python
+result = await client.images.generate(model=model, prompt='A small sailboat')
+await client.verify_response(result.id)
+```
+
+[Image generation example](../../examples/example-py/image_generation.py)
 
 ### Responses
 
@@ -233,7 +243,7 @@ omits `e2ee` and `e2ee_version`. Set encryption when sending the request.
 | `base_url` | Defaults to `https://cloud-api.near.ai/v1`. |
 | `max_retries` | Extra attempts per Cloud API request. Defaults to `0`. |
 | `signing_algo` | Defaults to `'ed25519'`. Also accepts `'ecdsa'`, `'ml-dsa-65'` and `'ml-dsa-87'`. |
-| `e2ee`, `e2ee_version` | Off by default. Version 4 encrypts the full Chat or Embeddings payload. Only Chat supports version 3. |
+| `e2ee`, `e2ee_version` | Off by default. Version 4 encrypts the full payload for Chat, Embeddings and image generation. Only Chat supports version 3. |
 | `model_key_mode` | `'ephemeral'` requires model evidence and selects a process key. Inference with that key requires E2EE v4 and a model signature. Classical ephemeral keys support Chat only. |
 | `ohttp` | Off by default. Deployment verification checks the Gateway's OHTTP key and requires Ed25519. The client also encapsulates supported inference requests. |
 | `gateway_verification`, `model_verification` | Set policies and verifiers with `GatewayVerificationOptions` and `ModelVerificationOptions`. Gateway TLS binding defaults to enabled. |
@@ -408,12 +418,8 @@ Use OpenAI 3.x and Anthropic 2.x. Pass `http_client=client.httpx2_client` to
 `AsyncOpenAI` and `AsyncAnthropic`. Use `client.http_client` for integrations
 that accept HTTPX.
 
-- [Embeddings](#embeddings) now return `CreateEmbeddingResponse` for both
-  formats. Remove imports of `Base64EmbeddingResponse` and use
-  `getattr(result, 'id', None)` for the optional body ID.
-- Use [`client.send`](../../MIGRATION.md#embeddings-and-image-generation)
-  to read the receipt ID for plaintext ML-DSA embeddings or to replace
-  `client.images.generate` for ML-DSA images.
+- [Embeddings](#embeddings) and [image generation](#image-generation) require
+  a receipt ID. Use `result.id` for every signing algorithm.
 - Replace `await client.verify(model)` with `await client.verify_deployment(model)`.
   For individual reports and signatures, replace `AttestationClient` with
   the [standalone functions](#manual-verification).

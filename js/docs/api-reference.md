@@ -8,6 +8,7 @@ Use [standalone functions](#standalone-inference) to control when verification r
 | [`client.verifyDeployment(model)`](#deployments-and-receipts) | `verifyDeployment(model)` | `AttestationVerificationResult` |
 | [`client.chat.completions.create(body)`](#chat-completions) | `createChatCompletion(body)` | `ChatCompletion` or `ChatCompletionsStream` |
 | [`client.embeddings.create(body)`](#embeddings) | `createEmbedding(body)` | `CreateEmbeddingResponse` or `Base64EmbeddingResponse` |
+| [`client.images.generate(body)`](#image-generation) | `generateImage(body)` | `ImagesResponse` |
 | [`client.responses.create(body)`](#responses) | `createResponse(body)` | `Response` or `ResponsesStream` |
 | [`client.messages.create(body)`](#messages) | `createMessage(body)` | `Message` or `MessagesStream` |
 | [`client.systemOne(body)`](#system-one) | `systemOne(body)` | `SystemOneDecision` |
@@ -28,6 +29,7 @@ Use a provider namespace or subpath for nested types.
 | --- | --- | --- | --- |
 | Chat Completions | `ChatCompletionsCreateParams` | `openai` | `@nearai/inference-sdk/openai` |
 | Embeddings | `EmbeddingCreateParams` | `openai` | `@nearai/inference-sdk/openai` |
+| Image generation | `ImageGenerateParams` | `openai` | `@nearai/inference-sdk/openai` |
 | Responses | `ResponsesCreateParams` | `openai.responses` (types) | `@nearai/inference-sdk/openai` |
 | Messages | `MessagesCreateParams` | `anthropic` | `@nearai/inference-sdk/anthropic` |
 | System One | `SystemOneParams` | `typesafe` | `@nearai/inference-sdk/typesafe` |
@@ -65,6 +67,7 @@ Gateway signer for plaintext requests.
 | --- | --- | --- |
 | `createChatCompletion` | `ChatCompletionOptions` | `modelKey`, `e2ee`, `e2eeVersion`, `modelKeyMode` |
 | `createEmbedding` | `EmbeddingOptions` | `modelKey`, `e2ee` (v4 only) |
+| `generateImage` | `ImageGenerationOptions` | `modelKey`, `e2ee` (v4 only) |
 | `createResponse` | `ResponseOptions` | `modelKey` |
 | `createMessage` | `MessageOptions` | — |
 | `systemOne` | `SystemOneOptions` | `modelKey` |
@@ -72,7 +75,7 @@ Gateway signer for plaintext requests.
 Pass the `ModelKey` from `verifyDeployment` as `modelKey` to pin routing
 across retries. Classical keys can also pin plaintext requests.
 Omit the key for Gateway-only deployments.
-Encrypted Chat and Embeddings require a trusted model key.
+Encrypted Chat, Embeddings and image generation require a trusted model key.
 [Routing and signatures by endpoint](../../ARCHITECTURE.md#routing-and-signatures)
 
 ```ts
@@ -121,15 +124,25 @@ and E2EE with a verified model key.
 
 ```ts
 const result = await client.embeddings.create({ model, input: ['hello', 'world'] });
-if (result.id) await client.verifyResponse(result.id);
+await client.verifyResponse(result.id);
 const vector = result.data[0].embedding;
 ```
 
 Each `embedding` is a numeric vector by default. Set `encoding_format: 'base64'`
-for strings. Both result types expose an optional `id`. For plaintext ML-DSA,
-use `.withResponse()` to read the `Inference-Id` header instead.
+for strings. Both result types expose the receipt ID as `result.id`.
 [Embeddings example](../../examples/example-js/embeddings.ts) ·
 [OpenAI SDK example](../../examples/example-js/embeddings-with-openai-sdk.ts)
+
+## Image generation
+
+`POST /v1/images/generations` · `ImageGenerateParams`
+
+```ts
+const result = await client.images.generate({ model, prompt: 'A small sailboat' });
+await client.verifyResponse(result.id);
+```
+
+[Image generation example](../../examples/example-js/image-generation.ts)
 
 ## Responses
 
@@ -187,7 +200,7 @@ as the second argument to `client.systemOne`.
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
 | `signingAlgo` | `ed25519` by default, `ecdsa`, [`ml-dsa-65` or `ml-dsa-87`](./verification-guide.md#post-quantum-signatures-and-encryption). |
-| `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full Chat or Embeddings payload. Only Chat supports v3 field encryption (`e2eeVersion: 3`). |
+| `e2ee`, `e2eeVersion` | Off by default. v4 encrypts the full payload for Chat, Embeddings and image generation. Only Chat supports v3 field encryption (`e2eeVersion: 3`). |
 | `modelKeyMode` | Encrypted ML-DSA requests select a replica key automatically. For Ed25519 or ECDSA Chat with E2EE v4, set `'ephemeral'` to require a replica key and a model-signed receipt. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
@@ -390,11 +403,8 @@ of the 0.6.0 root import.
 - Use `anthropic` and `@nearai/inference-sdk/anthropic` in place of the
   `ant` namespace and `/ant` alias.
 - Include `model` in `ResponsesCreateParams`.
-- For [Embeddings](#embeddings), `encoding_format: 'base64'` returns
-  `Base64EmbeddingResponse`. Use `.withResponse()` to read the receipt ID
-  for plaintext ML-DSA.
-- For ML-DSA images, replace `client.images.generate` with
-  [`client.fetch`](../../MIGRATION.md#embeddings-and-image-generation).
+- [Embeddings](#embeddings) and [image generation](#image-generation) require
+  a receipt ID. Use `result.id` for every signing algorithm.
 - Replace `client.verify(model)` with `client.verifyDeployment(model)`.
   For individual reports and signatures, replace `AttestationClient` with
   [standalone functions](#manual-verification) such as

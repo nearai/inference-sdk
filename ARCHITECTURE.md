@@ -17,7 +17,7 @@ flowchart LR
     Standalone("createChatCompletion"):::entry -->|caller options| Prepare
     Prepare --> Send("Send request"):::fn
     Send --> Read("Read response"):::fn
-    Read -->|if recording| Receipt["Receipt"]:::data
+    Read --> Receipt["Receipt"]:::data
 
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
     classDef fn fill:#E7F4FF,stroke:#70A9DE,color:#155A9F,stroke-width:1.5px
@@ -39,7 +39,7 @@ what they signed.
 ```mermaid
 flowchart LR
     D("verifyDeployment"):::entry -->|model key| I("createChatCompletion"):::entry
-    I -->|filled receipt| V("verifyResponse"):::entry
+    I -->|receipt| V("verifyResponse"):::entry
     D -->|verified attestations| V
 
     classDef entry fill:#3657AA,stroke:#294898,color:#FFFFFF,stroke-width:1.5px
@@ -130,6 +130,7 @@ SDK accepts. Responses can pin a model key and still require a Gateway signature
 | --- | --- | --- | --- |
 | Chat Completions | Yes | v4 or v3 | Gateway or model |
 | Embeddings | Yes | v4 with the default key | Gateway or model |
+| Image generation | Yes | v4 with the default key | Gateway or model |
 | Responses | Yes | No | Gateway |
 | Messages | No | No | Gateway |
 | System One | Yes | No | Gateway or model |

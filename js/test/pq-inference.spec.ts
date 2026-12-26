@@ -256,7 +256,14 @@ function provider(v: Vector, encryptionKeys = [v.public_key]) {
     requests.push(pin);
     if (pin) return reply(request, pin);
     const result = Response.json(
-      { id: 'body-id', data: [{ embedding: [1] }] },
+      {
+        id: 'body-id',
+        data: [
+          request.url.endsWith('/images/generations')
+            ? { b64_json: 'YQ==' }
+            : { embedding: [1] },
+        ],
+      },
       { headers: { 'Inference-Id': 'header-id' } },
     );
     signature = sign(
@@ -456,22 +463,29 @@ test.each(['embeddings', 'images/generations'])(
       signingAlgo: v.algorithm,
       gatewayVerification: verification,
     });
-    const response = await client.fetch([baseUrl, endpoint].join('/'), {
-      method: 'POST',
-      body: JSON.stringify({ model: v.model }),
-    });
-    await response.json();
+    const result =
+      endpoint === 'embeddings'
+        ? await client.embeddings.create({
+            model: v.model,
+            input: 'hello',
+            encoding_format: 'float',
+          })
+        : await client.images.generate({
+            model: v.model,
+            prompt: 'a sailboat',
+          });
+    expect(result.id).toBe('header-id');
     expect(server.requests).toEqual(['']);
     expect(server.reports).toBe(0);
     server.signatureResponses.push(Response.json({ status: 'unavailable' }));
-    await expect(client.verifyResponse('header-id')).rejects.toMatchObject({
+    await expect(client.verifyResponse(result.id)).rejects.toMatchObject({
       failure: { code: 'api.completion_signature_unavailable' },
     });
     expect(server.lookups).toBe(1);
     await expect(client.verifyResponse('body-id')).rejects.toMatchObject({
       failure: { code: 'api.completion_not_found' },
     });
-    expect((await client.verifyResponse('header-id')).signatureKind).toBe(
+    expect((await client.verifyResponse(result.id)).signatureKind).toBe(
       'gateway',
     );
   },

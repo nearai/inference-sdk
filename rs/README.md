@@ -1,6 +1,6 @@
 # NEAR AI Inference SDK for Rust
 
-Send Chat Completions, Embeddings, Responses, Messages and System One requests
+Send Chat Completions, Embeddings, image generation, Responses, Messages and System One requests
 through the NEAR AI Cloud Gateway. `InferenceClient` checks the deployment
 before inference and lets you verify each response by ID.
 
@@ -58,8 +58,8 @@ to fetch the signature and check the receipt.
 | Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
 | [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. [Supply a verifier](./docs/verification-guide.md#golden-measurements) to check signed deployments. |
 | Signing algorithm | Ed25519. Select ECDSA or [ML-DSA-65 and ML-DSA-87](./docs/verification-guide.md#ml-dsa-and-x-wing) with `signing_algo`. |
-| E2EE | Off. Set `e2ee: true` for supported Chat and Embeddings models. |
-| Oblivious HTTP (OHTTP) | Off. Set `ohttp: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
+| E2EE | Off. Set `e2ee: true` for supported Chat, Embeddings and image generation models. |
+| Oblivious HTTP (OHTTP) | Off. Set `ohttp: true` for Chat, Embeddings, image generation, Responses or Messages with Ed25519. |
 
 To inspect a deployment without sending a prompt, call
 `client.verify_deployment(model).await?`. For models without NEAR model attestation,

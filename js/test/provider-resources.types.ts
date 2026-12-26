@@ -75,11 +75,11 @@ const encoded = await node.createEmbedding(
 );
 encoded satisfies Base64EmbeddingResponse;
 encoded.data[0].embedding satisfies string;
-encoded.id satisfies string | undefined;
+encoded.id satisfies string;
 declare const encoding: 'float' | 'base64';
 const dynamic = { ...embedding, encoding_format: encoding };
 const fromClient = await client.embeddings.create(dynamic);
-fromClient.id satisfies string | undefined;
+fromClient.id satisfies string;
 const standalone = await createEmbedding(dynamic);
 fromClient.data[0].embedding satisfies number[] | string;
 standalone.data[0].embedding satisfies number[] | string;
@@ -89,6 +89,14 @@ fromClient.data[0].embedding satisfies number[];
 standalone.data[0].embedding satisfies number[];
 // @ts-expect-error Embeddings cannot stream.
 createEmbedding({ ...embedding, stream: true });
+
+const image = { model, prompt: 'a sailboat' };
+(await client.images.generate(image)).id satisfies string;
+(await node.generateImage(image, { fetch })).id satisfies string;
+// @ts-expect-error Image generation is non-streaming.
+node.generateImage({ ...image, stream: true });
+// @ts-expect-error The model selects the deployment.
+client.images.generate({ prompt: 'a sailboat' });
 
 client.responses.create(responses) satisfies openai.APIPromise<Response>;
 client.responses.create({

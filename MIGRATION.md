@@ -11,8 +11,8 @@
 - **Go** — Use `GatewayVerificationOptions` and `GatewayVerificationPolicy` for
   Gateway checks. The old names `VerificationOptions` and `AttestationPolicy`
   now refer to the model types.
-- **Rust** — Replace the request builders for Chat, Embeddings, Responses
-  and Messages with [their `create_*` methods](rs/docs/api-reference.md#migration).
+- **Rust** — Replace the request builders for Chat, Embeddings, image generation,
+  Responses and Messages with [the corresponding client methods](rs/docs/api-reference.md#migration).
   For [raw HTTP](rs/docs/verification-guide.md#native-http), build a
   `reqwest::Request` and pass it to `client.send`.
 
@@ -39,23 +39,13 @@ attestations against a signed catalog.
 
 ## Embeddings and image generation
 
-For **plaintext ML-DSA embeddings**, read the receipt ID from the `Inference-Id`
-response header. In 0.6.0 the SDK copied that value into the result ID. The
-result now keeps the ID from the body, which can differ or be absent.
+Embedding and image generation calls now require a nonempty receipt ID.
+Pass the result's `id` (`ID` in Go) directly to response verification.
+A response without the required ID fails with `api.invalid_response`.
 
-For **image generation**, replace the 0.6.0 client methods with a JSON
-`POST /v1/images/generations` through the client HTTP adapter. This path
-requires ML-DSA. There is no equivalent client call for Ed25519 or ECDSA.
-
-| SDK | Access embedding headers | Send an ML-DSA image request |
-| --- | --- | --- |
-| JavaScript | `client.embeddings.create(...).withResponse()` | `client.fetch(url, init)` |
-| Python | `await client.send(request)` | `await client.send(request)` |
-| Go | [`option.WithResponseInto(&response)`](go/docs/verification-guide.md#verify-embeddings) | `client.HTTPClient().Do(req)` |
-| Rust | `client.send(request).await?` | `client.send(request).await?` |
-
-For both endpoints, [verify ML-DSA receipts](docs/post-quantum.md#verify-the-response)
-with `Inference-Id` for plaintext requests and the decrypted response ID for E2EE v4.
+For plaintext ML-DSA, the SDK uses the Gateway's `Inference-Id` header.
+Other modes use the response body ID after any decryption. The HTTP
+adapters preserve the original IDs in the headers and body.
 
 ## Low-level requests
 

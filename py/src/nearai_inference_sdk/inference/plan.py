@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
 
 import httpx
 
@@ -27,9 +26,6 @@ class InferencePlan:
     pin_model_key: bool
     requires_gateway_signature: bool
     encrypted_path: E2eeV4EndpointPath | None = None
-    receipt_id: Literal['body', 'optional-body', 'inference-id', 'x-generation-id'] = (
-        'body'
-    )
 
     @property
     def non_streaming(self) -> bool:
@@ -52,7 +48,6 @@ def plan_inference(path: str, options: RequestOptions) -> InferencePlan:
             path=path,
             pin_model_key=True,
             requires_gateway_signature=False,
-            receipt_id='x-generation-id',
         )
     if path in (RESPONSES, MESSAGES, TEXT):
         if options.e2ee:
@@ -69,19 +64,13 @@ def plan_inference(path: str, options: RequestOptions) -> InferencePlan:
             pin_model_key=path == RESPONSES and not pq,
             requires_gateway_signature=True,
         )
-    if path == EMBEDDINGS and not pq:
-        validate_embedding_mode(options)
-    gateway_signed = pq and not options.e2ee
-    receipt_id = 'body'
-    if path == EMBEDDINGS and not pq:
-        receipt_id = 'optional-body'
-    elif path in (EMBEDDINGS, IMAGES) and gateway_signed:
-        receipt_id = 'inference-id'
+    if path in (EMBEDDINGS, IMAGES) and not pq:
+        validate_json_mode(options)
+    gateway_signed = gateway_signed_json(options)
     return InferencePlan(
         path=path,
         pin_model_key=not gateway_signed,
         requires_gateway_signature=gateway_signed,
-        receipt_id=receipt_id,
         encrypted_path=_ENCRYPTED_PATHS[path] if options.e2ee else None,
     )
 
@@ -93,7 +82,11 @@ _ENCRYPTED_PATHS: dict[str, E2eeV4EndpointPath] = {
 }
 
 
-def validate_embedding_mode(options: RequestOptions) -> None:
+def gateway_signed_json(options: RequestOptions) -> bool:
+    return is_pq(options.signing_algo) and not options.e2ee
+
+
+def validate_json_mode(options: RequestOptions) -> None:
     if options.e2ee and (
         options.e2ee_version != 4 or options.model_key_mode is not None
     ):
@@ -102,7 +95,7 @@ def validate_embedding_mode(options: RequestOptions) -> None:
             {
                 'field': 'e2ee',
                 'reason': 'unsupported_value',
-                'expected': 'E2EE v4 with the default model key for embeddings',
+                'expected': 'E2EE v4 with the default model key for embeddings and image generation',
             },
         )
 
@@ -110,8 +103,8 @@ def validate_embedding_mode(options: RequestOptions) -> None:
 def create_router(options: RequestOptions):
     base = httpx.URL(options.base_url)
     pq = is_pq(options.signing_algo)
-    paths = [CHAT, EMBEDDINGS, RESPONSES, MESSAGES]
-    paths.extend([TEXT, IMAGES] if pq else [SYSTEM_ONE])
+    paths = [CHAT, EMBEDDINGS, IMAGES, RESPONSES, MESSAGES]
+    paths.append(TEXT if pq else SYSTEM_ONE)
     routes = {base.join(path): path for path in paths}
 
     def route(request: httpx.Request) -> InferencePlan:

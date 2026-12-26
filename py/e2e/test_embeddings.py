@@ -25,5 +25,6 @@ async def test_embeddings(model: str) -> None:
         result = await client.embeddings.create(
             model=model, input='hello', encoding_format='float'
         )
+        assert result.id.strip()
         assert len(result.data) == 1
         assert result.data[0].embedding

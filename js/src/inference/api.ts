@@ -14,6 +14,9 @@ import type {
   EmbeddingCreateParamsBase64,
   EmbeddingCreateParamsFloat,
   EmbeddingOptions,
+  ImageGenerateParams,
+  ImageGenerationOptions,
+  ImagesResponse,
   Message,
   MessageOptions,
   MessagesCreateParams,
@@ -95,6 +98,18 @@ export function createEmbedding(
   );
 }
 
+/** Generate images using the supplied connection. */
+export function generateImage(
+  body: ImageGenerateParams,
+  options: ImageGenerationOptions = {},
+  requestOptions?: OpenAIRequestOptions,
+): OpenAIPromise<ImagesResponse> {
+  return createOpenAiResources(standalone(options)).images.generate(
+    body,
+    requestOptions,
+  );
+}
+
 /** Create a Response using the supplied connection. */
 export function createResponse(
   body: ResponsesCreateParamsNonStreaming,
@@ -163,6 +178,7 @@ export function systemOne<const Questions extends SystemOneQuestions>(
 
 export type CreateChatCompletion = typeof createChatCompletion;
 export type CreateEmbedding = typeof createEmbedding;
+export type GenerateImage = typeof generateImage;
 export type CreateResponse = typeof createResponse;
 export type CreateMessage = typeof createMessage;
 export type SystemOne = typeof systemOne;

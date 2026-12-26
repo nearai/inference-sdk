@@ -29,6 +29,7 @@ apply to both Chat examples.
 | [Verify a Chat receipt offline](cmd/verify-offline/main.go) | `go run ./cmd/verify-offline --chat` |
 | [Chat with OpenAI](cmd/chat-completions-with-openai-sdk/main.go) | `go run ./cmd/chat-completions-with-openai-sdk` |
 | [Embeddings](cmd/embeddings/main.go) | `go run ./cmd/embeddings` |
+| [Image generation](cmd/image-generation/main.go) | `go run ./cmd/image-generation` |
 | [Embeddings with OpenAI](cmd/embeddings-with-openai-sdk/main.go) | `go run ./cmd/embeddings-with-openai-sdk` |
 | [Responses](cmd/responses/main.go) | `go run ./cmd/responses` |
 | [Responses with OpenAI](cmd/responses-with-openai-sdk/main.go) | `go run ./cmd/responses-with-openai-sdk` |

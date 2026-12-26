@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
-from typing import TypedDict, Unpack, overload
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Mapping,
+    Sequence,
+)
+from typing import Literal, Required, Unpack, overload
 
 import anthropic as ant
 import httpx
@@ -11,12 +18,39 @@ import httpx2
 import openai
 import typesafe_sdk as typesafe
 from pydantic import BaseModel
+from typing_extensions import TypedDict
 
 from ..inference.execute import Inference
+from ..inference.plan import gateway_signed_json
+from ..types.inference_client import (
+    Base64EmbeddingResponse,
+    CreateEmbeddingResponse,
+    ImageGenerateParams,
+    ImagesResponse,
+)
 from ..types.systemone import SystemOneDecision
 from .anthropic import create_anthropic_client
 from .openai import create_openai_client
 from .typesafe import create_decision
+
+
+# The provider request-body types omit their per-call HTTP options.
+class _RequestOptions(TypedDict, total=False):
+    extra_headers: Mapping[str, str] | None
+    extra_query: Mapping[str, object] | None
+    extra_body: Mapping[str, object] | None
+    timeout: float | httpx2.Timeout | None
+
+
+class _EmbeddingParams(_RequestOptions, total=False):
+    model: Required[str]
+    input: Required[str | Sequence[str] | Iterable[int] | Iterable[Iterable[int]]]
+    dimensions: int
+    user: str
+
+
+class _ImageParams(ImageGenerateParams, _RequestOptions):
+    pass
 
 
 class _SystemOneOptions(TypedDict, total=False):
@@ -50,6 +84,45 @@ class ProviderResources:
             await self._anthropic.close()
         if self._openai is not None:
             await self._openai.close()
+
+    @overload
+    async def create_embedding(
+        self, *, encoding_format: Literal['base64'], **request: Unpack[_EmbeddingParams]
+    ) -> Base64EmbeddingResponse: ...
+    @overload
+    async def create_embedding(
+        self,
+        *,
+        encoding_format: Literal['float'] = 'float',
+        **request: Unpack[_EmbeddingParams],
+    ) -> CreateEmbeddingResponse: ...
+    @overload
+    async def create_embedding(
+        self,
+        *,
+        encoding_format: Literal['float', 'base64'],
+        **request: Unpack[_EmbeddingParams],
+    ) -> CreateEmbeddingResponse | Base64EmbeddingResponse: ...
+    async def create_embedding(
+        self, **request
+    ) -> CreateEmbeddingResponse | Base64EmbeddingResponse:
+        response = await self.openai_client.embeddings.with_raw_response.create(
+            **request
+        )
+        if request.get('encoding_format') == 'base64':
+            result = response.parse(to=Base64EmbeddingResponse)
+        else:
+            result = response.parse(to=CreateEmbeddingResponse)
+        if gateway_signed_json(self.inference.options):
+            result.id = response.headers['inference-id'].strip()
+        return result
+
+    async def generate_image(self, **request: Unpack[_ImageParams]) -> ImagesResponse:
+        response = await self.openai_client.images.with_raw_response.generate(**request)
+        result = response.parse(to=ImagesResponse)
+        if gateway_signed_json(self.inference.options):
+            result.id = response.headers['inference-id'].strip()
+        return result
 
     @overload
     async def system_one(

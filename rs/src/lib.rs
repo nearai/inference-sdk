@@ -26,15 +26,15 @@ pub use deployment::{
 pub use inference::systemone::types::*;
 pub use inference::{
     create_chat_completion, create_chat_completion_stream, create_embedding, create_message,
-    create_message_stream, create_response, create_response_stream, system_one, ByteStream,
-    ChatCompletion, ChatCompletionChunk, ChatCompletionOptions, ChatCompletionsStream,
+    create_message_stream, create_response, create_response_stream, generate_image, system_one,
+    ByteStream, ChatCompletion, ChatCompletionChunk, ChatCompletionOptions, ChatCompletionsStream,
     CreateChatCompletionParams, CreateEmbeddingParams, CreateEmbeddingResponse,
     CreateMessageParams, CreateResponseParams, DeploymentPolicy, EmbeddingOptions,
     GatewayDeploymentPolicy, GatewayVerificationOptions, GatewayVerificationPolicy,
-    InferenceClientOptions, InferenceResponse, Message, MessageOptions, MessagesStream,
-    ModelVerificationOptions, ModelVerificationPolicy, RawMessageStreamEvent, RequestOptions,
-    Response, ResponseOptions, ResponseStreamEvent, ResponsesStream, SystemOneOptions,
-    VerifyOptions,
+    GenerateImageParams, ImageGenerationOptions, ImagesResponse, InferenceClientOptions,
+    InferenceResponse, Message, MessageOptions, MessagesStream, ModelVerificationOptions,
+    ModelVerificationPolicy, RawMessageStreamEvent, RequestOptions, Response, ResponseOptions,
+    ResponseStreamEvent, ResponsesStream, SystemOneOptions, VerifyOptions,
 };
 pub use response::{
     find_model_attestations_for_signature, verify_response, ResponseReceipt, SignatureSource,

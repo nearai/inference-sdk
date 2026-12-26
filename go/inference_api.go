@@ -28,13 +28,22 @@ func NewChatCompletionStreaming(ctx context.Context, params ChatCompletionsNewPa
 	return c.chatCompletions().NewStreaming(ctx, params, opts...)
 }
 
-// NewEmbedding returns OpenAI embeddings. Responses without an ID have no receipt.
-func NewEmbedding(ctx context.Context, params EmbeddingsNewParams, o EmbeddingOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
+// NewEmbedding returns embeddings and their receipt ID.
+func NewEmbedding(ctx context.Context, params EmbeddingNewParams, o EmbeddingOptions, opts ...option.RequestOption) (*CreateEmbeddingResponse, error) {
 	c, err := o.standalone()
 	if err != nil {
 		return nil, err
 	}
 	return EmbeddingsService{client: c}.New(ctx, params, opts...)
+}
+
+// GenerateImage generates images and returns their receipt ID.
+func GenerateImage(ctx context.Context, params ImageGenerateParams, o ImageGenerationOptions, opts ...option.RequestOption) (*ImagesResponse, error) {
+	c, err := o.standalone()
+	if err != nil {
+		return nil, err
+	}
+	return ImagesService{client: c}.Generate(ctx, params, opts...)
 }
 
 // NewResponse sends one OpenAI Responses request.

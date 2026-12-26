@@ -77,9 +77,9 @@ await verifyResponse(receipt, { ...connection, gateway, models });
 
 ### Use OHTTP
 
-Set `ohttp: true` with Ed25519 to encrypt Chat, Embeddings, Responses or
+Set `ohttp: true` with Ed25519 to encrypt Chat, Embeddings, image generation, Responses or
 Messages to the Gateway. `Authorization` and configured forwarded headers
-remain visible on the outer request. Chat and Embeddings can also use E2EE
+remain visible on the outer request. Chat, Embeddings and image generation can also use E2EE
 to encrypt the payload for the model.
 
 ### Cache deployment verification
@@ -164,8 +164,9 @@ returned by `verifyGatewayAttestation` or `verifyModelAttestation`.
 ## Embeddings
 
 To verify a single batch, pass a fresh receipt to `createEmbedding`.
-By default, a response needs a body `id` for verification. For plaintext
-ML-DSA, the SDK uses the `Inference-Id` header instead.
+The result ID comes from the response body or, for plaintext ML-DSA,
+from the `Inference-Id` header. [Image generation](../../examples/example-js/image-generation.ts)
+uses the same rule.
 
 ```ts
 import {
@@ -182,12 +183,11 @@ const result = await createEmbedding(
   { model, input: ['hello', 'world'] },
   { apiKey, modelKey, e2ee: true, receipt },
 );
-if (result.id) await verifyResponse(receipt, { apiKey, gateway, models });
+await verifyResponse(receipt, { apiKey, gateway, models });
 console.log(result.data.map(({ embedding }) => embedding.length));
 ```
 
-Without an ID the vectors remain available. Reject the batch if you require
-a signed result. For repeated calls, use [`client.embeddings.create`](./api-reference.md#embeddings).
+For repeated calls, use [`client.embeddings.create`](./api-reference.md#embeddings).
 [Client example](../../examples/example-js/embeddings.ts) · [OpenAI example](../../examples/example-js/embeddings-with-openai-sdk.ts)
 
 ## Responses and Messages
@@ -272,8 +272,8 @@ Forward the inference routes you use plus `GET /v1/model/{model}`,
 `GET /v1/attestation/report` and `GET /v1/signature/{id}`. OHTTP uses
 `POST /ohttp` at the origin root. Preserve encoded IDs, queries, routing
 and encryption headers, signed bodies and SSE framing. Forward `X-Generation-Id`
-for System One and `Inference-Id` for plaintext ML-DSA Embeddings and Image
-Generations. Expose these headers with `Access-Control-Expose-Headers` for
+for System One and `Inference-Id` for plaintext ML-DSA embeddings and
+image generation. Expose these headers with `Access-Control-Expose-Headers` for
 cross-origin requests.
 
 The Gateway report request omits `Authorization`, `Api-Key` and `X-API-Key`.
@@ -333,8 +333,8 @@ Each GPU challenge still requires a fresh verdict.
 
 ## E2EE scope and response handling
 
-E2EE v4 encrypts the request and response payloads for Chat and Embeddings.
-The model ID and Chat stream flag remain visible for routing. Embeddings
+E2EE v4 encrypts the request and response payloads for Chat, Embeddings and image generation.
+The model ID and Chat stream flag remain visible for routing. Embeddings and image generation
 use the default model key with Ed25519 and ECDSA, and an ephemeral key with ML-DSA.
 
 For v4 Chat, `modelKeyMode: 'ephemeral'` requires a model signature.

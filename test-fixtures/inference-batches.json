@@ -1,0 +1,14 @@
+[
+  {"name": "classical body ID", "path": "embeddings", "algorithm": "ecdsa", "body": {"data": [{"embedding": [1, 2]}], "id": "model-id"}, "header": "other", "expected": "model-id"},
+  {"name": "missing body ID", "path": "embeddings", "algorithm": "ed25519", "body": {"data": [{"embedding": [1, 2]}]}, "header": "other"},
+  {"name": "bad second item", "path": "embeddings", "algorithm": "ed25519", "body": {"data": [{"embedding": [1, 2]}, {"embedding": [1, null]}], "id": "model-id"}},
+  {"name": "missing Gateway ID", "path": "embeddings", "algorithm": "ml-dsa-65", "body": {"data": [{"embedding": [1, 2]}], "id": "other"}},
+  {"name": "Gateway ID alone", "path": "embeddings", "algorithm": "ml-dsa-65", "body": {"data": [{"embedding": [1, 2]}]}, "header": "gateway-id", "expected": "gateway-id"},
+  {"name": "bad second item with Gateway ID", "path": "embeddings", "algorithm": "ml-dsa-65", "body": {"data": [{"embedding": [1, 2]}, {"embedding": [1, null]}], "id": "other"}, "header": "gateway-id"},
+  {"name": "classical body ID", "path": "images/generations", "algorithm": "ecdsa", "body": {"data": [{"url": "https://example.test/boat.png"}], "id": "model-id"}, "header": "other", "expected": "model-id"},
+  {"name": "missing body ID", "path": "images/generations", "algorithm": "ed25519", "body": {"data": [{"url": "https://example.test/boat.png"}]}, "header": "other"},
+  {"name": "bad second item", "path": "images/generations", "algorithm": "ed25519", "body": {"data": [{"url": "https://example.test/boat.png"}, {"b64_json": "  "}], "id": "model-id"}},
+  {"name": "missing Gateway ID", "path": "images/generations", "algorithm": "ml-dsa-65", "body": {"data": [{"url": "https://example.test/boat.png"}], "id": "other"}},
+  {"name": "Gateway ID alone", "path": "images/generations", "algorithm": "ml-dsa-65", "body": {"data": [{"url": "https://example.test/boat.png"}]}, "header": "gateway-id", "expected": "gateway-id"},
+  {"name": "bad second item with Gateway ID", "path": "images/generations", "algorithm": "ml-dsa-65", "body": {"data": [{"url": "https://example.test/boat.png"}, {"b64_json": "  "}], "id": "other"}, "header": "gateway-id"}
+]

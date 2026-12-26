@@ -87,8 +87,8 @@ impl Inference {
             generation,
         };
         if response.status.is_success() {
-            if endpoint == Endpoint::Embeddings {
-                embeddings::validate_response(&response)?;
+            if endpoint.non_streaming() && !response.has_media_type("application/json") {
+                return Err(endpoint.invalid_response().into());
             }
             if let Some(v4_ctx) = capture.enc_ctx.as_ref().and_then(|c| c.v4()) {
                 if v4_ctx.is_pq() {

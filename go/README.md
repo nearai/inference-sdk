@@ -1,6 +1,6 @@
 # NEAR AI Inference SDK for Go
 
-Send Chat Completions, Embeddings, Responses, Messages and System One requests
+Send Chat Completions, Embeddings, image generation, Responses, Messages and System One requests
 through the NEAR AI Cloud Gateway. The inference client checks deployments
 automatically and lets you verify each response by ID. Standalone functions
 let you control when to verify deployments and responses.
@@ -88,8 +88,8 @@ and checks the receipt.
 | Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
 | [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. Set `InferenceOptions.GoldenMeasurements` to a verifier from `nearai.CreateDefaultGoldenMeasurementsVerifier()`. |
 | Signing algorithm | Ed25519. Set `SigningAlgo` to `nearai.ECDSA`, `nearai.MLDSA65` or `nearai.MLDSA87` to opt in. |
-| E2EE | Off. Set `E2EE: true` for supported Chat and Embeddings models. |
-| Oblivious HTTP (OHTTP) | Off. Set `OHTTP: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
+| E2EE | Off. Set `E2EE: true` for supported Chat, Embeddings and image generation models. |
+| Oblivious HTTP (OHTTP) | Off. Set `OHTTP: true` for Chat, Embeddings, image generation, Responses or Messages with Ed25519. |
 
 To inspect a deployment without sending a prompt, call
 `client.VerifyDeployment(ctx, model)`. For models without NEAR model attestation,

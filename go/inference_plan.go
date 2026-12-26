@@ -15,7 +15,7 @@ var (
 	chatEndpoint       = inferenceEndpoint{path: "chat/completions"}
 	embeddingsEndpoint = inferenceEndpoint{path: "embeddings", jsonOnly: true}
 	textEndpoint       = inferenceEndpoint{path: "completions", pqOnly: true}
-	imagesEndpoint     = inferenceEndpoint{path: "images/generations", pqOnly: true, jsonOnly: true}
+	imagesEndpoint     = inferenceEndpoint{path: "images/generations", jsonOnly: true}
 	responsesEndpoint  = inferenceEndpoint{path: "responses"}
 	messagesEndpoint   = inferenceEndpoint{path: "messages"}
 	systemOneEndpoint  = inferenceEndpoint{path: "systemone"}
@@ -51,7 +51,6 @@ type receiptIDSource uint8
 
 const (
 	bodyID receiptIDSource = iota
-	optionalBodyID
 	inferenceHeaderID
 )
 
@@ -79,12 +78,9 @@ func planInference(endpoint inferenceEndpoint, o InferenceOptions) (inferencePla
 			return inferencePlan{}, invalidDecisionInput("System One requires E2EE and OHTTP disabled")
 		}
 		return inferencePlan{pinModelKey: true}, nil
-	case embeddingsEndpoint:
+	case embeddingsEndpoint, imagesEndpoint:
 		if o.E2EE && (o.E2EEVersion == E2EEVersion3 || !pq && o.ModelKeyMode != "") {
-			return inferencePlan{}, detail("api.invalid_input", "resource", "embeddings")
-		}
-		if !pq {
-			return inferencePlan{pinModelKey: true, receiptID: optionalBodyID}, nil
+			return inferencePlan{}, detail("api.invalid_input", "resource", endpoint.path)
 		}
 	}
 	if pq && !o.E2EE {

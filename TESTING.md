@@ -36,6 +36,9 @@ the SDK sends.
 
 - [Cloud API inputs](test-fixtures/cloud-api-inputs.json) cover URL and ID
   validation, signer addresses and nonce reuse on Gateway retries.
+- [Embeddings and image generation](test-fixtures/inference-batches.json)
+  check receipt IDs by signing mode. A missing ID or invalid batch item
+  rejects the response before the SDK stores a receipt.
 - [Inference retries](test-fixtures/inference-retry.json) and
   [ephemeral key recovery](test-fixtures/ephemeral-model-key.json) distinguish
   client recovery from standalone retries. When the service rejects a key,

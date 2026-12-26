@@ -92,6 +92,14 @@ class EmbeddingOptions(_StandaloneConnection):
 
 
 @dataclass(kw_only=True)
+class ImageGenerationOptions(_StandaloneConnection):
+    """Generate images with optional E2EE v4 and a verified routing key."""
+
+    model_key: RoutingKey | None = None
+    e2ee: bool = False
+
+
+@dataclass(kw_only=True)
 class ResponseOptions(_StandaloneConnection):
     """Send Responses with optional model key pinning."""
 
@@ -113,6 +121,7 @@ class SystemOneOptions(_StandaloneConnection):
 type InferenceOptions = (
     ChatCompletionOptions
     | EmbeddingOptions
+    | ImageGenerationOptions
     | ResponseOptions
     | MessageOptions
     | SystemOneOptions
@@ -166,7 +175,8 @@ def standalone_options(options: InferenceOptions | None) -> StandaloneOptions:
             http_client=options.http_client,
             receipt=options.receipt,
             model_key=key,
-            e2ee=isinstance(options, EmbeddingOptions) and options.e2ee,
+            e2ee=isinstance(options, (EmbeddingOptions, ImageGenerationOptions))
+            and options.e2ee,
         )
     )
 

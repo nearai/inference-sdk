@@ -1,6 +1,7 @@
 import * as v from 'valibot';
 import { mergeCloudApiRequestHeaders } from '../cloud-api/connection';
 import { isPqModelKey, type ModelKey } from '../encryption/model-key';
+import type { ProviderOptions } from '../providers/provider';
 import type { RecordExchange, Reply } from '../response/capture';
 import { limitResponseBody } from '../transport/body';
 import {
@@ -11,6 +12,7 @@ import {
 import { dispatch } from '../transport/send';
 import { parseJsonBytes } from '../utils/common';
 import { ApiError } from '../utils/errors';
+import { jsonReceiptId } from './json';
 import type { InferenceConfig } from './options';
 import { type InferencePlan, planInference } from './plan';
 import type { Operation } from './protocol';
@@ -29,9 +31,20 @@ export type SelectTarget = (
   plan: InferencePlan,
 ) => Target | Promise<Target>;
 
+export function providerOptions(
+  config: InferenceConfig,
+  select: () => SelectTarget,
+): ProviderOptions {
+  return {
+    cloud: config.cloud,
+    startRequest: () => providerRequest(config, select()),
+    jsonReceiptId: (data, headers) => jsonReceiptId(data, headers, config),
+  };
+}
+
 // Each SDK call owns its receipt and may make several HTTP attempts.
 // A local verification or decryption failure must never replay the prompt.
-export function providerRequest(config: InferenceConfig, select: SelectTarget) {
+function providerRequest(config: InferenceConfig, select: SelectTarget) {
   let failure: unknown;
   return async (request: Request) => {
     if (failure) throw failure;

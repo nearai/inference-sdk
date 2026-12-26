@@ -8,8 +8,8 @@ from contextlib import suppress
 
 import httpx
 
-from ..inference.json import embedding_receipt_id, invalid_embedding_response
-from ..inference.plan import EMBEDDINGS, InferencePlan
+from ..inference.json import invalid_result, json_receipt_id
+from ..inference.plan import InferencePlan
 from ..inference.protocol import Exchange, Reply
 from ..transport.headers import (
     is_json_response,
@@ -17,7 +17,6 @@ from ..transport.headers import (
     transformed_body_headers,
 )
 from ..utils.errors import ApiError, VerificationError, api_failure
-from ..utils.json import parse_json
 from ..utils.sse import sse_record_ranges
 from .events import invalid_completion_id, json_completion_id, observe_receipt_event
 from .receipt import observe_receipt_exception
@@ -35,9 +34,9 @@ async def receive(
     encrypted = reply.encrypted
     decrypt_response = encrypted.decrypt_response if encrypted else None
     streaming = is_server_sent_event_response(response)
-    if plan.path == EMBEDDINGS and not is_json_response(response):
+    if plan.non_streaming and not is_json_response(response):
         await response.aclose()
-        raise invalid_embedding_response()
+        raise invalid_result(plan)
     if (
         expected_stream is not None
         and streaming != expected_stream
@@ -68,35 +67,6 @@ async def receive(
                 )
             )
 
-    if plan.receipt_id == 'inference-id':
-        lookup = response.headers.get('inference-id', '')
-        if not lookup.strip() or streaming:
-            await response.aclose()
-            raise invalid_completion_id()
-        try:
-            data = await response.aread()
-        finally:
-            await response.aclose()
-        if plan.path == EMBEDDINGS:
-            embedding_receipt_id(data)
-        else:
-            try:
-                value = parse_json(data)
-            except ValueError:
-                value = None
-            if not isinstance(value, dict):
-                raise api_failure(
-                    'api.invalid_response',
-                    {
-                        'path': plan.path,
-                        'expected': 'a JSON object',
-                        'actual': 'missing or invalid',
-                    },
-                )
-        register(lookup)
-        body.set_result(data)
-        return response
-
     wire = None
     if decrypt_response is not None and record is not None and (streaming or pq):
         wire = _WireStream(response)
@@ -107,7 +77,7 @@ async def receive(
             extensions=response.extensions,
             request=request,
         )
-    if not streaming and (decrypt_response is not None or plan.path == EMBEDDINGS):
+    if not streaming and (decrypt_response is not None or plan.non_streaming):
         result = await decrypt_response(response) if decrypt_response else response
         try:
             data = await result.aread()
@@ -115,16 +85,13 @@ async def receive(
             with suppress(Exception):
                 await result.aclose()
         completion_id = (
-            embedding_receipt_id(data)
-            if plan.path == EMBEDDINGS
+            json_receipt_id(data, result.headers, plan)
+            if plan.non_streaming
             else json_completion_id(data)
         )
-        if plan.receipt_id == 'body' and not completion_id:
-            raise invalid_completion_id()
-        if completion_id is not None:
-            register(completion_id)
-            if record is not None:
-                body.set_result(b''.join(wire.chunks) if wire else response.content)
+        register(completion_id)
+        if record is not None:
+            body.set_result(b''.join(wire.chunks) if wire else response.content)
         return result
 
     if decrypt_response is not None:

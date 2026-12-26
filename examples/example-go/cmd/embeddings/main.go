@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log"
 	"time"
@@ -28,6 +27,7 @@ func run(ctx context.Context) error {
 	model := utils.ModelOr("Qwen/Qwen3-Embedding-0.6B")
 	client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
 		ClientOptions: nearai.ClientOptions{APIKey: apiKey, BaseURL: utils.BaseURL()},
+		SigningAlgo:   nearai.MLDSA65,
 		E2EE:          true,
 	})
 	if err != nil {
@@ -35,7 +35,7 @@ func run(ctx context.Context) error {
 	}
 	defer client.Close()
 
-	result, err := client.Embeddings.New(ctx, nearai.EmbeddingsNewParams{
+	result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
 		Model:          model,
 		Input:          openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
 		EncodingFormat: openai.EmbeddingNewParamsEncodingFormatFloat,
@@ -43,17 +43,8 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// OpenAI Go exposes the optional receipt ID as an extra response field.
-	var id string
-	if field, ok := result.JSON.ExtraFields["id"]; ok {
-		if err := json.Unmarshal([]byte(field.Raw()), &id); err != nil {
-			return err
-		}
-	}
-	if id != "" {
-		if _, err := client.VerifyResponse(ctx, id); err != nil {
-			return err
-		}
+	if _, err := client.VerifyResponse(ctx, result.ID); err != nil {
+		return err
 	}
 	for _, item := range result.Data {
 		fmt.Printf("Embedding %d has %d dimensions.\n", item.Index, len(item.Embedding))

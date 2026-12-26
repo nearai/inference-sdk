@@ -3,20 +3,24 @@
 from collections.abc import Mapping
 from typing import Literal, Unpack, overload
 
-import httpx2
 import typesafe_sdk as typesafe
 from anthropic.types import message_create_params as messages
-from openai.types import EmbeddingCreateParams
 from openai.types.chat import completion_create_params as chat
 from openai.types.responses import response_create_params as responses
 from pydantic import BaseModel
-from typing_extensions import TypedDict
 
-from ..providers.resources import _SystemOneOptions
+from ..providers.resources import (
+    _EmbeddingParams,
+    _ImageParams,
+    _RequestOptions,
+    _SystemOneOptions,
+)
 from ..types.inference_client import (
+    Base64EmbeddingResponse,
     ChatCompletion,
     ChatCompletionsStream,
     CreateEmbeddingResponse,
+    ImagesResponse,
     Message,
     MessagesStream,
     Response,
@@ -26,6 +30,7 @@ from ..types.systemone import SystemOneDecision
 from .options import (
     ChatCompletionOptions,
     EmbeddingOptions,
+    ImageGenerationOptions,
     MessageOptions,
     ResponseOptions,
     SystemOneOptions,
@@ -33,19 +38,7 @@ from .options import (
 from .standalone import standalone
 
 
-# The provider request-body types omit their per-call HTTP options.
-class _RequestOptions(TypedDict, total=False):
-    extra_headers: Mapping[str, str] | None
-    extra_query: Mapping[str, object] | None
-    extra_body: Mapping[str, object] | None
-    timeout: float | httpx2.Timeout | None
-
-
 class _ChatParams(chat.CompletionCreateParamsBase, _RequestOptions):
-    pass
-
-
-class _EmbeddingParams(EmbeddingCreateParams, _RequestOptions):
     pass
 
 
@@ -87,13 +80,39 @@ async def create_chat_completion(
     )
 
 
+@overload
 async def create_embedding(
-    *, options: EmbeddingOptions | None = None, **request: Unpack[_EmbeddingParams]
-) -> CreateEmbeddingResponse:
-    """Create embeddings with the native OpenAI response format."""
-    return await standalone(
-        options, lambda api: api.openai_client.embeddings.create(**request)
-    )
+    *,
+    options: EmbeddingOptions | None = None,
+    encoding_format: Literal['base64'],
+    **request: Unpack[_EmbeddingParams],
+) -> Base64EmbeddingResponse: ...
+@overload
+async def create_embedding(
+    *,
+    options: EmbeddingOptions | None = None,
+    encoding_format: Literal['float'] = 'float',
+    **request: Unpack[_EmbeddingParams],
+) -> CreateEmbeddingResponse: ...
+@overload
+async def create_embedding(
+    *,
+    options: EmbeddingOptions | None = None,
+    encoding_format: Literal['float', 'base64'],
+    **request: Unpack[_EmbeddingParams],
+) -> CreateEmbeddingResponse | Base64EmbeddingResponse: ...
+async def create_embedding(
+    *, options: EmbeddingOptions | None = None, **request
+) -> CreateEmbeddingResponse | Base64EmbeddingResponse:
+    """Create embeddings and return their receipt ID."""
+    return await standalone(options, lambda api: api.create_embedding(**request))
+
+
+async def generate_image(
+    *, options: ImageGenerationOptions | None = None, **request: Unpack[_ImageParams]
+) -> ImagesResponse:
+    """Generate images and return their receipt ID."""
+    return await standalone(options, lambda api: api.generate_image(**request))
 
 
 @overload

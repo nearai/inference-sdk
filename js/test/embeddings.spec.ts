@@ -2,7 +2,6 @@ import { Buffer } from 'node:buffer';
 import ed2curve from 'ed2curve';
 import nacl from 'tweetnacl';
 import {
-  type CreateEmbeddingResponse,
   createEmbedding,
   createResponseReceipt,
   type EmbeddingCreateParams,
@@ -43,12 +42,13 @@ const list = {
 
 afterEach(() => jest.restoreAllMocks());
 
-type EmbeddingHandler = (request: Request) => Response | Promise<Response>;
+type BatchHandler = (request: Request) => Response | Promise<Response>;
 
-function mockEmbeddings(
+function mockBatch(
   gateway: TestGateway,
-  respond: EmbeddingHandler,
+  respond: BatchHandler,
   sign?: TestGateway['createProviderSignature'],
+  pathToMock: string = endpointPath,
 ) {
   let signature: Record<string, string> | undefined;
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
@@ -56,7 +56,7 @@ function mockEmbeddings(
     const path = new URL(request.url).pathname;
     if (path === `/v1/signature/${id}` && signature)
       return jsonResponse(signature);
-    if (path !== endpointPath) return gateway.fetch(request);
+    if (path !== pathToMock) return gateway.fetch(request);
     gateway.expectRequestHeader(request);
     expect(gateway.state.gatewayAttestationRequests).toBe(1);
     const response = await respond(request.clone());
@@ -69,87 +69,97 @@ function mockEmbeddings(
   });
 }
 
-test('the client encrypts the full v4 input and verifies model signatures over the wire bytes', async () => {
-  const gateway = createTestGateway();
-  const params = {
-    model,
-    input: [[1, 2]],
-    dimensions: 2,
-  } satisfies EmbeddingCreateParams;
-  mockEmbeddings(
-    gateway,
-    async (request) => {
-      expect(gateway.state.modelAttestationModels).toEqual([model]);
-      const keys = keyPair(2);
-      expect(request.headers.get('x-encryption-version')).toBe('4');
-      expect(request.headers.get('x-model-pub-key')).toBe(
-        keyHex(keys.publicKey),
-      );
-      expect(request.headers.has('x-key-mode')).toBe(false);
-      const outer = await request.json();
-      expect(outer).toEqual({ model, encrypted_request: expect.any(String) });
-      const replyKey = {
-        signingAlgo: 'ed25519',
-        publicKey: request.headers.get('x-client-pub-key') ?? '',
-      } as const;
-      const decrypted = decryptE2eeBytesWithSharedSecret({
-        ciphertext: outer.encrypted_request,
-        clientKeyPair: {
+test.each(['/v1/embeddings', '/v1/images/generations'] as const)(
+  '%s verifies encrypted v4 wire bytes with the decrypted result ID',
+  async (path) => {
+    const images = path === '/v1/images/generations';
+    const prompt = { model, prompt: 'a sailboat' };
+    const gateway = createTestGateway();
+    const params = {
+      model,
+      input: [[1, 2]],
+      dimensions: 2,
+    } satisfies EmbeddingCreateParams;
+    mockBatch(
+      gateway,
+      async (request) => {
+        expect(gateway.state.modelAttestationModels).toEqual([model]);
+        const keys = keyPair(2);
+        expect(request.headers.get('x-encryption-version')).toBe('4');
+        expect(request.headers.get('x-model-pub-key')).toBe(
+          keyHex(keys.publicKey),
+        );
+        expect(request.headers.has('x-key-mode')).toBe(false);
+        const outer = await request.json();
+        expect(outer).toEqual({ model, encrypted_request: expect.any(String) });
+        const replyKey = {
           signingAlgo: 'ed25519',
-          publicKey: keyHex(keys.publicKey),
-          x25519SecretKey: ed2curve.convertSecretKey(keys.secretKey),
-        },
-        associatedData: buildE2eeV4RequestAad({
+          publicKey: request.headers.get('x-client-pub-key') ?? '',
+        } as const;
+        const decrypted = decryptE2eeBytesWithSharedSecret({
+          ciphertext: outer.encrypted_request,
+          clientKeyPair: {
+            signingAlgo: 'ed25519',
+            publicKey: keyHex(keys.publicKey),
+            x25519SecretKey: ed2curve.convertSecretKey(keys.secretKey),
+          },
+          associatedData: buildE2eeV4RequestAad({
+            replyKey,
+            endpointPath: path,
+            outerModel: model,
+            outerStream: false,
+          }),
+          field: 'encrypted_request',
+        });
+        const frame = decodeE2eeV4RequestFrame(decrypted.plaintext);
+        expect(
+          JSON.parse(Buffer.from(frame.innerJsonBytes).toString()),
+        ).toEqual(images ? prompt : { ...params, encoding_format: 'base64' });
+        const encrypted_response = encryptE2eeV4Blob({
+          payload: images
+            ? { id, created: 1, data: [{ b64_json: 'YQ==' }] }
+            : { ...list, id },
           replyKey,
-          endpointPath,
-          outerModel: model,
+          requestSharedSecret: decrypted.sharedSecret,
+          requestNonce: frame.requestNonce,
+          responseSalt: nacl.randomBytes(16),
+          endpointPath: path,
           outerStream: false,
-        }),
-        field: 'encrypted_request',
-      });
-      const frame = decodeE2eeV4RequestFrame(decrypted.plaintext);
-      expect(JSON.parse(Buffer.from(frame.innerJsonBytes).toString())).toEqual({
-        ...params,
-        encoding_format: 'base64',
-      });
-      const encrypted_response = encryptE2eeV4Blob({
-        payload: { ...list, id },
-        replyKey,
-        requestSharedSecret: decrypted.sharedSecret,
-        requestNonce: frame.requestNonce,
-        responseSalt: nacl.randomBytes(16),
-        endpointPath,
-        outerStream: false,
-        frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
-        chunkSeq: 0,
-        isFinal: true,
-      });
-      return jsonResponse({ id, model, usage, encrypted_response });
-    },
-    gateway.createProviderSignature,
-  );
+          frameKind: E2EE_V4_FRAME_KIND_RESPONSE,
+          chunkSeq: 0,
+          isFinal: true,
+        });
+        return jsonResponse({ id, model, usage, encrypted_response });
+      },
+      gateway.createProviderSignature,
+      path,
+    );
 
-  const client = new InferenceClient({
-    ...inferenceClientOptions(gateway),
-    e2eeVersion: 4,
-  });
-  const result = (await client.embeddings.create(
-    params,
-  )) satisfies CreateEmbeddingResponse;
-  expect(result.data[0].embedding).toEqual([1, -2]);
-  expect(result.usage).toEqual(usage);
-  if (!result.id) throw new Error('Missing receipt ID');
-  await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
-    id,
-    signatureKind: 'provider_tee',
-  });
-});
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2eeVersion: 4,
+    });
+    const result = images
+      ? await client.images.generate(prompt)
+      : await client.embeddings.create(params);
+    expect(result).toMatchObject(
+      images
+        ? { data: [{ b64_json: 'YQ==' }] }
+        : { data: [{ embedding: [1, -2] }], usage },
+    );
+    expect(result.id).toBe(id);
+    await expect(client.verifyResponse(result.id)).resolves.toMatchObject({
+      id,
+      signatureKind: 'provider_tee',
+    });
+  },
+);
 
 test('standalone float embeddings verify the Gateway receipt from the successful retry', async () => {
   const gateway = createTestGateway({ attestationSupported: false });
   const params = { model, input: 'hello', encoding_format: 'float' } as const;
   let attempts = 0;
-  mockEmbeddings(
+  mockBatch(
     gateway,
     async (request) => {
       expect(await request.json()).toEqual(params);
@@ -226,36 +236,15 @@ test('truncated OHTTP embeddings do not retain a receipt', async () => {
   );
 });
 
-test('explicit base64 stays encoded and a list without an ID has no receipt', async () => {
-  const gateway = createTestGateway();
-  const params = {
-    model,
-    input: ['hello'],
-    encoding_format: 'base64',
-  } satisfies EmbeddingCreateParams;
-  mockEmbeddings(gateway, async (request) => {
-    expect(await request.json()).toEqual(params);
-    return jsonResponse(list);
-  });
-  const config = verifyDeploymentOptions(gateway);
-  const deployment = await verifyDeployment(model, config);
+test('explicit base64 stays encoded and exposes the receipt ID', async () => {
   const receipt = createResponseReceipt();
-  const result = await createEmbedding(params, {
-    baseUrl,
-    headers: config.headers,
-    receipt,
-  });
+  const result = await createEmbedding(
+    { model, input: ['hello'], encoding_format: 'base64' },
+    { baseUrl, receipt, fetch: async () => jsonResponse({ ...list, id }) },
+  );
   expect(result.data[0].embedding).toBe(list.data[0].embedding);
-  expect(result.id).toBeUndefined();
-  await expect(
-    verifyResponse(receipt, {
-      baseUrl,
-      headers: config.headers,
-      gateway: deployment.gateway,
-    }),
-  ).rejects.toMatchObject({
-    failure: { code: 'api.completion_not_found' },
-  });
+  expect(result.id).toBe(id);
+  expect(receipt.id).toBe(id);
 });
 
 test('standalone E2EE requires a supplied key before sending input', () => {
@@ -282,7 +271,9 @@ test.each([
       headers: { 'content-type': 'application/json' },
     }),
   ],
-  ['an empty list', false, jsonResponse({ ...list, data: [] })],
+  ['an empty list', false, jsonResponse({ ...list, id, data: [] })],
+  ['a missing ID', false, jsonResponse(list)],
+  ['a blank ID', false, jsonResponse({ ...list, id: '  ' })],
   ['an empty ID', false, jsonResponse({ ...list, id: '' })],
   ['a null ID', false, jsonResponse({ ...list, id: null })],
   ['a numeric ID', false, jsonResponse({ ...list, id: 1 })],
@@ -296,7 +287,7 @@ test.each([
   ],
 ] as const)('rejects %s', async (_, e2ee, response) => {
   const gateway = createTestGateway();
-  mockEmbeddings(gateway, () => response);
+  mockBatch(gateway, () => response);
   const client = new InferenceClient({
     ...inferenceClientOptions(gateway),
     e2eeVersion: 4,

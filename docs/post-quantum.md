@@ -39,10 +39,13 @@ receipt on the same client.
 | Mode | Endpoints | Receipt lookup ID |
 | --- | --- | --- |
 | Plaintext | Chat Completions, Text Completions, Responses, Messages | Response or stream ID |
-| Plaintext | Embeddings, Image Generations | `Inference-Id` response header, even if the body has an ID |
-| E2EE v4 | Chat Completions, Embeddings, Image Generations | Decrypted response or stream ID |
+| Plaintext | Embeddings, image generation | `Inference-Id` response header, even if the body has an ID |
+| E2EE v4 | Chat Completions, Embeddings, image generation | Decrypted response or stream ID |
 
-Use the HTTP adapter for Text Completions and Image Generations.
+Embedding and image generation results expose the lookup ID as `id` (`ID` in Go).
+When using raw HTTP, read the ID from the source in the table.
+
+Use the HTTP adapter for Text Completions.
 Send JSON POST requests without query parameters. Only Chat supports
 encrypted streaming. Omit `stream` for other encrypted endpoints.
 ML-DSA excludes OHTTP, E2EE v3 and System One.

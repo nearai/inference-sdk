@@ -15,6 +15,7 @@ type InferenceClient struct {
 	*clientState
 	Chat       ChatService
 	Embeddings EmbeddingsService
+	Images     ImagesService
 	Responses  ResponsesService
 	Messages   MessagesService
 }
@@ -52,6 +53,7 @@ func NewInferenceClient(o InferenceOptions) (*InferenceClient, error) {
 		clientState: c,
 		Chat:        ChatService{Completions: c.chatCompletions()},
 		Embeddings:  EmbeddingsService{client: &c.inference},
+		Images:      ImagesService{client: &c.inference},
 		Responses:   c.responsesService(),
 		Messages:    c.messagesService(),
 	}, nil

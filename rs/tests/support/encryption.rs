@@ -196,12 +196,18 @@ fn open_v4(
     })
 }
 
-pub fn embedding_response(cipher: &str, reply_public: &str, result: &[u8]) -> String {
-    let (input, seal) = open_v4(cipher, reply_public, "/v1/embeddings", false);
-    assert_eq!(
-        input,
-        serde_json::json!({"model":"vendor/model","input":[[1,2]],"dimensions":2})
-    );
+pub fn batch_response(cipher: &str, reply_public: &str, path: &str, result: &[u8]) -> String {
+    let (input, seal) = open_v4(cipher, reply_public, path, false);
+    let expected = match path {
+        "/v1/embeddings" => {
+            serde_json::json!({"model":"vendor/model","input":[[1,2]],"dimensions":2})
+        }
+        "/v1/images/generations" => {
+            serde_json::json!({"model":"vendor/model","prompt":"a sailboat"})
+        }
+        _ => panic!("unexpected batch endpoint: {path}"),
+    };
+    assert_eq!(input, expected);
     seal(1, 0, result)
 }
 

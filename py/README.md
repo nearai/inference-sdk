@@ -1,6 +1,6 @@
 # NEAR AI Inference SDK for Python
 
-Send Chat Completions, Embeddings, Responses, Messages and System One requests
+Send Chat Completions, Embeddings, image generation, Responses, Messages and System One requests
 through the NEAR AI Cloud Gateway. `InferenceClient` checks the deployment before inference
 and lets you verify each response by ID.
 
@@ -58,8 +58,8 @@ selected key and the verified transport. After reading the response, call
 | Gateway and supported model attestation | Enabled, including Gateway TLS binding. |
 | [Golden Measurements](https://github.com/nearai/inference-sdk/blob/main/GOLDEN_MEASUREMENTS.md) | Off. Set `golden_measurements=True` to check signed deployments. |
 | Signing algorithm | Ed25519. Set `signing_algo` to `'ecdsa'`, `'ml-dsa-65'` or `'ml-dsa-87'` to opt in. |
-| E2EE | Off. Set `e2ee=True` for supported Chat and Embeddings models. |
-| Oblivious HTTP (OHTTP) | Off. Set `ohttp=True` for Chat, Embeddings, Responses or Messages with Ed25519. |
+| E2EE | Off. Set `e2ee=True` for supported Chat, Embeddings and image generation models. |
+| Oblivious HTTP (OHTTP) | Off. Set `ohttp=True` for Chat, Embeddings, image generation, Responses or Messages with Ed25519. |
 
 To inspect a deployment without sending a prompt, call
 `await client.verify_deployment(model)`. For models without NEAR model attestation,

@@ -90,10 +90,12 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
         let raw = post_json(&client, route, &input);
         let id = route.replace('/', "-");
         let from_header = matches!(route, "embeddings" | "images/generations");
-        let response = format!(
-            r#"{{ "id": "{}", "data": [1] }}"#,
-            if from_header { "ignore" } else { &id }
-        );
+        let response = match route {
+            "embeddings" => json!({"id": "ignore", "data": [{"embedding": [1]}]}),
+            "images/generations" => json!({"id": "ignore", "data": [{"b64_json": "YQ=="}]}),
+            _ => json!({"id":id}),
+        }
+        .to_string();
         let header = if from_header { id.as_str() } else { "ignore" };
         Mock::given(path(path_name))
             .respond_with(
@@ -131,7 +133,7 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
             client.verify_response(&id).await.unwrap().signature,
             signature
         );
-        if route == "embeddings" {
+        if from_header {
             let receipt = ResponseReceipt::new();
             let opts = EmbeddingOptions {
                 connection: CloudApiOptions {
@@ -142,7 +144,12 @@ async fn plaintext_gateway_receipts_use_endpoint_specific_ids_and_original_bytes
                 ..Default::default()
             }
             .with_receipt(&receipt);
-            create_embedding(input.clone(), opts).await.unwrap();
+            let result = if route == "embeddings" {
+                create_embedding(input.clone(), opts).await.unwrap()
+            } else {
+                generate_image(input.clone(), opts).await.unwrap()
+            };
+            assert_eq!(result["id"], id);
             assert_eq!(receipt.id().unwrap(), id);
             let verified = verify_response(
                 &receipt,

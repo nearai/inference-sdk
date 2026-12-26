@@ -29,7 +29,7 @@ least one report and verifies every report by default. Other models use
 Gateway-only verification. E2EE, Golden Measurements and model policies
 require model evidence.
 
-`e2ee=True` encrypts the full Chat or Embeddings payload. The model ID
+`e2ee=True` encrypts the full payload for Chat, Embeddings and image generation. The model ID
 and Chat stream flag remain visible for routing. Chat also supports field
 encryption with `e2ee_version=3`. For v4 Chat, `model_key_mode='ephemeral'`
 selects a verified replica at random and requires a model signature. The client
@@ -117,7 +117,7 @@ See [endpoint support and receipt IDs](./api-reference.md#post-quantum-endpoints
 Set `ohttp=True` with the default Ed25519 signing algorithm to encrypt the
 HTTP exchange to the Gateway. The SDK authenticates the Gateway's OHTTP
 key configuration. Authorization and forwarded headers can remain visible
-to the relay. For Chat and Embeddings, combine OHTTP with E2EE to protect
+to the relay. For Chat, Embeddings and image generation, combine OHTTP with E2EE to protect
 the payload all the way to the model.
 
 ### Cache deployment verification
@@ -208,22 +208,20 @@ async with (
 
 ## Verify embeddings
 
-The following example uses Ed25519 and the standard model key. See the
-[post-quantum endpoints](./api-reference.md#post-quantum-endpoints) for ML-DSA receipt IDs.
+Use `result.id` to verify embeddings and [image generation](../../examples/example-py/image_generation.py)
+with any signing algorithm. For plaintext [ML-DSA](./api-reference.md#post-quantum-endpoints),
+the ID comes from the `Inference-Id` header.
 
 ```python
 async with InferenceClient(api_key, e2ee=True) as client:
     result = await client.embeddings.create(
         model='Qwen/Qwen3-Embedding-0.6B', input=['hello', 'world']
     )
-    if receipt_id := getattr(result, 'id', None):
-        await client.verify_response(receipt_id)
+    await client.verify_response(result.id)
     print([len(item.embedding) for item in result.data])
 ```
 
-An embedding ID enables signature lookup. The service may have no signature
-for that ID. Require a successful verification before using the vectors if
-your application needs signed results. For a [standalone batch](./api-reference.md#standalone-inference),
+For a [standalone batch](./api-reference.md#standalone-inference),
 use `create_embedding` with a fresh receipt and the verified key for the embedding model.
 [Client example](../../examples/example-py/embeddings.py) · [OpenAI example](../../examples/example-py/embeddings_with_openai_sdk.py)
 

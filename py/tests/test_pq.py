@@ -173,7 +173,14 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
         if route in ('embeddings', 'images/generations'):
             response = httpx.Response(
                 200,
-                json={'id': 'unrelated', 'data': [{'embedding': [0.5]}]},
+                json={
+                    'id': 'unrelated',
+                    'data': [
+                        {'embedding': [0.5]}
+                        if route == 'embeddings'
+                        else {'b64_json': 'YQ=='}
+                    ],
+                },
                 headers={'Inference-Id': receipt_id},
             )
         else:
@@ -224,6 +231,15 @@ async def test_plaintext_gateway_receipts(monkeypatch, algorithm):
             verified = await client.verify_response(receipt_id)
             assert verified.signature_kind == 'gateway'
             assert verified.signature.signer.signing_algo == algorithm
+
+        for result in (
+            await client.embeddings.create(
+                model='m', input='hello', encoding_format='float'
+            ),
+            await client.images.generate(model='m', prompt='a sailboat'),
+        ):
+            assert result.id != 'unrelated'
+            assert (await client.verify_response(result.id)).signature_kind == 'gateway'
 
         response = await send('chat/completions')
         receipt_id = response.json()['id']

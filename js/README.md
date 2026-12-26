@@ -1,6 +1,6 @@
 # NEAR AI Inference SDK for TypeScript
 
-Send Chat Completions, Embeddings, Responses, Messages and System One requests
+Send Chat Completions, Embeddings, image generation, Responses, Messages and System One requests
 through the NEAR AI Cloud Gateway. `InferenceClient` checks the deployment before inference
 and lets you verify each response by ID.
 
@@ -62,8 +62,8 @@ to use a proxy. For Golden Measurements, you can use a
 | Gateway and supported model attestation | Enabled. Node.js also checks the Gateway TLS public key. |
 | [Golden Measurements](../GOLDEN_MEASUREMENTS.md) | Off. Set `goldenMeasurements: true` to check signed deployments. |
 | Signing algorithm | Ed25519. Set `signingAlgo` to `'ecdsa'`, [`'ml-dsa-65'` or `'ml-dsa-87'`](./docs/verification-guide.md#post-quantum-signatures-and-encryption). |
-| E2EE | Off. Set `e2ee: true` for supported Chat and Embeddings models. |
-| Oblivious HTTP (OHTTP) | Off. Set `ohttp: true` for Chat, Embeddings, Responses or Messages with Ed25519. |
+| E2EE | Off. Set `e2ee: true` for supported Chat, Embeddings and image generation models. |
+| Oblivious HTTP (OHTTP) | Off. Set `ohttp: true` for Chat, Embeddings, image generation, Responses or Messages with Ed25519. |
 
 To inspect a deployment without sending a prompt, call
 `await client.verifyDeployment(model)`. For models without NEAR model attestation,

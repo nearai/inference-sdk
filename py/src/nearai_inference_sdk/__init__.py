@@ -49,11 +49,13 @@ from .inference.api import (
     create_embedding,
     create_message,
     create_response,
+    generate_image,
     system_one,
 )
 from .inference.options import (
     ChatCompletionOptions,
     EmbeddingOptions,
+    ImageGenerationOptions,
     MessageOptions,
     ResponseOptions,
     SystemOneOptions,
@@ -114,6 +116,8 @@ from .types.golden_measurements import (
 )
 from .types.inference_client import (
     AttestationVerificationResult,
+    Base64Embedding,
+    Base64EmbeddingResponse,
     ChatCompletion,
     ChatCompletionChunk,
     ChatCompletionsCreateParams,
@@ -124,6 +128,8 @@ from .types.inference_client import (
     EmbeddingCreateParams,
     GatewayVerificationOptions,
     GatewayVerificationPolicy,
+    ImageGenerateParams,
+    ImagesResponse,
     Message,
     MessagesCreateParams,
     MessagesStream,
@@ -203,6 +209,13 @@ __all__ = [  # noqa: RUF022 - Group the public API by feature.
     'EmbeddingOptions',
     'EmbeddingCreateParams',
     'CreateEmbeddingResponse',
+    'Base64Embedding',
+    'Base64EmbeddingResponse',
+    # Image generation
+    'generate_image',
+    'ImageGenerationOptions',
+    'ImageGenerateParams',
+    'ImagesResponse',
     # Responses
     'create_response',
     'ResponseOptions',

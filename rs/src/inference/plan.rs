@@ -13,7 +13,7 @@ pub(crate) enum Endpoint {
 }
 
 impl Endpoint {
-    fn path(self) -> &'static str {
+    pub(super) fn path(self) -> &'static str {
         match self {
             Self::Chat => "chat/completions",
             Self::Text => "completions",
@@ -86,8 +86,8 @@ impl Endpoint {
             };
         }
         match self {
-            Self::Text | Self::Images => Err(input("request.url", "endpoint requires ML-DSA")),
-            Self::Embeddings => embeddings::validate_options(options),
+            Self::Text => Err(input("request.url", "endpoint requires ML-DSA")),
+            Self::Embeddings | Self::Images => json::validate_options(options),
             Self::Responses | Self::Messages if options.e2ee => Err(input(
                 "e2ee",
                 "Responses and Messages require E2EE disabled",
@@ -123,7 +123,7 @@ impl Endpoint {
 
     pub(crate) fn invalid_response(self) -> ApiError {
         match self {
-            Self::Embeddings => embeddings::invalid_response(),
+            Self::Embeddings | Self::Images => json::invalid_result(self),
             _ => invalid_response(),
         }
     }
@@ -132,23 +132,14 @@ impl Endpoint {
         self,
         value: &'a Value,
         header_id: Option<&'a str>,
-    ) -> Result<Option<&'a str>, ApiError> {
-        if self == Self::Embeddings {
-            // Validate the list even when the Gateway supplies the lookup ID.
-            return Ok(header_id.or(embeddings::receipt_id(value)?));
+    ) -> Result<&'a str, ApiError> {
+        if self.non_streaming() {
+            json::validate_batch(self, value)?;
         }
-        if !value.is_object() {
-            return Err(self.invalid_response());
-        }
-        if header_id.is_some() {
-            return Ok(header_id);
-        }
-        value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .map(Some)
-            .ok_or_else(invalid_response)
+        header_id
+            .or_else(|| value["id"].as_str())
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| self.invalid_response())
     }
 
     pub(super) fn resource(self) -> ApiResource {
@@ -180,7 +171,8 @@ impl InferencePlan {
             .headers
             .get("inference-id")
             .and_then(|v| v.to_str().ok())
-            .filter(|id| !id.trim().is_empty())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
             .ok_or_else(invalid_response)?;
         Ok(Some(id.to_owned()))
     }

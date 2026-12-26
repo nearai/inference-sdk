@@ -77,6 +77,9 @@ type EmbeddingOptions struct {
 	Receipt     *ResponseReceipt
 }
 
+// ImageGenerationOptions configures image generation with optional E2EE v4.
+type ImageGenerationOptions = EmbeddingOptions
+
 // ResponseOptions configures a standalone Responses request.
 // An optional ModelKey pins routing to the selected model.
 type ResponseOptions struct {

@@ -4,6 +4,7 @@ export const PLACEHOLDER_API_KEY = 'not-needed';
 
 export type ProviderOptions = {
   cloud: Pick<CloudApiConnection, 'baseUrl' | 'request' | 'maxRetries'>;
+  jsonReceiptId: (value: unknown, headers: Headers) => string;
   startRequest: () => (request: Request) => Promise<Response>;
 };
 

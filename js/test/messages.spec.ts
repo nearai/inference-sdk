@@ -680,6 +680,7 @@ describe('Messages API', () => {
     );
     const { messages } = createAnthropicResources({
       cloud,
+      jsonReceiptId: jest.fn(),
       startRequest: () => send,
     });
     await messages.create(

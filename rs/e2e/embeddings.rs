@@ -15,6 +15,7 @@ pub(super) async fn verify_embeddings(model: &str) -> Result<(), Box<dyn Error>>
     let reply = client
         .create_embedding(json!({"model": model, "input": "hello", "encoding_format": "float"}))
         .await?;
+    assert!(!reply["id"].as_str().unwrap().trim().is_empty());
     let data = reply["data"].as_array().ok_or("missing embeddings")?;
     assert_eq!(data.len(), 1);
     let vector = data[0]["embedding"].as_array().ok_or("missing vector")?;

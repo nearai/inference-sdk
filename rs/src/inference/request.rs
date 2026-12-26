@@ -20,17 +20,11 @@ impl Operation {
             return Err(input("request.url", "unexpected query"));
         }
         let decoded = decode_request(&request)?;
-        if options.is_pq()
-            && endpoint.non_streaming()
-            && (decoded["stream"] == true || (options.e2ee && decoded.get("stream").is_some()))
-        {
-            return Err(input(
-                "stream",
-                "unsupported for non-streaming ML-DSA endpoints",
-            ));
-        }
-        if endpoint == Endpoint::Embeddings {
-            embeddings::validate_input(&decoded)?;
+        if endpoint.non_streaming() {
+            let encrypted_pq = options.is_pq() && options.e2ee;
+            if decoded["stream"] == true || (encrypted_pq && decoded.get("stream").is_some()) {
+                return Err(input("stream", "expected a non-streaming JSON request"));
+            }
         }
         let model = decoded["model"]
             .as_str()

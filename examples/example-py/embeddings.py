@@ -9,15 +9,15 @@ MODEL = os.environ.get('NEARAI_MODEL', 'Qwen/Qwen3-Embedding-0.6B')
 
 async def main() -> None:
     api_key = os.environ['NEARAI_API_KEY']
-    async with InferenceClient(api_key=api_key, base_url=BASE_URL, e2ee=True) as client:
+    async with InferenceClient(
+        api_key=api_key, base_url=BASE_URL, signing_algo='ml-dsa-65', e2ee=True
+    ) as client:
         result = await client.embeddings.create(
             model=MODEL,
             input=['hello', 'world'],
             encoding_format='float',
         )
-        receipt_id = getattr(result, 'id', None)
-        if receipt_id:
-            await client.verify_response(receipt_id)
+        await client.verify_response(result.id)
         for item in result.data:
             print(f'Embedding {item.index} has {len(item.embedding)} dimensions.')
 

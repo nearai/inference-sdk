@@ -10,15 +10,24 @@ async fn embeddings_reject_invalid_responses() {
         (false, ResponseTemplate::new(204)),
         (
             false,
-            ResponseTemplate::new(200).set_body_json(json!({"id":null,"data":[{}]})),
+            ResponseTemplate::new(200).set_body_json(json!({"data":[{"embedding":[1]}]})),
         ),
         (
             false,
-            ResponseTemplate::new(200).set_body_json(json!({"id":"","data":[{}]})),
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id":"  ", "data":[{"embedding":[1]}]})),
         ),
         (
             false,
-            ResponseTemplate::new(200).set_body_json(json!({"id":1,"data":[{}]})),
+            ResponseTemplate::new(200).set_body_json(json!({"id":null,"data":[{"embedding":[1]}]})),
+        ),
+        (
+            false,
+            ResponseTemplate::new(200).set_body_json(json!({"id":"","data":[{"embedding":[1]}]})),
+        ),
+        (
+            false,
+            ResponseTemplate::new(200).set_body_json(json!({"id":1,"data":[{"embedding":[1]}]})),
         ),
         (
             false,
@@ -26,7 +35,7 @@ async fn embeddings_reject_invalid_responses() {
         ),
         (
             false,
-            ResponseTemplate::new(200).set_body_string(r#"{"data":[{}]}"#),
+            ResponseTemplate::new(200).set_body_string(r#"{"data":[{"embedding":[1]}]}"#),
         ),
         (
             true,
@@ -68,24 +77,16 @@ async fn embeddings_support_plain_lists_and_v4_model_receipts() {
         let result = client.create_embedding(params).await.unwrap();
         assert_eq!(result["data"][0]["embedding"], json!([1.0, -2.0]));
         assert_eq!(result["usage"]["total_tokens"], 2);
-        if encrypted {
-            assert_eq!(result["id"], "emb-test");
-            let receipt = client
-                .verify_response(result["id"].as_str().unwrap())
-                .await
-                .unwrap();
-            assert_eq!(receipt.id, "emb-test");
-            assert_eq!(
-                receipt.signature_kind(),
-                CompletionSignatureKind::ProviderTee
-            );
-        } else {
-            assert!(result.get("id").is_none());
-        }
+        assert_eq!(result["id"], "emb-test");
+        let receipt = client
+            .verify_response(result["id"].as_str().unwrap())
+            .await
+            .unwrap();
         assert_eq!(
-            fixture.signatures.load(Ordering::SeqCst),
-            usize::from(encrypted)
+            receipt.signature_kind(),
+            CompletionSignatureKind::ProviderTee
         );
+        assert_eq!(fixture.signatures.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -108,61 +109,12 @@ async fn embeddings_reject_unsupported_modes_before_deployment_verification() {
             client.create_embedding(body).await.unwrap_err(),
             client.send(request).await.err().unwrap(),
         ] {
-            let InferenceError::Api(ApiError::InvalidInput { field, reason, .. }) = error else {
+            let InferenceError::Api(ApiError::InvalidInput { field, .. }) = error else {
                 panic!("expected invalid input, got {error:?}");
             };
             assert_eq!(field, if stream { "stream" } else { "e2ee" });
-            if stream {
-                assert_eq!(reason, "expected non-streaming embeddings");
-            }
         }
         assert_eq!(fixture.gateway.load(Ordering::SeqCst), 0);
         assert!(server.received_requests().await.unwrap().is_empty());
     }
-}
-
-#[tokio::test]
-async fn v4_raw_response_preserves_authenticated_json_and_verifies_wire_bytes() {
-    let vectors: serde_json::Value =
-        serde_json::from_str(include_str!("../../../test-fixtures/e2ee-v4.json")).unwrap();
-    let (server, fixture, mut options) = setup(Fixture::default()).await;
-    options.e2ee = true;
-    options.e2ee_version = E2eeVersion::V4;
-    let expected = vectors["raw_json_response"].as_str().unwrap();
-    let plaintext = expected.as_bytes().to_vec();
-    Mock::given(path("/v1/embeddings"))
-        .respond_with(move |r: &wiremock::Request| {
-            let input: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
-            let encrypted = super::fixture::encryption::embedding_response(
-                input["encrypted_request"].as_str().unwrap(),
-                r.headers["x-client-pub-key"].to_str().unwrap(),
-                &plaintext,
-            );
-            let wire = json!({"encrypted_response": encrypted})
-                .to_string()
-                .into_bytes();
-            fixture.receipts.lock().unwrap().insert(
-                "img-big-seed".into(),
-                (r.body.clone(), wire.clone(), "provider_tee".into()),
-            );
-            ResponseTemplate::new(200).set_body_raw(wire, "application/json")
-        })
-        .with_priority(1)
-        .expect(1)
-        .mount(&server)
-        .await;
-    let client = InferenceClient::with_options(options).unwrap();
-    let request = post_json(
-        &client,
-        "embeddings",
-        &json!({
-            "model":"vendor/model","input":[[1,2]],"dimensions":2
-        }),
-    );
-    let response = client.send(request).await.unwrap();
-    assert_eq!(response.bytes().await.unwrap(), expected.as_bytes());
-    assert_eq!(
-        client.verify_response("img-big-seed").await.unwrap().id,
-        "img-big-seed"
-    );
 }

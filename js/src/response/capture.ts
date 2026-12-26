@@ -74,7 +74,7 @@ export async function captureCompletion(
   return captureStream(stream, protocol, signal, receipt, chunks);
 }
 
-type ReadReceiptId = (value: unknown) => string | undefined;
+type ReadReceiptId = (value: unknown) => string;
 
 export async function captureJson(
   { response, receipt, decryptResponse }: Reply,
@@ -88,8 +88,7 @@ export async function captureJson(
       throw invalidCompletionId(cause);
     }
     const id = receiptId(value);
-    if (receipt && id !== undefined)
-      fillReceipt(receipt, id, Promise.resolve(wire));
+    if (receipt) fillReceipt(receipt, id, Promise.resolve(wire));
   }
   if (decryptResponse) {
     const chunks: Uint8Array[] | undefined = receipt ? [] : undefined;

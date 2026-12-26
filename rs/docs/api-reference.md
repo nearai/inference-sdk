@@ -10,6 +10,7 @@ to control when verification runs.
 | `client.create_chat_completion` | `create_chat_completion` | `ChatCompletion` |
 | `client.create_chat_completion_stream` | `create_chat_completion_stream` | `ChatCompletionsStream` |
 | `client.create_embedding` | `create_embedding` | `CreateEmbeddingResponse` |
+| `client.generate_image` | `generate_image` | `ImagesResponse` |
 | `client.create_response` | `create_response` | `Response` |
 | `client.create_response_stream` | `create_response_stream` | `ResponsesStream` |
 | `client.create_message` | `create_message` | `Message` |
@@ -56,6 +57,7 @@ let reply = create_chat_completion(request, ChatCompletionOptions::new(api_key))
 | --- | --- | --- |
 | Chat Completions | `ChatCompletionOptions` | `signing_algo`, `model_key`, `e2ee`, `e2ee_version`, `model_key_mode`, `ohttp_client` |
 | Embeddings | `EmbeddingOptions` | `signing_algo`, `model_key`, `e2ee` (v4 only), `ohttp_client` |
+| Image generation | `ImageGenerationOptions` | `signing_algo`, `model_key`, `e2ee` (v4 only), `ohttp_client` |
 | Responses | `ResponseOptions` | `signing_algo`, `model_key`, `ohttp_client` |
 | Messages | `MessageOptions` | `signing_algo`, `ohttp_client` |
 | System One | `SystemOneOptions` | `model_key` |
@@ -101,7 +103,7 @@ For streams the ID can appear before the full response is ready.
 
 ## Inference endpoints
 
-Chat, Embeddings, Responses and Messages use SDK aliases for
+Chat, Embeddings, image generation, Responses and Messages use SDK aliases for
 `serde_json::Value`. Pass an object with `model` and the endpoint inputs.
 A non-streaming method rejects `"stream": true`. A stream method sets it for you.
 
@@ -109,6 +111,7 @@ A non-streaming method rejects `"stream": true`. A stream method sets it for you
 | --- | --- |
 | [Chat Completions](../../examples/example-rs/src/bin/chat-completions.rs) | `CreateChatCompletionParams` with `messages` |
 | [Embeddings](../../examples/example-rs/src/bin/embeddings.rs) | `CreateEmbeddingParams` with `input` |
+| [Image generation](../../examples/example-rs/src/bin/image-generation.rs) | `GenerateImageParams` with `prompt` |
 | [Responses](../../examples/example-rs/src/bin/responses.rs) | `CreateResponseParams` with `input` |
 | [Messages](../../examples/example-rs/src/bin/messages.rs) | `CreateMessageParams` with `messages` and `max_tokens` |
 | [System One](../../examples/example-rs/src/bin/systemone.rs) | `&SystemOneParams` |
@@ -125,7 +128,8 @@ OHTTP is available only with Ed25519.
 | Endpoint | Receipt ID | Accepted signer | Model E2EE | OHTTP |
 | --- | --- | --- | --- | --- |
 | Chat | `id` on the reply or a chunk | Gateway or selected model. Ephemeral keys require the model | Full payload or field encryption | Yes |
-| Embeddings | `id` when present | Gateway or selected model | Full payload with the default model key | Yes |
+| Embeddings | `id` | Gateway or selected model | Full payload with the default model key | Yes |
+| Image generation | `id` | Gateway or selected model | Full payload with the default model key | Yes |
 | Responses | `id` or an event's `response.id` | Gateway | No | Yes |
 | Messages | `id` or `message_start.message.id` | Gateway | No | Yes |
 | System One | `decision_id` from `X-Generation-Id` | Gateway or selected model | No | No |
@@ -133,7 +137,8 @@ OHTTP is available only with Ed25519.
 For a pinned standalone request, a model signature must match a verified
 report with the pinned key, algorithm and key mode. Without a pin, supply
 a verified report matching the model signer. Embeddings return float or
-base64 vectors. A response without an ID has no verifiable receipt.
+base64 vectors. Embedding and image generation results include the receipt
+ID in `result["id"]` for every signing algorithm.
 
 ### ML-DSA-65 and ML-DSA-87
 
@@ -144,8 +149,8 @@ OHTTP, E2EE v3 and System One. [Client and standalone examples](verification-gui
 | Mode | Endpoint | Receipt ID | Required signer |
 | --- | --- | --- | --- |
 | Plaintext | Chat, Text Completions, Responses, Messages | Reply or stream ID | Gateway |
-| Plaintext | Embeddings, Image Generations | `Inference-Id` response header | Gateway |
-| E2EE v4 | Chat, Embeddings, Image Generations | Decrypted reply or stream ID | Selected model |
+| Plaintext | Embeddings, image generation | `Inference-Id` response header | Gateway |
+| E2EE v4 | Chat, Embeddings, image generation | Decrypted reply or stream ID | Selected model |
 
 For plaintext standalone calls, set `signing_algo: Some(SigningAlgo::MlDsa65)`
 or `Some(SigningAlgo::MlDsa87)`. For encrypted calls, pass the selected
@@ -166,10 +171,9 @@ headers for one request. [Request and answer types](../src/inference/systemone/t
 ## Native HTTP
 
 Pass a buffered `reqwest::Request` to `client.send(request).await?`.
-Use POST to `chat/completions`, `embeddings`, `responses`, `messages` or
-`systemone` under `client.base_url()`. ML-DSA
-also accepts `completions` and `images/generations` through `send` in the modes
-above. Omit the query string for ML-DSA.
+Use POST to `chat/completions`, `embeddings`, `images/generations`,
+`responses`, `messages` or `systemone` under `client.base_url()`.
+ML-DSA also accepts `completions`. Omit the query string for ML-DSA.
 
 Set credentials on the client. Include `model` in the JSON body and set
 `"stream": true` for streaming. System One also accepts TypeSafe multipart
@@ -361,14 +365,13 @@ single client call.
 | --- | --- | --- |
 | `chat_request` | `create_chat_completion` | `create_chat_completion_stream` |
 | `embedding_request` | `create_embedding` | — |
+| `image_generation_request` | `generate_image` | — |
 | `response_request` | `create_response` | `create_response_stream` |
 | `message_request` | `create_message` | `create_message_stream` |
 
 For [native HTTP](verification-guide.md#native-http), build a `reqwest::Request`
-and pass it to `client.send`. Use this path to read the receipt header for
-[plaintext ML-DSA embeddings](verification-guide.md#embeddings-and-system-one).
-For [ML-DSA images](../../MIGRATION.md#embeddings-and-image-generation),
-use `client.send` in place of `generate_image` or `image_generation_request`.
+and pass it to `client.send`. Embeddings and image generation now require
+a receipt ID. Pass the ID in `result["id"]` to `client.verify_response`.
 
 - Replace `client.verify(model).await` with `client.verify_deployment(model).await`.
   For individual lookups, use the [standalone functions](#manual-verification)

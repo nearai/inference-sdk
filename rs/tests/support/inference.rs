@@ -346,42 +346,46 @@ impl Respond for Fixture {
                     wire,
                 )
             }
-            "/v1/embeddings" => {
+            "/v1/embeddings" | "/v1/images/generations" => {
                 assert!(self.model.load(Ordering::SeqCst) > 0);
                 let request: Value = serde_json::from_slice(&r.body).unwrap();
-                let mut result = json!({
-                    "model": "vendor/model",
-                    "object": "list",
-                    "data": [{"object": "embedding", "index": 0, "embedding": [1.0, -2.0]}],
-                    "usage": {"prompt_tokens": 2, "total_tokens": 2}
-                });
-                if let Some(public) = r.headers.get("x-client-pub-key") {
+                let images = r.url.path() == "/v1/images/generations";
+                let result = if images {
+                    json!({"id":"img-test", "created":1, "data":[{"b64_json":"YQ=="}]})
+                } else {
+                    json!({
+                        "id": "emb-test",
+                        "model": "vendor/model",
+                        "object": "list",
+                        "data": [{"object": "embedding", "index": 0, "embedding": [1.0, -2.0]}],
+                        "usage": {"prompt_tokens": 2, "total_tokens": 2}
+                    })
+                };
+                let id = result["id"].as_str().unwrap();
+                let wire = if let Some(public) = r.headers.get("x-client-pub-key") {
                     assert_eq!(r.headers["x-encryption-version"], "4");
                     assert_eq!(request.as_object().unwrap().len(), 2);
                     assert_eq!(request["model"], "vendor/model");
-                    result["id"] = json!("emb-test");
-                    let encrypted = encryption::embedding_response(
+                    let encrypted = encryption::batch_response(
                         request["encrypted_request"].as_str().unwrap(),
                         public.to_str().unwrap(),
+                        r.url.path(),
                         &serde_json::to_vec(&result).unwrap(),
                     );
-                    let wire = serde_json::to_vec(&json!({
-                        "id": "emb-test",
-                        "usage": result["usage"],
-                        "encrypted_response": encrypted
-                    }))
-                    .unwrap();
-                    self.receipts.lock().unwrap().insert(
-                        "emb-test".into(),
-                        (r.body.clone(), wire.clone(), "provider_tee".into()),
-                    );
-                    ResponseTemplate::new(200)
-                        .insert_header("content-type", "application/json")
-                        .set_body_bytes(wire)
+                    serde_json::to_vec(&json!({"id": id, "encrypted_response":encrypted})).unwrap()
                 } else {
-                    assert_eq!(request["input"], json!([[1, 2]]));
-                    ResponseTemplate::new(200).set_body_json(result)
-                }
+                    if images {
+                        assert_eq!(request["prompt"], "a sailboat");
+                    } else {
+                        assert_eq!(request["input"], json!([[1, 2]]));
+                    }
+                    serde_json::to_vec(&result).unwrap()
+                };
+                self.receipts.lock().unwrap().insert(
+                    id.into(),
+                    (r.body.clone(), wire.clone(), "provider_tee".into()),
+                );
+                ResponseTemplate::new(200).set_body_raw(wire, "application/json")
             }
             "/v1/responses" => {
                 self.chat.fetch_add(1, Ordering::SeqCst);

@@ -8,7 +8,6 @@ import type { Encryption, InferenceConfig } from './options';
 export type JsonResponsePlan = {
   kind: 'json';
   payload: 'embeddings' | 'images';
-  receiptId: 'optional-body' | 'body' | 'inference-id';
 };
 
 type ResponsePlan =
@@ -36,11 +35,11 @@ type Endpoint = {
 const endpoints: Endpoint[] = [
   { path: 'chat/completions', plan: planChat },
   { path: 'embeddings', plan: planEmbeddings },
+  { path: 'images/generations', plan: planImages },
   { path: 'responses', plan: planResponses },
   { path: 'messages', plan: planMessages },
   { path: 'systemone', requires: 'classical', plan: planSystemOne },
   { path: 'completions', requires: 'pq', plan: planCompletions },
-  { path: 'images/generations', requires: 'pq', plan: planImages },
 ];
 
 export function planInference(
@@ -94,31 +93,27 @@ function planChat(mode: InferenceMode): InferencePlan {
   });
 }
 
-function planEmbeddings(mode: InferenceMode): InferencePlan {
+function planEmbeddings(mode: InferenceMode) {
+  return planJson(mode, '/v1/embeddings', 'embeddings');
+}
+
+function planImages(mode: InferenceMode) {
+  return planJson(mode, '/v1/images/generations', 'images');
+}
+
+function planJson(
+  mode: InferenceMode,
+  path: E2eeV4EndpointPath,
+  payload: JsonResponsePlan['payload'],
+): InferencePlan {
   const { pq, encryption } = mode;
   if (!pq && encryption && (encryption.version !== 4 || encryption.keyMode))
     throw invalidInput({
       field: 'e2ee',
       reason: 'unsupported_value',
-      expected: 'E2EE v4 with the default model key for embeddings',
+      expected: `E2EE v4 with the default model key for ${payload}`,
     });
-  return modelRequest(mode, '/v1/embeddings', {
-    kind: 'json',
-    payload: 'embeddings',
-    receiptId: pq ? pqReceiptId(mode) : 'optional-body',
-  });
-}
-
-function planImages(mode: InferenceMode): InferencePlan {
-  return modelRequest(mode, '/v1/images/generations', {
-    kind: 'json',
-    payload: 'images',
-    receiptId: pqReceiptId(mode),
-  });
-}
-
-function pqReceiptId({ encryption }: InferenceMode) {
-  return encryption ? 'body' : 'inference-id';
+  return modelRequest(mode, path, { kind: 'json', payload });
 }
 
 function gatewayRequest(
