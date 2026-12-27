@@ -52,18 +52,19 @@ cargo test --manifest-path rs/Cargo.toml --locked --test e2e -- --ignored --test
 ## Test cases
 
 [Live cases](live-cases.json) define the signing and encryption modes.
-Chat verifies the deployment explicitly or on the first request. Messages
-checks JSON and streaming responses and verifies the Gateway signature.
-NEAR models use ML-DSA-65 and ML-DSA-87 without encryption or OHTTP.
-External models use the standard receipt cases.
 
-Embeddings checks that one input returns one nonempty vector. Image generation
-sends an encrypted prompt, checks for one image and verifies the model's
-Ed25519 signature against the returned ID.
+- Chat verifies the deployment explicitly or on the first request.
+- Messages verifies Gateway signatures for JSON and streaming responses.
+  NEAR models use ML-DSA-65 and ML-DSA-87 without encryption or OHTTP.
+  External models use the standard receipt cases.
+- Embeddings checks that one input returns one nonempty vector.
+- Image generation sends an encrypted prompt, checks for one image and
+  verifies the model's Ed25519 signature using the returned ID.
 
-The tests allow two retries per inference request. For a pending signature,
-the tests poll up to five times. Encrypted ML-DSA cases rely on the SDK's
-three lookup attempts without additional polling.
+The image test leaves inference retries disabled. Other inference tests
+allow up to two retries. A pending signature can trigger up to five lookups
+without resending the prompt. Encrypted ML-DSA cases use the SDK's three
+lookup attempts.
 
 The Golden Measurements case runs only when `NEARAI_BASE_URL` matches
 `golden_measurements.base_url`. It checks the Gateway and model reports
@@ -95,7 +96,7 @@ Set these flags on NEAR Chat models that support the corresponding features.
 
 - `amd` checks the AMD SEV-SNP launch measurement.
 - `ephemeral` adds E2EE v4 cases with ephemeral Ed25519 and ECDSA keys.
-- `pq` selects the model for all four post-quantum cases. The model must
+- `pq` selects the model for all four post-quantum Chat cases. The model must
   support both ML-DSA profiles and X-Wing.
 
 Validate the selector locally, then check both public catalogs.
