@@ -106,18 +106,23 @@ pub(super) async fn collect_models(
         Ok::<_, VerificationError>(report)
     };
 
-    let mut first_error = None;
+    let mut rejection = None;
+    let mut collateral_error = None;
     for attestation in &fetched.attestations {
         match verify_candidate(attestation).await {
             Ok(report) => models.push(report),
-            Err(error) if ephemeral => {
-                first_error.get_or_insert(error);
+            Err(error) if !ephemeral => return Err(error.into()),
+            // Missing PQ collateral is a fallback, never a reason to hide a rejection.
+            Err(VerificationError::QuoteCollateralUnavailable) if pq => {
+                collateral_error = Some(VerificationError::QuoteCollateralUnavailable);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                rejection.get_or_insert(error);
+            }
         }
     }
     if models.is_empty() {
-        if let Some(error) = first_error {
+        if let Some(error) = rejection.or(collateral_error) {
             return Err(error.into());
         }
     }

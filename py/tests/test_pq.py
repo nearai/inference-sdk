@@ -16,6 +16,7 @@ from nearai_inference_sdk import (
     GatewayAttestationVerifiers,
     GatewayClientBinding,
     InferenceClient,
+    ModelAttestationVerifiers,
     ModelVerificationOptions,
     ModelVerificationPolicy,
     PqModelKey,
@@ -363,6 +364,7 @@ class PqGateway(Gateway):
         self.status = 200
         self.rejection = 'stale_model_key'
         self.encryption_keys = [case['public_key']]
+        self.replicas = []
         self.signature_statuses = []
         self.response = case['response']
 
@@ -429,15 +431,16 @@ class PqGateway(Gateway):
         if 'model' in query:
             assert query['key_mode'] == 'ephemeral'
             self.model_requests.append(query['model'])
-            return httpx.Response(
-                200,
-                json={
-                    'model_attestations': [
-                        self.model_report(nonce, query['model'], key)
-                        for key in self.encryption_keys
-                    ]
-                },
-            )
+            reports = [
+                self.model_report(nonce, query['model'], key)
+                for key in self.encryption_keys
+            ]
+            for report, state in zip(reports, self.replicas, strict=False):
+                if state == 'mismatch':
+                    report['signing_address'] = '00' * 64
+                if state == 'unavailable':
+                    report['intel_quote'] = 'unavailable'
+            return httpx.Response(200, json={'model_attestations': reports})
         self.gateway_requests += 1
         report = self.attestation(nonce)
         if query['include_tls_fingerprint'] == 'true':
@@ -446,6 +449,34 @@ class PqGateway(Gateway):
             report, self.signing_algo, bytes.fromhex(case['signing_key'])
         )
         return httpx.Response(200, json={'gateway_attestation': report})
+
+
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-replicas.json').read_text())
+)
+async def test_pq_replica_selection(monkeypatch, case):
+    gateway = PqGateway(INTEROP[0])
+    gateway.encryption_keys = [item['public_key'] for item in INTEROP[:2]]
+    gateway.replicas = case['replicas']
+    gateway.install(monkeypatch)
+
+    def verify(quote):
+        if quote == 'unavailable':
+            raise verification_failure('quote.collateral_unavailable', retryable=True)
+        return gateway.quotes[quote]
+
+    checks = ModelVerificationOptions(
+        verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=verify))
+    )
+    async with gateway.build_client(model_verification=checks) as client:
+        result = client.verify_deployment(gateway.case['model'])
+        if 'code' in case:
+            with pytest.raises(VerificationError) as exc:
+                await result
+            assert exc.value.failure.code == case['code']
+            assert exc.value.retryable == case['retryable']
+        else:
+            assert len((await result).models) == 1
 
 
 def replay(monkeypatch, case):
@@ -866,10 +897,7 @@ async def test_interrupted_signature_obeys_no_retry_and_retains_wire_receipt(
 
 
 async def test_pq_model_key_from_snp_evidence(monkeypatch):
-    from nearai_inference_sdk import (
-        ModelAttestationVerifiers,
-        SnpReportVerificationResult,
-    )
+    from nearai_inference_sdk import SnpReportVerificationResult
 
     case = INTEROP[0]
     gateway = PqGateway(case)

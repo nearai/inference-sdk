@@ -1,0 +1,23 @@
+[
+  {
+    "replicas": ["unavailable", "mismatch"],
+    "code": "binding.model_public_key_mismatch",
+    "retryable": false
+  },
+  {
+    "replicas": ["mismatch", "unavailable"],
+    "code": "binding.model_public_key_mismatch",
+    "retryable": false
+  },
+  {
+    "replicas": ["unavailable", "unavailable"],
+    "code": "quote.collateral_unavailable",
+    "retryable": true
+  },
+  {
+    "replicas": ["mismatch", "valid"]
+  },
+  {
+    "replicas": ["unavailable", "valid"]
+  }
+]

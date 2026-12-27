@@ -55,7 +55,8 @@ async def collect_verified_models(
     if not fetched.attestations:
         raise verification_failure('policy.model_attestation_required')
 
-    first_error = None
+    rejection = None
+    collateral_error = None
     for report in fetched.attestations:
         try:
             result = await verify_model_attestation(
@@ -71,9 +72,18 @@ async def collect_verified_models(
             # Standard reports must all pass. Ephemeral replicas are independent.
             if options.model_key_mode != 'ephemeral':
                 raise
-            first_error = first_error or error
-    if not verified and first_error is not None:
-        raise first_error
+            # Missing PQ collateral is a fallback, never a reason to hide a rejection.
+            if (
+                is_pq(options.signing_algo)
+                and error.failure.code == 'quote.collateral_unavailable'
+                and error.retryable
+            ):
+                collateral_error = collateral_error or error
+            else:
+                rejection = rejection or error
+    failure = rejection or collateral_error
+    if not verified and failure is not None:
+        raise failure
 
 
 def select_candidate(

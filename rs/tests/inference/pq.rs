@@ -10,6 +10,10 @@ const CHAT: &str = "/v1/chat/completions";
 
 // Two X-Wing keys deliberately share a signing key. Only the bundle identifies a route.
 async fn server() -> (MockServer, InferenceClientOptions) {
+    server_with_replicas(["valid", "valid"]).await
+}
+
+async fn server_with_replicas(replicas: [&'static str; 2]) -> (MockServer, InferenceClientOptions) {
     let (server, _, mut options) = fixture::setup_with_default_version(Fixture::default()).await;
     options.signing_algo = ALGO;
     let signing = SigningKey::<MlDsa65>::from_seed(&[7; 32].into())
@@ -40,7 +44,8 @@ async fn server() -> (MockServer, InferenceClientOptions) {
                 assert_eq!(q["key_mode"], "ephemeral");
                 let models: Vec<_> = encryption
                     .iter()
-                    .map(|public| {
+                    .zip(replicas)
+                    .map(|(public, state)| {
                         let hash = Sha512::new_with_prefix(
                             b"nearai-ephemeral-xwing-ml-dsa-65-model-key-v1\0",
                         )
@@ -49,6 +54,12 @@ async fn server() -> (MockServer, InferenceClientOptions) {
                         .chain_update((MODEL.len() as u32).to_be_bytes())
                         .chain_update(MODEL);
                         let mut value = report(hash);
+                        match state {
+                            "mismatch" => value["signing_address"] = json!("00".repeat(64)),
+                            "unavailable" => value["intel_quote"] = json!("unavailable"),
+                            "valid" => {}
+                            _ => panic!("unknown replica state {state}"),
+                        }
                         value["model_name"] = json!(MODEL);
                         value["key_mode"] = json!("ephemeral");
                         value["encryption_public_key"] = json!(hex::encode(public.as_slice()));
@@ -67,6 +78,45 @@ async fn server() -> (MockServer, InferenceClientOptions) {
         .mount(&server)
         .await;
     (server, options)
+}
+
+#[tokio::test]
+async fn pq_replica_selection() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        replicas: [&'static str; 2],
+        code: Option<&'static str>,
+        retryable: Option<bool>,
+    }
+    struct ReplicaQuote;
+    #[async_trait]
+    impl IntelCpuVerifier for ReplicaQuote {
+        async fn verify(
+            &self,
+            quote: &str,
+        ) -> Result<TdxQuoteVerificationResult, VerificationError> {
+            if quote == "unavailable" {
+                return Err(VerificationError::QuoteCollateralUnavailable);
+            }
+            Quote.verify(quote).await
+        }
+    }
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../../test-fixtures/pq-replicas.json")).unwrap();
+    for case in cases {
+        let (_server, mut options) = server_with_replicas(case.replicas).await;
+        options.e2ee = true;
+        options.model_verification.cpu.intel = Some(Arc::new(ReplicaQuote));
+        let client = InferenceClient::with_options(options).unwrap();
+        let result = client.verify_deployment(MODEL).await;
+        if let Some(code) = case.code {
+            let error = result.expect_err("no valid replica");
+            assert_eq!(error.code(), code, "{:?}", case.replicas);
+            assert_eq!(Some(error.retryable()), case.retryable);
+        } else {
+            assert_eq!(result.unwrap().models.len(), 1);
+        }
+    }
 }
 
 #[tokio::test]

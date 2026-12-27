@@ -2,6 +2,7 @@ package nearai
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"slices"
 )
@@ -37,7 +38,7 @@ func (c *clientState) collectModels(ctx context.Context, model string, s *sessio
 	if len(fetched.Attestations) == 0 {
 		return failure("policy.model_attestation_required", nil)
 	}
-	var firstError error
+	var rejection, collateralErr error
 	for _, report := range fetched.Attestations {
 		verified, err := o.verifyCandidate(ctx, model, report, fetched.ClientBinding)
 		if err == nil {
@@ -47,13 +48,21 @@ func (c *clientState) collectModels(ctx context.Context, model string, s *sessio
 		if o.ModelKeyMode != "ephemeral" {
 			return err
 		}
-		// Ephemeral replicas are independently routable.
-		if firstError == nil {
-			firstError = err
+		// Missing PQ collateral is a fallback, never a reason to hide a rejection.
+		var sdk *Error
+		if o.SigningAlgo.isMLDSA() && errors.As(err, &sdk) && sdk.Code == "quote.collateral_unavailable" && sdk.Retryable {
+			if collateralErr == nil {
+				collateralErr = err
+			}
+		} else if rejection == nil {
+			rejection = err
 		}
 	}
 	if len(s.result.Models) == 0 {
-		return firstError
+		if rejection != nil {
+			return rejection
+		}
+		return collateralErr
 	}
 	return nil
 }

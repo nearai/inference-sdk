@@ -64,7 +64,11 @@ function encryptedOptions(v: Vector) {
   };
 }
 
-function provider(v: Vector, encryptionKeys = [v.public_key]) {
+function provider(
+  v: Vector,
+  encryptionKeys = [v.public_key],
+  replicas: string[] = [],
+) {
   const { model, algorithm, stream } = v;
   const scheme = algorithm === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
   const { publicKey, secretKey } = scheme.keygen();
@@ -114,12 +118,18 @@ function provider(v: Vector, encryptionKeys = [v.public_key]) {
     }
     reports++;
     return Response.json({
-      model_attestations: encryptionKeys.map((key) => ({
-        ...attestation(nonce, key),
-        model_name: model,
-        key_mode: 'ephemeral',
-        encryption_public_key: key,
-      })),
+      model_attestations: encryptionKeys.map((key, i) => {
+        const report = attestation(nonce, key);
+        if (replicas[i] === 'mismatch')
+          report.signing_address = '00'.repeat(64);
+        if (replicas[i] === 'unavailable') report.intel_quote = 'unavailable';
+        return {
+          ...report,
+          model_name: model,
+          key_mode: 'ephemeral',
+          encryption_public_key: key,
+        };
+      }),
     });
   }
 
@@ -298,6 +308,47 @@ function provider(v: Vector, encryptionKeys = [v.public_key]) {
 afterEach(() => {
   jest.restoreAllMocks();
 });
+
+const replicaCases: {
+  replicas: string[];
+  code?: string;
+  retryable?: boolean;
+}[] = JSON.parse(
+  readFileSync(
+    resolve(__dirname, '../../test-fixtures/pq-replicas.json'),
+    'utf8',
+  ),
+);
+
+test.each(replicaCases)(
+  'PQ replica selection: $replicas',
+  async ({ replicas, code, retryable }) => {
+    const v = vectors[0];
+    const server = provider(v, [v.public_key, vectors[1].public_key], replicas);
+    jest.spyOn(globalThis, 'fetch').mockImplementation(server.fetch);
+    const verify = async (quote: string) => {
+      if (quote === 'unavailable')
+        throw new VerificationError({
+          code: 'quote.collateral_unavailable',
+          retryable: true,
+        });
+      return intel(quote);
+    };
+    const client = new InferenceClient({
+      ...encryptedOptions(v),
+      modelVerification: { verifiers: { cpu: { intel: verify } } },
+    });
+    const result = client.verifyDeployment(v.model);
+    if (code) {
+      await expect(result).rejects.toMatchObject({
+        failure: { code },
+        retryable,
+      });
+    } else {
+      expect((await result).models).toHaveLength(1);
+    }
+  },
+);
 
 for (const v of vectors) {
   test(`client and standalone round-trip ${v.algorithm}, stream=${v.stream}`, async () => {

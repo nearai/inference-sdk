@@ -15,12 +15,14 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
 
 // The two replicas share a signing key but have different X-Wing keys.
 type pqCloud struct {
+	replicas                                  [2]string
 	t                                         *testing.T
 	algo                                      SigningAlgo
 	gateway, model                            *mldsa.PrivateKey
@@ -118,7 +120,14 @@ func (f *pqCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 			f.models++
 			var reports []map[string]any
 			for _, key := range f.keys {
-				reports = append(reports, f.evidence(r, key))
+				report := f.evidence(r, key)
+				switch f.replicas[len(reports)] {
+				case "mismatch":
+					report["signing_address"] = strings.Repeat("00", 64)
+				case "unavailable":
+					report["intel_quote"] = "unavailable"
+				}
+				reports = append(reports, report)
 			}
 			json.NewEncoder(w).Encode(map[string]any{"model_attestations": reports})
 		}
@@ -225,6 +234,47 @@ func (f *pqCloud) encryptedResponse(w http.ResponseWriter, path, pin string, req
 	}
 	text, _ := pqJSON([]any{"nearai-e2ee-receipt-v1", string(f.algo), pqDigest(f.model.PublicKey().Bytes()), pin[2:], hex.EncodeToString(nonce[:]), path, model, stream, "success", pqDigest(request), pqDigest(response)})
 	return response, text
+}
+
+func TestPQReplicaSelection(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/pq-replicas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Replicas  [2]string
+		Code      string
+		Retryable bool
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(strings.Join(tc.Replicas[:], "_"), func(t *testing.T) {
+			f := newPQCloud(t, MLDSA65)
+			f.replicas = tc.Replicas
+			o := f.options(true)
+			o.ModelVerification.CPU.Intel = func(ctx context.Context, quote string) (QuoteVerificationResult, error) {
+				if quote == "unavailable" {
+					return QuoteVerificationResult{}, &Error{Code: "quote.collateral_unavailable", Retryable: true}
+				}
+				return fakeQuote(ctx, quote)
+			}
+			client, err := NewInferenceClient(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			result, err := client.VerifyDeployment(t.Context(), "canonical/model")
+			if tc.Code != "" {
+				if requireCode(t, err, tc.Code).Retryable != tc.Retryable {
+					t.Fatalf("expected retryable=%v", tc.Retryable)
+				}
+			} else if err != nil || len(result.Models) != 1 {
+				t.Fatalf("expected one verified replica, got %v", err)
+			}
+		})
+	}
 }
 
 func TestPQClientAndStandaloneReceipts(t *testing.T) {

@@ -46,7 +46,10 @@ the SDK sends.
   the supplied key on every attempt.
 - [Gateway signatures](test-fixtures/pq-gateway.json), [model bindings](test-fixtures/pq-v4.json)
   and [encrypted exchanges](test-fixtures/pq-interop.json) cover ML-DSA-65
-  and ML-DSA-87. A rejected ML-DSA key must stop the current request.
+  and ML-DSA-87. If the service rejects a key, the current request stops.
+- [PQ replica selection](test-fixtures/pq-replicas.json) checks that any valid
+  replica can be used. When none qualify, a key mismatch takes precedence
+  over a retryable collateral failure in either order.
 - [Malformed streams](test-fixtures/stream-receipts.json) cover Chat,
   Responses and Messages. A signature lookup retry must never resend inference.
 - [System One](test-fixtures/systemone-requests.json), [E2EE](test-fixtures/e2ee-requests.json)

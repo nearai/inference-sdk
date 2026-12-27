@@ -8,7 +8,7 @@ import {
 } from '../cloud-api/metadata';
 import type { VerifiedModelAttestation } from '../types/verification';
 import { isPqAlgorithm } from '../utils/algorithms';
-import { VerificationError } from '../utils/errors';
+import { isVerificationError, VerificationError } from '../utils/errors';
 import type { DeploymentConfig } from './options';
 
 type ModelQuery = {
@@ -48,7 +48,8 @@ export async function verifyModels(
     throw new VerificationError({ code: 'policy.model_attestation_required' });
 
   const { policy, verifiers } = config.modelVerification ?? {};
-  let firstFailure: unknown;
+  let rejection: unknown;
+  let collateralError: VerificationError | undefined;
   for (const attestation of attestations) {
     try {
       const report = await verifyModel(
@@ -63,8 +64,18 @@ export async function verifyModels(
     } catch (error) {
       // A process key belongs to one replica. Other replicas can still qualify.
       if (keyMode !== 'ephemeral') throw error;
-      firstFailure ??= error;
+      // Missing PQ collateral is a fallback, never a reason to hide a rejection.
+      if (
+        isPqAlgorithm(signingAlgo) &&
+        isVerificationError(error) &&
+        error.failure.code === 'quote.collateral_unavailable' &&
+        error.retryable
+      ) {
+        collateralError ??= error;
+      } else {
+        rejection ??= error;
+      }
     }
   }
-  if (!accepted.length) throw firstFailure;
+  if (!accepted.length) throw rejection ?? collateralError;
 }
