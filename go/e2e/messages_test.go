@@ -13,9 +13,13 @@ import (
 )
 
 func TestMessages(t *testing.T) {
-	models := selectedModels(t, "messages")
-	for _, mode := range readCases(t).Receipts {
-		for _, model := range models {
+	cases := readCases(t)
+	for _, model := range selectedModels(t, "messages") {
+		modes := cases.Receipts
+		if model.Provider == "near" {
+			modes = cases.PQMessages
+		}
+		for _, mode := range modes {
 			t.Run(mode.ID+"/"+model.ID, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()
@@ -29,7 +33,7 @@ func TestMessages(t *testing.T) {
 				}
 				defer client.Close()
 				for _, stream := range []bool{false, true} {
-					request := nearai.MessagesNewParams{Model: ant.Model(model.ID), MaxTokens: 128,
+					request := nearai.MessagesNewParams{Model: ant.Model(model.ID), MaxTokens: 256,
 						Messages: []ant.MessageParam{ant.NewUserMessage(ant.NewTextBlock("Reply with the word OK."))},
 					}
 					id, text := "", ""

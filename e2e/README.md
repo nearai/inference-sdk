@@ -52,8 +52,14 @@ cargo test --manifest-path rs/Cargo.toml --locked --test e2e -- --ignored --test
 ## Test cases
 
 [Live cases](live-cases.json) define the signing and encryption modes.
-Chat verifies the deployment explicitly or on the first request. The Embeddings
-test checks that one input returns one nonempty vector.
+Chat verifies the deployment explicitly or on the first request. Messages
+checks JSON and streaming responses and verifies the Gateway signature.
+NEAR models use ML-DSA-65 and ML-DSA-87 without encryption or OHTTP.
+External models use the standard receipt cases.
+
+Embeddings checks that one input returns one nonempty vector. Image generation
+sends an encrypted prompt, checks for one image and verifies the model's
+Ed25519 signature against the returned ID.
 
 The tests allow two retries per inference request. For a pending signature,
 the tests poll up to five times. Encrypted ML-DSA cases rely on the SDK's

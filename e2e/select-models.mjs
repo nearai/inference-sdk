@@ -33,7 +33,7 @@ async function main() {
     assert.ok(page.models.length > 0, 'Model catalog pagination made no progress');
   }
 
-  const endpoints = ['chat', 'responses', 'messages', 'embeddings', ...(needsSystemOne ? ['systemone'] : [])];
+  const endpoints = ['chat', 'responses', 'messages', 'embeddings', 'images', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
       .map(({ id, provider, amd, ephemeral, pq }) => {
@@ -72,11 +72,12 @@ async function main() {
     }
 
     const { architecture } = metadata;
-    if (endpoint === 'embeddings') {
+    if (endpoint === 'embeddings' || endpoint === 'images') {
+      const output = endpoint === 'embeddings' ? 'embedding' : 'image';
       assert.ok(
         architecture?.inputModalities.includes('text') &&
-        architecture.outputModalities.includes('embedding'),
-        `Expected a text embedding model: ${id}`,
+        architecture.outputModalities.includes(output),
+        `Expected text input and ${output} output for E2E model: ${id}`,
       );
       continue;
     }
@@ -90,7 +91,7 @@ async function main() {
     if (endpoint === 'responses' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'openai', `Expected an OpenAI Responses model: ${id}`);
     }
-    if (endpoint === 'messages') {
+    if (endpoint === 'messages' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'anthropic', `Expected an Anthropic Messages model: ${id}`);
     }
   }

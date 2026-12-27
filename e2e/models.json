@@ -8,7 +8,7 @@
   {
     "id": "Qwen/Qwen3.8-27B",
     "provider": "near",
-    "endpoints": ["chat"],
+    "endpoints": ["chat", "messages"],
     "ephemeral": true,
     "pq": true
   },
@@ -16,6 +16,11 @@
     "id": "Qwen/Qwen3-Embedding-0.6B",
     "provider": "near",
     "endpoints": ["embeddings"]
+  },
+  {
+    "id": "black-forest-labs/FLUX.2-klein-4B",
+    "provider": "near",
+    "endpoints": ["images"]
   },
   {
     "id": "openai/gpt-6.1-sol",

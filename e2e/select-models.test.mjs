@@ -144,14 +144,15 @@ test('ephemeral keys cover both signing algorithms and OHTTP on E2EE v4', async 
 
 test('the production model configuration preserves required endpoint and provider coverage', async t => {
   const config = JSON.parse(await readFile(new URL('./models.json', import.meta.url), 'utf8'));
-  const outputs = { systemone: 'decisions', embeddings: 'embedding' };
+  const outputs = { systemone: 'decisions', embeddings: 'embedding', images: 'image' };
   const models = config.map(({ id, provider, endpoints }) =>
     model(id, provider === 'near' ? 'vllm' : provider, outputs[endpoints[0]]),
   );
   const { result } = await runSelector(t, models, { config });
   assert.deepEqual(result.map(({ endpoint, provider }) => `${endpoint}:${provider}`), [
     'chat:near', 'chat:near', 'chat:external',
-    'responses:near', 'responses:external', 'messages:external', 'embeddings:near', 'systemone:external',
+    'responses:near', 'responses:external', 'messages:near', 'messages:external',
+    'embeddings:near', 'images:near', 'systemone:external',
   ]);
   for (const flag of ['amd', 'ephemeral', 'pq']) {
     const tagged = result.filter(m => m[flag]);
@@ -261,11 +262,15 @@ test('requires OpenAI ownership for Responses and Anthropic ownership for Messag
   await assert.rejects(runSelector(t, withMetadata('anthropic/claude-sonnet-5-5', { ownedBy: 'other' })), /Expected an Anthropic Messages model/);
 });
 
-test('rejects a text generation model for Embeddings', async t => {
-  const models = withMetadata('Qwen/Qwen3-Embedding-0.6B', {
-    architecture: { inputModalities: ['text'], outputModalities: ['text'] },
-  });
-  await assert.rejects(runSelector(t, models), /Expected a text embedding model/);
+test('rejects text output for Embeddings and image generation', async t => {
+  const id = 'near/text';
+  for (const endpoint of ['embeddings', 'images']) {
+    const config = [{ id, provider: 'near', endpoints: [endpoint] }];
+    await assert.rejects(
+      runSelector(t, [model(id, 'vllm')], { config }),
+      /Expected text input and (embedding|image) output/,
+    );
+  }
 });
 
 test('requires a hosted Typesafe decision model for System One', async t => {
@@ -293,4 +298,10 @@ test('both ML-DSA profiles cover plaintext and encrypted Chat without OHTTP', as
     assert.deepEqual(new Set(modes.map(mode => mode.signing_algo)), new Set(['ml-dsa-65', 'ml-dsa-87']));
     assert.deepEqual(new Set(modes.map(mode => mode.verify_first)), new Set([true, false]));
   }
+});
+
+test('Messages covers both ML-DSA profiles without OHTTP', async () => {
+  const { pq_messages: modes } = JSON.parse(await readFile(new URL('./live-cases.json', import.meta.url), 'utf8'));
+  assert.deepEqual(modes.map(m => m.signing_algo).sort(), ['ml-dsa-65', 'ml-dsa-87']);
+  assert.ok(modes.every(m => m.ohttp === false));
 });

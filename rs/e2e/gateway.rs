@@ -1,5 +1,6 @@
 mod embeddings;
 mod golden_measurements;
+mod images;
 mod integrated;
 mod messages;
 mod responses;
@@ -47,6 +48,7 @@ struct LiveCases {
     golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
     receipts: Vec<ReceiptMode>,
+    pq_messages: Vec<ReceiptMode>,
     systemone: Vec<nearai_inference_sdk::SigningAlgo>,
 }
 fn cases() -> LiveCases {
@@ -270,7 +272,12 @@ fn main() -> io::Result<()> {
     }
     for endpoint in ["responses", "messages"] {
         for model in select_models(&catalog, endpoint)? {
-            for mode in &cases.receipts {
+            let modes = if endpoint == "messages" && model.provider == "near" {
+                &cases.pq_messages
+            } else {
+                &cases.receipts
+            };
+            for mode in modes {
                 let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
                 let id = model.id.clone();
                 trials.push(live_test(
@@ -292,6 +299,12 @@ fn main() -> io::Result<()> {
             format!("embeddings/ed25519/{id}"),
             move || async move { embeddings::verify_embeddings(&id).await },
         ));
+    }
+    for model in select_models(&catalog, "images")? {
+        let id = model.id;
+        trials.push(live_test(format!("images/{id}"), move || async move {
+            images::verify_images(&id).await
+        }));
     }
     for model in select_models(&catalog, "systemone")? {
         for &algo in &cases.systemone {

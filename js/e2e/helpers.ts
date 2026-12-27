@@ -7,18 +7,21 @@ type ReceiptMode = { id: string } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
+type PqReceiptMode = {
+  id: string;
+  signing_algo: 'ml-dsa-65' | 'ml-dsa-87';
+  ohttp: false;
+};
 export const cases: {
   golden_measurements: { base_url: string; model: string };
-  chat: ((
-    | ReceiptMode
-    | { id: string; signing_algo: 'ml-dsa-65' | 'ml-dsa-87'; ohttp: false }
-  ) & {
+  chat: ((ReceiptMode | PqReceiptMode) & {
     e2ee: boolean;
     version?: 3 | 4;
     model_key_mode?: 'ephemeral';
     verify_first: boolean;
   })[];
   receipts: ReceiptMode[];
+  pq_messages: PqReceiptMode[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(
   readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),
@@ -72,7 +75,8 @@ export async function retryReceipt<T>(
   return lookup();
 }
 
-type Endpoint = 'chat' | 'systemone' | 'responses' | 'messages' | 'embeddings';
+type Endpoint =
+  'chat' | 'systemone' | 'responses' | 'messages' | 'embeddings' | 'images';
 
 type SelectedModel = {
   id: string;
