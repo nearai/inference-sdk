@@ -46,7 +46,7 @@ for (const { id: model, provider } of models) {
               event.type === 'content_block_delta' &&
               event.delta.type === 'text_delta'
             )
-              text += event.delta.text;
+              text += event.delta.text ?? '';
             if (event.type === 'message_delta')
               stopReason = event.delta.stop_reason;
             if (event.type === 'message_stop') stopped = true;
