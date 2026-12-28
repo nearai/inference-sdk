@@ -38,6 +38,7 @@
     },
     {
       "id": "e2ee_v4_ed25519",
+      "amd": true,
       "signing_algo": "ed25519",
       "ohttp": false,
       "e2ee": true,
@@ -123,6 +124,7 @@
   "receipts": [
     {
       "id": "ed25519",
+      "amd": true,
       "signing_algo": "ed25519",
       "ohttp": false
     },

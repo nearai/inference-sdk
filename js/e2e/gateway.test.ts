@@ -10,6 +10,7 @@ import type {
 import { InferenceClient } from '../dist/node.js';
 import {
   cases,
+  modelTestName,
   modelVerification,
   requiredEnv,
   retryReceipt,
@@ -39,12 +40,14 @@ assert.ok(
 );
 for (const { id: model, provider, ephemeral, pq, amd } of MODELS) {
   for (const mode of cases.chat) {
+    if (amd && !mode.amd) continue;
     const postQuantum = isPostQuantum(mode.signing_algo);
     if (postQuantum && (!pq || provider !== 'near')) continue;
     if (mode.e2ee && provider !== 'near') continue;
     if (mode.model_key_mode && !ephemeral) continue;
     const expectsModel = provider === 'near' && (!postQuantum || mode.e2ee);
-    test(`chat/${mode.id}/${model}`, { timeout: 180_000 }, async () => {
+    const name = `chat/${mode.id}/${modelTestName(model, amd)}`;
+    test(name, { timeout: 180_000 }, async () => {
       const inferenceClient = new InferenceClient({
         apiKey: API_KEY,
         baseUrl: BASE_URL,

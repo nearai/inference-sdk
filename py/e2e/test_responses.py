@@ -7,6 +7,7 @@ import pytest
 from e2e.helpers import (
     CASES,
     live_models,
+    model_test_name,
     model_verification,
     required_env,
     retry_receipt,
@@ -19,10 +20,14 @@ from nearai_inference_sdk import InferenceClient
     'signing_algo,ohttp,entry',
     [
         pytest.param(
-            c['signing_algo'], c['ohttp'], entry, id=f'{c["id"]}/{entry["id"]}'
+            c['signing_algo'],
+            c['ohttp'],
+            entry,
+            id=f'{c["id"]}/{model_test_name(entry)}',
         )
         for c in CASES['receipts']
         for entry in live_models('responses')
+        if not entry.get('amd') or c.get('amd')
     ],
 )
 async def test_responses(ohttp: bool, entry: dict, signing_algo: str) -> None:

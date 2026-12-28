@@ -17,7 +17,10 @@ func TestResponses(t *testing.T) {
 	for _, selectedModel := range selected {
 		model := selectedModel.ID
 		for _, mode := range cases.Receipts {
-			t.Run(mode.ID+"/"+model, func(t *testing.T) {
+			if selectedModel.AMD && !mode.AMD {
+				continue
+			}
+			t.Run(mode.ID+"/"+selectedModel.testName(), func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
 				defer cancel()
 				client, err := nearai.NewInferenceClient(nearai.InferenceOptions{

@@ -23,6 +23,13 @@ type liveModel struct {
 	Ephemeral, PQ, AMD     bool
 }
 
+func (m liveModel) testName() string {
+	if m.AMD {
+		return "amd/" + m.ID
+	}
+	return m.ID
+}
+
 func (m liveModel) modelVerification(kdsURL string) nearai.VerificationOptions {
 	var options nearai.VerificationOptions
 	if m.AMD {
@@ -235,6 +242,7 @@ type receiptMode struct {
 	ID    string
 	Algo  nearai.SigningAlgo `json:"signing_algo"`
 	OHTTP bool
+	AMD   bool
 }
 
 type chatMode struct {
@@ -297,10 +305,13 @@ func integrated(t *testing.T, mode chatMode, kdsURL string) {
 	ephemeral := mode.usesEphemeralKey()
 	base, key := required(t, "NEARAI_BASE_URL"), required(t, "NEARAI_API_KEY")
 	for index, m := range models(t, mode) {
+		if m.AMD && !mode.AMD {
+			continue
+		}
 		requireModelReceipt := version == 0 || version == nearai.E2EEVersion4 ||
 			(index == 0 && e2ee && algo == nearai.Ed25519 && !ohttp)
 
-		t.Run(m.ID, func(t *testing.T) {
+		t.Run(m.testName(), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 			defer cancel()
 			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{

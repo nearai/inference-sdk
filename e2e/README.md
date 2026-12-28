@@ -61,6 +61,10 @@ The [workflow](../.github/workflows/e2e.yml) tests all four SDKs in both environ
 on pushes to `main`, daily at 03:00 UTC and on manual dispatch from `main`.
 Failing live tests block releases.
 
+General jobs run in parallel. AMD jobs share one queue across SDKs, environments
+and workflow runs to limit concurrent requests for AMD certificates.
+The local commands above run both suites.
+
 ### Slack failure notifications
 
 For optional failure alerts, create a [Slack incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)
@@ -72,10 +76,13 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 ## Change a test model
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
-provider and endpoints. The first NEAR Chat model is the default for shared
-encryption and client tests. Live runs skip Chutes and Tinfoil. For models marked
-`"amd": true`, Chat and Responses fetch AMD collateral through `amd_kds_url` in
-[live-cases.json](live-cases.json). Chat also checks the SEV-SNP launch
+provider and endpoints. Keep a non-AMD model first for the shared Chat and
+browser entry tests. Live runs skip Chutes and Tinfoil.
+
+Models marked `"amd": true` run only the Chat and Responses modes with the
+same flag in [live-cases.json](live-cases.json). Each SDK tests E2EE v4
+Chat and Gateway-signed Responses with Ed25519, both as JSON and streams.
+Both use `amd_kds_url` for AMD collateral. Chat also checks the SEV-SNP launch
 measurement on every model report.
 
 Validate the new ID in both environments.
