@@ -5,12 +5,13 @@ import { isApiError as isGenericApiError } from '../dist/index.js';
 import type { SigningIdentity } from '../dist/node.js';
 import { createDefaultAmdCpuVerifier, isApiError } from '../dist/node.js';
 
-type ReceiptMode = { id: string } & (
+type ReceiptMode = { id: string; amd?: boolean } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
 type PostQuantumMode = {
   id: string;
+  amd?: boolean;
   signing_algo: 'ml-dsa-65' | 'ml-dsa-87';
   ohttp: false;
   version: 4;
@@ -31,6 +32,10 @@ export const cases: {
 } = JSON.parse(
   readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),
 );
+
+export function modelTestName(id: string, amd?: boolean) {
+  return amd ? `amd/${id}` : id;
+}
 
 export function modelVerification(amd?: boolean) {
   if (!amd) return undefined;

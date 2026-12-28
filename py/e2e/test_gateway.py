@@ -7,6 +7,7 @@ import pytest
 from e2e.helpers import (
     CASES,
     live_models,
+    model_test_name,
     model_verification,
     required_env,
     retry_receipt,
@@ -26,7 +27,7 @@ PQ_ALGORITHMS = ('ml-dsa-65', 'ml-dsa-87')
 @pytest.mark.parametrize(
     'mode, entry',
     [
-        pytest.param(mode, entry, id=f'{mode["id"]}/{entry["id"]}')
+        pytest.param(mode, entry, id=f'{mode["id"]}/{model_test_name(entry)}')
         for mode in CASES['chat']
         for entry in live_models(
             'chat',
@@ -34,6 +35,7 @@ PQ_ALGORITHMS = ('ml-dsa-65', 'ml-dsa-87')
             pq=mode['signing_algo'] in PQ_ALGORITHMS,
         )
         if not mode['e2ee'] or entry['provider'] == 'near'
+        if not entry.get('amd') or mode.get('amd')
     ],
 )
 async def test_chat(mode, entry):

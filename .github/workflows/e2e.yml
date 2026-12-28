@@ -73,8 +73,10 @@ jobs:
 
   # The configuration job requires both keys before any matrix test starts.
   # Name the two secrets explicitly; dynamic lookup sends the whole secrets context.
+  # All AMD jobs share the KDS proxy. Queue them across languages, environments
+  # and workflow runs, while general jobs keep independent groups.
   javascript:
-    name: JavaScript (${{ matrix.environment }})
+    name: JavaScript (${{ matrix.environment }}, ${{ matrix.suite }})
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'javascript'
     needs: configuration
     runs-on: ubuntu-latest
@@ -83,6 +85,10 @@ jobs:
       fail-fast: false
       matrix:
         environment: [STG, PRD]
+        suite: [general, amd]
+    concurrency:
+      group: ${{ matrix.suite == 'amd' && 'live-e2e-amd' || format('live-e2e-javascript-{0}-{1}', github.run_id, matrix.environment) }}
+      queue: max
     defaults:
       run:
         working-directory: js
@@ -104,10 +110,11 @@ jobs:
           NEARAI_BASE_URL: ${{ matrix.environment == 'STG' && env.STG_BASE_URL || env.PRD_BASE_URL }}
           NEARAI_API_KEY: ${{ matrix.environment == 'STG' && secrets.NEARAI_STG_API_KEY || secrets.NEARAI_PRD_API_KEY }}
           NEARAI_E2E_MODELS: ${{ matrix.environment == 'STG' && needs.configuration.outputs.stg-models || needs.configuration.outputs.prd-models }}
-        run: pnpm test:e2e
+          FILTER: ${{ matrix.suite == 'amd' && '--test-name-pattern' || '--test-skip-pattern' }}
+        run: node --test --test-concurrency=1 "$FILTER" '[/]amd[/]' e2e/*.test.ts
 
   python:
-    name: Python (${{ matrix.environment }})
+    name: Python (${{ matrix.environment }}, ${{ matrix.suite }})
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'python'
     needs: configuration
     runs-on: ubuntu-latest
@@ -116,6 +123,10 @@ jobs:
       fail-fast: false
       matrix:
         environment: [STG, PRD]
+        suite: [general, amd]
+    concurrency:
+      group: ${{ matrix.suite == 'amd' && 'live-e2e-amd' || format('live-e2e-python-{0}-{1}', github.run_id, matrix.environment) }}
+      queue: max
     defaults:
       run:
         working-directory: py
@@ -133,10 +144,11 @@ jobs:
           NEARAI_BASE_URL: ${{ matrix.environment == 'STG' && env.STG_BASE_URL || env.PRD_BASE_URL }}
           NEARAI_API_KEY: ${{ matrix.environment == 'STG' && secrets.NEARAI_STG_API_KEY || secrets.NEARAI_PRD_API_KEY }}
           NEARAI_E2E_MODELS: ${{ matrix.environment == 'STG' && needs.configuration.outputs.stg-models || needs.configuration.outputs.prd-models }}
-        run: uv run --no-sync pytest e2e -v --tb=short
+          FILTER: ${{ matrix.suite == 'amd' && '/amd/' || 'not /amd/' }}
+        run: uv run --no-sync pytest e2e -v --tb=short -k "$FILTER"
 
   rust:
-    name: Rust (${{ matrix.environment }})
+    name: Rust (${{ matrix.environment }}, ${{ matrix.suite }})
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'rust'
     needs: configuration
     runs-on: ubuntu-latest
@@ -145,6 +157,10 @@ jobs:
       fail-fast: false
       matrix:
         environment: [STG, PRD]
+        suite: [general, amd]
+    concurrency:
+      group: ${{ matrix.suite == 'amd' && 'live-e2e-amd' || format('live-e2e-rust-{0}-{1}', github.run_id, matrix.environment) }}
+      queue: max
     defaults:
       run:
         working-directory: rs
@@ -168,12 +184,16 @@ jobs:
           NEARAI_BASE_URL: ${{ matrix.environment == 'STG' && env.STG_BASE_URL || env.PRD_BASE_URL }}
           NEARAI_API_KEY: ${{ matrix.environment == 'STG' && secrets.NEARAI_STG_API_KEY || secrets.NEARAI_PRD_API_KEY }}
           NEARAI_E2E_MODELS: ${{ matrix.environment == 'STG' && needs.configuration.outputs.stg-models || needs.configuration.outputs.prd-models }}
-        run: '"$E2E_TEST_BINARY" --ignored --nocapture --test-threads=1'
+          SUITE: ${{ matrix.suite }}
+        run: |
+          filter=(/amd/)
+          if [[ "$SUITE" == general ]]; then filter=(--skip /amd/); fi
+          "$E2E_TEST_BINARY" --ignored --nocapture --test-threads=1 "${filter[@]}"
 
   go:
     env:
       CGO_ENABLED: "0"
-    name: Go (${{ matrix.environment }})
+    name: Go (${{ matrix.environment }}, ${{ matrix.suite }})
     if: inputs.language == '' || inputs.language == 'all' || inputs.language == 'go'
     needs: configuration
     runs-on: ubuntu-latest
@@ -182,6 +202,10 @@ jobs:
       fail-fast: false
       matrix:
         environment: [STG, PRD]
+        suite: [general, amd]
+    concurrency:
+      group: ${{ matrix.suite == 'amd' && 'live-e2e-amd' || format('live-e2e-go-{0}-{1}', github.run_id, matrix.environment) }}
+      queue: max
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -197,7 +221,9 @@ jobs:
           NEARAI_BASE_URL: ${{ matrix.environment == 'STG' && env.STG_BASE_URL || env.PRD_BASE_URL }}
           NEARAI_API_KEY: ${{ matrix.environment == 'STG' && secrets.NEARAI_STG_API_KEY || secrets.NEARAI_PRD_API_KEY }}
           NEARAI_E2E_MODELS: ${{ matrix.environment == 'STG' && needs.configuration.outputs.stg-models || needs.configuration.outputs.prd-models }}
-        run: '"$RUNNER_TEMP/e2e-go.test" -test.v -test.timeout=15m'
+          FILTER: ${{ matrix.suite == 'amd' && '-test.run' || '-test.skip' }}
+        run: |
+          "$RUNNER_TEMP/e2e-go.test" -test.v -test.timeout=15m "$FILTER" '^Test(Chat|Responses)$//^amd$'
 
   notify-failure:
     name: Notify Slack of live E2E failure

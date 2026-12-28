@@ -25,6 +25,10 @@ CASES = json.loads(
 )
 
 
+def model_test_name(entry: dict) -> str:
+    return f'amd/{entry["id"]}' if entry.get('amd') else entry['id']
+
+
 def model_verification(entry: dict) -> ModelVerificationOptions | None:
     if entry['provider'] != 'near':
         return None

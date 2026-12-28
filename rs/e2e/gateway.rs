@@ -18,6 +18,8 @@ struct ReceiptMode {
     id: String,
     signing_algo: SigningAlgo,
     ohttp: bool,
+    #[serde(default)]
+    amd: bool,
 }
 
 #[derive(Clone, Deserialize)]
@@ -75,6 +77,14 @@ struct LiveModel {
 }
 
 impl LiveModel {
+    fn test_name(&self) -> String {
+        if self.amd {
+            format!("amd/{}", self.id)
+        } else {
+            self.id.clone()
+        }
+    }
+
     fn model_verification(&self, kds_url: &str) -> ModelVerificationOptions {
         let mut options = ModelVerificationOptions::default();
         if self.amd {
@@ -283,6 +293,7 @@ fn main() -> io::Result<()> {
         };
         let selected: Vec<_> = chat
             .iter()
+            .filter(|m| !m.amd || mode.receipt.amd)
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
             .filter(|m| mode.model_key_mode.is_none() || m.ephemeral)
             .filter(|m| !mode.is_pq() || (m.provider == "near" && m.pq))
@@ -299,7 +310,7 @@ fn main() -> io::Result<()> {
             let kds_url = cases.amd_kds_url.clone();
 
             trials.push(live_test(
-                format!("chat/{}/{}", mode.receipt.id, model.id),
+                format!("chat/{}/{}", mode.receipt.id, model.test_name()),
                 move || async move {
                     integrated::verify_chat(&model, &mode, version, index == 0, &kds_url).await
                 },
@@ -315,11 +326,14 @@ fn main() -> io::Result<()> {
             };
 
             for mode in modes {
+                if model.amd && !mode.amd {
+                    continue;
+                }
                 let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
                 let model = model.clone();
                 let kds_url = cases.amd_kds_url.clone();
                 trials.push(live_test(
-                    format!("{endpoint}/{}/{}", mode.id, model.id),
+                    format!("{endpoint}/{}/{}", mode.id, model.test_name()),
                     move || async move {
                         if endpoint == "messages" {
                             messages::verify_messages(&model.id, algo, ohttp).await

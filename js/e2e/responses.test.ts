@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { InferenceClient } from '../dist/node.js';
 import {
   cases,
+  modelTestName,
   modelVerification,
   requiredEnv,
   retryReceipt,
@@ -12,8 +13,10 @@ import {
 const models = selectedModels('responses');
 
 for (const { id: model, amd } of models) {
-  for (const { id, signing_algo: signingAlgo, ohttp } of cases.receipts) {
-    test(`responses/${id}/${model}`, {
+  for (const mode of cases.receipts) {
+    if (amd && !mode.amd) continue;
+    const { id, signing_algo: signingAlgo, ohttp } = mode;
+    test(`responses/${id}/${modelTestName(model, amd)}`, {
       timeout: 180_000,
     }, async (t) => {
       const apiKey = requiredEnv('NEARAI_API_KEY');
