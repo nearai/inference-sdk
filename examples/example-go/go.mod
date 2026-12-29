@@ -5,7 +5,7 @@ go 1.27.3
 toolchain go1.27.5
 
 require (
-	github.com/anthropics/anthropic-sdk-go/v2 v2.22.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/nearai/inference-sdk/go v0.0.0
 	github.com/openai/openai-go/v3 v3.111.0
 )
