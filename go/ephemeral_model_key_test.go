@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -311,15 +312,15 @@ func TestModelReplicaVerification(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Reports        []string
-		DefaultError   string `json:"default_error"`
-		EphemeralError string `json:"ephemeral_error"`
+		Reports         []string
+		DefaultErrors   []string `json:"default_errors"`
+		EphemeralErrors []string `json:"ephemeral_errors"`
 	}
 	if err := json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
-		for mode, want := range map[string]string{"default": tc.DefaultError, "ephemeral": tc.EphemeralError} {
+		for mode, want := range map[string][]string{"default": tc.DefaultErrors, "ephemeral": tc.EphemeralErrors} {
 			t.Run(mode+"/"+strings.Join(tc.Reports, "-"), func(t *testing.T) {
 				f := newFakeCloud(t)
 				f.tee = true
@@ -335,10 +336,13 @@ func TestModelReplicaVerification(t *testing.T) {
 				if f.modelReports.Load() != 1 {
 					t.Fatalf("expected one model attestation request, got %d", f.modelReports.Load())
 				}
-				if want != "" {
-					failure := requireCode(t, err, want)
-					if failure.Retryable != (want == "quote.collateral_unavailable") {
-						t.Fatalf("%s: retryable = %t", want, failure.Retryable)
+				if len(want) > 0 {
+					var failure *Error
+					if !errors.As(err, &failure) || !slices.Contains(want, failure.Code) {
+						t.Fatalf("want one of %v, got %v", want, err)
+					}
+					if failure.Retryable != (failure.Code == "quote.collateral_unavailable") {
+						t.Fatalf("%s: retryable = %t", failure.Code, failure.Retryable)
 					}
 					return
 				}

@@ -620,10 +620,18 @@ func TestPQCandidateCollateralErrors(t *testing.T) {
 			t.Fatal("expected verification of both candidates")
 		}
 		if slices.Contains(failures, rejected) {
+			if !errors.Is(err, rejected) {
+				t.Fatalf("lost original binding failure: %v", err)
+			}
 			if requireCode(t, err, "binding.model_public_key_mismatch").Retryable {
 				t.Fatal("a binding failure must not be retryable")
 			}
-		} else if !requireCode(t, err, "quote.collateral_unavailable").Retryable {
+			continue
+		}
+		if err != unavailable {
+			t.Fatalf("expected original collateral error, got %v", err)
+		}
+		if !requireCode(t, err, "quote.collateral_unavailable").Retryable {
 			t.Fatal("collateral failures should be retryable")
 		}
 	}

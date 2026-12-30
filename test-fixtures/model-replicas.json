@@ -1,32 +1,42 @@
 [
   {
     "reports": ["valid", "debug"],
-    "default_error": "policy.debug_enabled",
-    "ephemeral_error": null
+    "default_errors": ["policy.debug_enabled"],
+    "ephemeral_errors": []
   },
   {
     "reports": ["debug", "valid"],
-    "default_error": "policy.debug_enabled",
-    "ephemeral_error": null
+    "default_errors": ["policy.debug_enabled"],
+    "ephemeral_errors": []
   },
   {
     "reports": ["valid", "unavailable"],
-    "default_error": "quote.collateral_unavailable",
-    "ephemeral_error": null
+    "default_errors": ["quote.collateral_unavailable"],
+    "ephemeral_errors": []
   },
   {
     "reports": ["unavailable", "valid"],
-    "default_error": "quote.collateral_unavailable",
-    "ephemeral_error": null
+    "default_errors": ["quote.collateral_unavailable"],
+    "ephemeral_errors": []
   },
   {
     "reports": ["debug", "debug"],
-    "default_error": "policy.debug_enabled",
-    "ephemeral_error": "policy.debug_enabled"
+    "default_errors": ["policy.debug_enabled"],
+    "ephemeral_errors": ["policy.debug_enabled"]
   },
   {
     "reports": ["unavailable", "unavailable"],
-    "default_error": "quote.collateral_unavailable",
-    "ephemeral_error": "quote.collateral_unavailable"
+    "default_errors": ["quote.collateral_unavailable"],
+    "ephemeral_errors": ["quote.collateral_unavailable"]
+  },
+  {
+    "reports": ["debug", "unavailable"],
+    "default_errors": ["policy.debug_enabled", "quote.collateral_unavailable"],
+    "ephemeral_errors": ["policy.debug_enabled", "quote.collateral_unavailable"]
+  },
+  {
+    "reports": ["unavailable", "debug"],
+    "default_errors": ["policy.debug_enabled", "quote.collateral_unavailable"],
+    "ephemeral_errors": ["policy.debug_enabled", "quote.collateral_unavailable"]
   }
 ]

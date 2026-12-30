@@ -8,6 +8,7 @@ import replicaCases from '../../test-fixtures/model-replicas.json';
 import { verifyEphemeralModelReportData } from '../src/core/attestation-model';
 import { prepareE2eeV4Request } from '../src/core/e2ee-request';
 import { InferenceClient } from '../src/core/inference-client';
+import { VerificationError } from '../src/utils/errors';
 import {
   createTestGateway,
   inferenceClientOptions,
@@ -361,13 +362,16 @@ describe.each(['default', 'ephemeral'] as const)('%s model keys', (mode) => {
       modelKeyMode: mode === 'ephemeral' ? mode : undefined,
     });
 
-    const error =
-      mode === 'ephemeral' ? scenario.ephemeral_error : scenario.default_error;
-    if (error) {
-      await expect(client.verify(model)).rejects.toMatchObject({
-        failure: { code: error },
-        retryable: error === 'quote.collateral_unavailable',
-      });
+    const errors = scenario[`${mode}_errors`];
+    if (errors.length) {
+      const error = await client.verify(model).catch((err: unknown) => err);
+      if (!(error instanceof VerificationError)) {
+        throw new Error('Expected replica verification to fail');
+      }
+      expect(errors).toContain(error.failure.code);
+      expect(error.retryable).toBe(
+        error.failure.code === 'quote.collateral_unavailable',
+      );
     } else {
       const verified = await client.verify(model);
       const valid = scenario.reports.indexOf('valid');

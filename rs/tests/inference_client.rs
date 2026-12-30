@@ -1340,19 +1340,16 @@ async fn model_replica_verification() {
     #[derive(serde::Deserialize)]
     struct Case {
         reports: Vec<String>,
-        default_error: String,
-        ephemeral_error: Option<String>,
+        default_errors: Vec<String>,
+        ephemeral_errors: Vec<String>,
     }
 
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("../../test-fixtures/model-replicas.json")).unwrap();
     for case in cases {
         for (mode, expected) in [
-            (None, Some(case.default_error.as_str())),
-            (
-                Some(ModelKeyMode::Ephemeral),
-                case.ephemeral_error.as_deref(),
-            ),
+            (None, &case.default_errors),
+            (Some(ModelKeyMode::Ephemeral), &case.ephemeral_errors),
         ] {
             let (_server, f, mut options) = setup(Fixture {
                 model_replicas: case.reports.clone(),
@@ -1366,9 +1363,13 @@ async fn model_replica_verification() {
 
             let result = client.verify("vendor/model").await;
             assert_eq!(f.model.load(Ordering::SeqCst), 1);
-            if let Some(code) = expected {
+            if !expected.is_empty() {
                 let error = result.unwrap_err();
-                assert_eq!(error.code(), code);
+                let code = error.code();
+                assert!(
+                    expected.iter().any(|c| c == code),
+                    "unexpected error: {error}"
+                );
                 assert_eq!(error.retryable(), code == "quote.collateral_unavailable");
             } else {
                 let verified = result.unwrap();

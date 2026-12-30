@@ -175,7 +175,9 @@ test('only uniform collateral failures are retryable before inference', async ()
       { model: cases[0].model },
     );
 
-  await expect(request(unavailable, unavailable)).rejects.toMatchObject({
+  const collateralFailure = request(unavailable, unavailable);
+  await expect(collateralFailure).rejects.toBe(unavailable);
+  await expect(collateralFailure).rejects.toMatchObject({
     failure: { code: 'quote.collateral_unavailable' },
     retryable: true,
   });

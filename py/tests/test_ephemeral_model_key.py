@@ -94,12 +94,13 @@ async def test_model_replica_verification(monkeypatch, mode, scenario):
             verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=verify))
         ),
     ) as client:
-        error = scenario[f'{mode}_error']
-        if error:
+        errors = scenario[f'{mode}_errors']
+        if errors:
             with pytest.raises(VerificationError) as caught:
                 await client.verify(MODEL)
-            assert caught.value.failure.code == error
-            assert caught.value.retryable == (error == 'quote.collateral_unavailable')
+            code = caught.value.failure.code
+            assert code in errors
+            assert caught.value.retryable == (code == 'quote.collateral_unavailable')
         else:
             verified = await client.verify(MODEL)
             valid = scenario['reports'].index('valid')
