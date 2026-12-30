@@ -185,6 +185,55 @@ func streamStartError(t *testing.T, s providerStream) error {
 	return s.Err()
 }
 
+func TestProviderRetriesOHTTPRelay(t *testing.T) {
+	for _, endpoint := range []string{"chat", "messages"} {
+		for _, block := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/block=%t", endpoint, block), func(t *testing.T) {
+				f := newFakeCloud(t)
+				raw, err := os.ReadFile("../test-fixtures/messages/message.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				relay := testOHTTPHandler(t, f, &messagesFixture{cloud: f, raw: raw}, false)
+				var sends atomic.Int32
+				h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path == "/ohttp" && sends.Add(1) == 1 {
+						if block {
+							w.Header().Set("X-Should-Retry", "false")
+						}
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
+					relay.ServeHTTP(w, r)
+				})
+				c, _ := fakeClient(t, h, func(o *InferenceOptions) {
+					o.OHTTP, o.MaxRetries = true, 1
+				})
+				id := "chat-1"
+				if endpoint == "messages" {
+					id = "msg_fixture"
+					_, err = c.Messages.New(t.Context(), messageParams())
+				} else {
+					_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
+				}
+				if block {
+					requireInferenceHTTPStatus(t, err, 503)
+					if sends.Load() != 1 || f.chats.Load() != 0 {
+						t.Fatal("retried a relay refusal")
+					}
+					return
+				}
+				if err != nil || sends.Load() != 2 || f.chats.Load() != 1 {
+					t.Fatalf("relay=%d inference=%d err=%v", sends.Load(), f.chats.Load(), err)
+				}
+				if _, err := c.VerifyResponse(t.Context(), id); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
 func TestInferenceRetryHTTPDecision(t *testing.T) {
 	for _, tc := range loadRetryCases(t).HTTPDecisions {
 		t.Run(fmt.Sprint(tc.Status, tc.Headers), func(t *testing.T) {

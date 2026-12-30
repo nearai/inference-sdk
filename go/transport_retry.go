@@ -30,6 +30,10 @@ type transientSendError struct {
 func (e transientSendError) Unwrap() error { return e.error }
 
 func classifySendError(err error) error {
+	var wait retryWait
+	if errors.As(err, &wait) {
+		return transientSendError{err, time.Duration(wait)}
+	}
 	var sdk *Error
 	if err == nil || errors.As(err, &sdk) {
 		return err
@@ -163,11 +167,7 @@ func (p retryPolicy) do(ctx, client context.Context, count int, send func() (*ht
 		var transient transientSendError
 		if errors.As(err, &transient) {
 			err, again, delay = transient.error, true, transient.delay
-		} else if err != nil {
-			var wait retryWait
-			again = errors.As(err, &wait)
-			delay = time.Duration(wait)
-		} else if response != nil {
+		} else if err == nil && response != nil {
 			delay, again = p.delay(response)
 		}
 		if !again || attempt >= count {
@@ -185,16 +185,22 @@ func (p retryPolicy) do(ctx, client context.Context, count int, send func() (*ht
 		if response != nil {
 			response.Body.Close()
 		}
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-client.Done():
-			timer.Stop()
-			return nil, failure("api.client_closed", nil)
-		case <-timer.C:
+		if err := waitForRetry(ctx, client, delay); err != nil {
+			return nil, err
 		}
+	}
+}
+
+func waitForRetry(ctx, client context.Context, delay time.Duration) error {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-client.Done():
+		return failure("api.client_closed", nil)
+	case <-timer.C:
+		return nil
 	}
 }
 

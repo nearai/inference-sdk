@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"time"
 
 	ant "github.com/anthropics/anthropic-sdk-go/v2"
 	aoption "github.com/anthropics/anthropic-sdk-go/v2/option"
@@ -79,6 +80,7 @@ type providerRequest struct {
 	client       *inference
 	selectTarget selectTarget
 	failure      error
+	retryAt      time.Time
 	resultID     *string
 }
 
@@ -92,12 +94,23 @@ func (c *inference) providerClient(count int, resultID *string) *http.Client {
 	return client
 }
 
-func (p *providerRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+func (p *providerRequest) beforeAttempt(ctx context.Context) error {
 	if p.failure != nil {
+		return p.failure
+	}
+	// The provider backs off on transport errors but cannot see a relay's Retry-After.
+	if delay := time.Until(p.retryAt); delay > 0 {
+		return waitForRetry(ctx, p.client.ctx, delay)
+	}
+	return nil
+}
+
+func (p *providerRequest) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := p.beforeAttempt(req.Context()); err != nil {
 		if req.Body != nil {
 			req.Body.Close()
 		}
-		return nil, p.failure
+		return nil, err
 	}
 	req = req.Clone(req.Context())
 	req.Header.Del("Api-Key")
@@ -110,7 +123,11 @@ func (p *providerRequest) RoundTrip(req *http.Request) (*http.Response, error) {
 	input.resultID = p.resultID
 	res, err := p.client.execute(input, sendOnce)
 	var transient transientSendError
-	if err != nil && req.Context().Err() == nil && !errors.As(err, &transient) {
+	if errors.As(err, &transient) {
+		if transient.delay > 0 {
+			p.retryAt = time.Now().Add(transient.delay)
+		}
+	} else if err != nil && req.Context().Err() == nil {
 		p.failure = err
 	}
 	return res, err
