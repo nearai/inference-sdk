@@ -196,6 +196,24 @@ func TestEmbeddingInvalidModesFailBeforePreflight(t *testing.T) {
 	}
 }
 
+func TestMalformedEmbeddingLeavesIDAvailable(t *testing.T) {
+	cloud := newFakeCloud(t)
+	client := batchClient(t, cloud, embeddingsEndpoint, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if cloud.chats.Load() == 1 {
+			io.WriteString(w, `{"id":"batch-1","data":[{"embedding":[1,2]},null]}`)
+			return
+		}
+		io.WriteString(w, `{"id":"batch-1","data":[{"embedding":[1,2]}]}`)
+	}, nil)
+	_, err := client.Embeddings.New(t.Context(), embeddingParams())
+	requireCode(t, err, "api.invalid_response")
+	result, err := client.Embeddings.New(t.Context(), embeddingParams())
+	if err != nil || result.ID != "batch-1" || cloud.chats.Load() != 2 {
+		t.Fatalf("corrected response: %v, %v, requests=%d", result, err, cloud.chats.Load())
+	}
+}
+
 func TestEmbeddingRequiresNonemptyJSONList(t *testing.T) {
 	for _, tc := range []struct{ media, body string }{
 		{"application/json", ""},

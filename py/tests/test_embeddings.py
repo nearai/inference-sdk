@@ -319,6 +319,25 @@ async def test_rejects_malformed_embedding_responses(monkeypatch, encrypted, res
     assert len(gateway.completion_requests) == 1
 
 
+async def test_malformed_embedding_leaves_id_available(monkeypatch):
+    gateway = Gateway()
+
+    def respond(request):
+        payload = embedding_list()
+        if len(gateway.completion_requests) == 1:
+            payload['data'].append(None)
+        return httpx.Response(200, json={**payload, 'id': ID})
+
+    install(monkeypatch, gateway, respond)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(Exception) as raised:
+            await client.embeddings.create(model=MODEL, input='hello')
+        assert sdk.get_sdk_error(raised.value).failure.code == 'api.invalid_response'
+        result = await client.embeddings.create(model=MODEL, input='hello')
+        assert result.id == ID
+    assert len(gateway.completion_requests) == 2
+
+
 @pytest.mark.parametrize('cancel', [False, True], ids=['timeout', 'cancel'])
 async def test_interrupted_embedding_closes_source_without_replay(monkeypatch, cancel):
     gateway = Gateway()

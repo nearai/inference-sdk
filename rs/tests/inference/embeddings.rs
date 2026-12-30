@@ -65,6 +65,27 @@ async fn embeddings_reject_invalid_responses() {
 }
 
 #[tokio::test]
+async fn malformed_embedding_leaves_id_available() {
+    let (server, _, mut options) = setup(Fixture::default()).await;
+    options.e2ee = false;
+    Mock::given(path("/v1/embeddings"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id": "emb-test", "data": [{"embedding": [1, 2]}, null]
+        })))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let client = InferenceClient::with_options(options).unwrap();
+    let params = json!({"model":"vendor/model","input":[[1,2]]});
+    let err = client.create_embedding(params.clone()).await.unwrap_err();
+    assert_eq!(err.code(), "api.invalid_response");
+    let result = client.create_embedding(params).await.unwrap();
+    assert_eq!(result["id"], "emb-test");
+}
+
+#[tokio::test]
 async fn embeddings_support_plain_lists_and_v4_model_receipts() {
     for encrypted in [true, false] {
         let (_server, fixture, mut options) = setup(Fixture::default()).await;

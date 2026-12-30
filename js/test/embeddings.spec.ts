@@ -5,6 +5,7 @@ import {
   createEmbedding,
   createResponseReceipt,
   type EmbeddingCreateParams,
+  getSdkError,
   InferenceClient,
   verifyDeployment,
   verifyResponse,
@@ -154,6 +155,25 @@ test.each(['/v1/embeddings', '/v1/images/generations'] as const)(
     });
   },
 );
+
+test('a malformed second embedding leaves the ID available for a corrected response', async () => {
+  const gateway = createTestGateway();
+  let attempts = 0;
+  mockBatch(gateway, () => {
+    const data = ++attempts === 1 ? [...list.data, null] : list.data;
+    return jsonResponse({ ...list, id, data });
+  });
+  const client = new InferenceClient({
+    ...inferenceClientOptions(gateway),
+    e2ee: false,
+  });
+  const send = () => client.embeddings.create({ model, input: 'hello' });
+  await expect(send().catch(getSdkError)).resolves.toMatchObject({
+    failure: { code: 'api.invalid_response' },
+  });
+  expect((await send()).id).toBe(id);
+  expect(attempts).toBe(2);
+});
 
 test('standalone float embeddings verify the Gateway receipt from the successful retry', async () => {
   const gateway = createTestGateway({ attestationSupported: false });
