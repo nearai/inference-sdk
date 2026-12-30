@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"strings"
@@ -136,6 +137,51 @@ func TestModelIntelQuoteForCollateral(t *testing.T) {
 	}
 	if _, err := ParseModelCollateralParams(t.Context(), report); err == nil {
 		t.Fatal("expected manager lookup to fail")
+	}
+}
+
+func TestIntelCollateralFromPCCSVerifiesSignedQuote(t *testing.T) {
+	raw, err := os.ReadFile("internal/dcap/testdata/tdx_quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	quote, err := dcap.ParseQuoteContext(t.Context(), raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Serve the original signed PCS documents under a custom proxy prefix.
+	sample := localIntelCollateral(t, url.PathEscape)
+	responses := map[string]IntelPCSResponse{
+		"/proxy/sgx/certification/v4/pckcrl?ca=platform&encoding=der": sample.PCKCRL,
+		"/proxy/sgx/certification/v4/rootcacrl":                       {Body: sample.RootCACRL},
+		"/proxy/tdx/certification/v4/tcb?fmspc=B0C06F000000":          sample.TCBInfo,
+		"/proxy/tdx/certification/v4/qe/identity?update=standard":     sample.QEIdentity,
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		response, ok := responses[r.URL.RequestURI()]
+		if !ok || r.Method != http.MethodGet {
+			t.Errorf("unexpected PCCS request: %s %s", r.Method, r.URL)
+			http.NotFound(w, r)
+			return
+		}
+		for name, values := range response.Headers {
+			w.Header()[name] = values
+		}
+		w.Write(response.Body)
+	}))
+	defer server.Close()
+
+	collateral, err := dcap.GetCollateral(t.Context(), server.URL+"/proxy/tdx/certification/v4/", quote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := dcap.VerifyContext(t.Context(), raw, collateral, 1751328000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != "UpToDate" {
+		t.Fatalf("unexpected TCB status: %s", report.Status)
 	}
 }
 

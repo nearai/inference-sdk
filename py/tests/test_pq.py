@@ -73,11 +73,24 @@ def test_delayed_pq_stream_id(first):
         _check_stream_id(current, {}, {'id': 'b'}, event=False)
 
 
+def replay_pq_request(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from nearai_inference_sdk.core import pq_e2ee_v4 as pq
+
+    # Use the original encapsulation and request ID for the shared encrypted response.
+    secret = bytes.fromhex(case['secret'])
+    enc = bytes.fromhex(case['enc'])
+    monkeypatch.setattr(pq._XWing, 'encap', lambda *args: (secret, enc))
+    request_id = bytes.fromhex(case['request_frame'])[9:25]
+    monkeypatch.setattr(
+        pq, 'os', SimpleNamespace(urandom=lambda n: request_id if n == 16 else bytes(n))
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('terminal', ['done', 'errorDone', 'errorOnly', None])
 async def test_pq_stream_control_records(monkeypatch, terminal):
-    from types import SimpleNamespace
-
     from nearai_inference_sdk.core import pq_e2ee_v4 as pq
 
     records = json.loads(CASES.with_name('pq-sse.json').read_text())
@@ -85,16 +98,7 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
     algorithm = case['algorithm']
     model = case['model']
     registered = []
-
-    # Replay the encrypted stream with its original encapsulation and request ID.
-    def raw(key):
-        return bytes.fromhex(case[key])
-
-    monkeypatch.setattr(pq._XWing, 'encap', lambda *args: (raw('secret'), raw('enc')))
-    request_id = raw('request_frame')[9:25]
-    monkeypatch.setattr(
-        pq, 'os', SimpleNamespace(urandom=lambda n: request_id if n == 16 else bytes(n))
-    )
+    replay_pq_request(monkeypatch, case)
 
     keepalive = records['keepalive']
     stream = case['response'].removesuffix(records['done'])
@@ -130,8 +134,8 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
     async def verify(report, challenge):
         return sha512(
             f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
-            + raw('public_key')
-            + raw('signing_key')
+            + bytes.fromhex(case['public_key'])
+            + bytes.fromhex(case['signing_key'])
             + len(model.encode()).to_bytes(4, 'big')
             + model.encode()
             + b'\0'
@@ -1495,7 +1499,7 @@ async def test_duplicate_stream_id_reservations():
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
 )
-async def test_standalone_v4_keys(case):
+async def test_standalone_v4_keys(monkeypatch, case):
     key = E2eeModelKey(
         signing_algo=case['algorithm'],
         public_key=case['signing_key'],
@@ -1513,6 +1517,20 @@ async def test_standalone_v4_keys(case):
     assert prepared.request.headers['x-model-pub-key'] == case['pin']
     assert prepared.request.headers['x-key-mode'] == 'ephemeral'
     assert 'x-client-pub-key' not in prepared.request.headers
+
+    with monkeypatch.context() as replay:
+        replay_pq_request(replay, case)
+        original = await prepare_e2ee_chat_request(request, key)
+    response = await original.decrypt_response(
+        httpx.Response(200, content=case['response'])
+    )
+    body = await response.aread()
+    if case['stream']:
+        event, done = body.decode().strip().split('\n\n')
+        assert json.loads(event.removeprefix('data: ')) == {'id': 'r.1', 'delta': '金'}
+        assert done == 'data: [DONE]'
+    else:
+        assert json.loads(body) == {'id': 'r.1', 'result': 'ok'}
 
     failure = httpx.Response(409)
     assert await prepared.decrypt_response(failure) is failure

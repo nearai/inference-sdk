@@ -1,9 +1,15 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { gcm } from '@noble/ciphers/aes';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
-import { AEAD_AES_256_GCM, CipherSuite, KDF_HKDF_SHA256 } from 'hpke';
+import {
+  AEAD_AES_256_GCM,
+  CipherSuite,
+  KDF_HKDF_SHA256,
+  type RecipientContext,
+} from 'hpke';
 import {
   ApiError,
   AttestationClient,
@@ -21,7 +27,13 @@ import {
   decodeCompletionSignature,
   decodeGatewayAttestationReport,
 } from '../src/boundaries/cloud-api';
-import { decodeE2eeV4RequestFrame } from '../src/core/e2ee-v4';
+import {
+  decodeE2eeV4RequestFrame,
+  E2EE_V4_FRAME_KIND_RESPONSE,
+  E2EE_V4_FRAME_KIND_STREAM_END,
+  E2EE_V4_FRAME_KIND_STREAM_EVENT,
+  E2EE_V4_RESPONSE_DOMAIN,
+} from '../src/core/e2ee-v4';
 import {
   checkPQStreamId,
   exchange,
@@ -34,6 +46,7 @@ import {
   verifyPQModelBinding,
 } from '../src/core/pq-model';
 import { retryInference } from '../src/core/retry';
+import { getSseRecordData, takeCompleteSseRecords } from '../src/utils/sse';
 import {
   appCompose,
   createModelAttestation,
@@ -357,7 +370,54 @@ for (const v of JSON.parse(
       body: raw,
     });
 
-  test(`standalone v4 prepares an interoperable ${v.algorithm} request`, async () => {
+  async function responseSealer(
+    recipient: RecipientContext,
+    requestNonce: Uint8Array,
+  ) {
+    // Seal the shared response frames for this request using the model's HPKE context.
+    const pin = hexToBytes(v.pin);
+    const salt = hexToBytes(v.salt);
+    const infoFor = (label: string) =>
+      Buffer.concat([
+        Buffer.from(label),
+        Uint8Array.of(0, pin[0]),
+        requestNonce,
+        salt,
+      ]);
+    const key = await recipient.Export(
+      infoFor('nearai-e2ee-response-key-v4'),
+      32,
+    );
+    const baseNonce = await recipient.Export(
+      infoFor('nearai-e2ee-response-nonce-v4'),
+      12,
+    );
+    return (kind: number, seq: number) => {
+      const nonce = Buffer.from(baseNonce);
+      nonce.writeBigUInt64BE(nonce.readBigUInt64BE(4) ^ BigInt(seq), 4);
+      const counter = Buffer.alloc(8);
+      counter.writeBigUInt64BE(BigInt(seq));
+      const aad = Buffer.concat([
+        Buffer.from(E2EE_V4_RESPONSE_DOMAIN),
+        pin,
+        Uint8Array.of(0),
+        requestNonce,
+        Uint8Array.of(0),
+        salt,
+        Uint8Array.of(0),
+        Buffer.from(v.path),
+        Uint8Array.of(0, Number(v.stream), 0, kind, 0),
+        counter,
+        Uint8Array.of(Number(kind !== E2EE_V4_FRAME_KIND_STREAM_EVENT)),
+      ]);
+      const ciphertext = gcm(key, nonce, aad).encrypt(
+        hexToBytes(v.frames[seq].frame),
+      );
+      return bytesToHex(salt) + bytesToHex(ciphertext);
+    };
+  }
+
+  test(`standalone v4 round-trips a ${v.algorithm} response`, async () => {
     const prepared = await prepareE2eeChatRequest({
       request: request(),
       modelKey,
@@ -390,6 +450,34 @@ for (const v of JSON.parse(
     );
     expect(frame.requestNonce).toEqual(prepared.requestNonce);
     expect(new TextDecoder().decode(frame.innerJsonBytes)).toBe(raw);
+
+    const seal = await responseSealer(recipient, frame.requestNonce);
+    if (v.stream) {
+      const event = {
+        encrypted_event: seal(E2EE_V4_FRAME_KIND_STREAM_EVENT, 0),
+      };
+      const end = { encrypted_end: seal(E2EE_V4_FRAME_KIND_STREAM_END, 1) };
+      const wire = `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(end)}\n\n`;
+      const truncated = await prepared.decryptResponse(new Response(wire));
+      await expect(truncated.text()).rejects.toMatchObject({
+        failure: { code: 'e2ee.decryption_failed' },
+      });
+      const response = await prepared.decryptResponse(
+        new Response(`${wire}data: [DONE]\n\n`),
+      );
+      const { records } = takeCompleteSseRecords(await response.text(), true);
+      const data = records.map(({ value }) => getSseRecordData(value));
+      expect(data).toHaveLength(2);
+      expect(JSON.parse(data[0] ?? '')).toEqual({ id: 'r.1', delta: '金' });
+      expect(data[1]).toBe('[DONE]');
+    } else {
+      const response = await prepared.decryptResponse(
+        Response.json({
+          encrypted_response: seal(E2EE_V4_FRAME_KIND_RESPONSE, 0),
+        }),
+      );
+      expect(await response.json()).toEqual({ id: 'r.1', result: 'ok' });
+    }
 
     const error = new Response(null, { status: 409 });
     await expect(prepared.decryptResponse(error)).resolves.toBe(error);

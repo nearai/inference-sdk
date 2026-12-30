@@ -3,7 +3,10 @@ package nearai
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha512"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -501,10 +504,12 @@ func testInterruptedReceipt(t *testing.T, record pqRecord, evidence VerifiedAtte
 }
 
 type pqKeyCase struct {
-	Model, Pin string
-	Algorithm  string
-	PublicKey  string `json:"public_key"`
-	SigningKey string `json:"signing_key"`
+	Model, Pin, Path, Salt string
+	Stream                 bool
+	Frames                 []struct{ Frame string }
+	Algorithm              string
+	PublicKey              string `json:"public_key"`
+	SigningKey             string `json:"signing_key"`
 }
 
 func pqKeyCases(t *testing.T) []pqKeyCase {
@@ -1160,6 +1165,97 @@ func TestModelBodyConcurrentClose(t *testing.T) {
 	wg.Wait()
 	if calls.Load() != 1 {
 		t.Fatal("wire closed more than once")
+	}
+}
+
+// Seal the shared response frames for the current request.
+func pqResponseFrame(t *testing.T, x *pqExchange, tc pqKeyCase, kind byte, seq uint64) string {
+	t.Helper()
+	salt, err := hex.DecodeString(tc.Salt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	suffix := string([]byte{0, x.pin[0]}) + string(x.id[:]) + string(salt)
+	key, err := x.sender.Export("nearai-e2ee-response-key-v4"+suffix, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := x.sender.Export("nearai-e2ee-response-nonce-v4"+suffix, 12)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary.BigEndian.PutUint64(nonce[4:], binary.BigEndian.Uint64(nonce[4:])^seq)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	frame, err := hex.DecodeString(tc.Frames[seq].Frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aad := bytes.Join([][]byte{
+		append([]byte(e2eeV4ResponseDomain), x.pin...), x.id[:], salt, []byte(tc.Path),
+		{pqFlag(tc.Stream)}, {kind}, binary.BigEndian.AppendUint64(nil, seq),
+	}, []byte{0})
+	aad = append(aad, pqFlag(kind != e2eeV4FrameKindStreamEvent))
+	return hex.EncodeToString(aead.Seal(salt, nonce, frame, aad))
+}
+
+func TestStandalonePQResponseRoundTrip(t *testing.T) {
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			body := fixtureJSON(t, map[string]any{"model": tc.Model, "stream": tc.Stream})
+			request := httptest.NewRequest(http.MethodPost, tc.Path, bytes.NewReader(body))
+			prepared, err := PrepareE2EEChatRequest(request, E2EEModelKeys{
+				E2EEModelKey:        E2EEModelKey{SigningAlgo: SigningAlgo(tc.Algorithm), PublicKey: tc.SigningKey},
+				EncryptionPublicKey: tc.PublicKey,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if tc.Stream {
+				event := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindStreamEvent, 0)
+				end := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindStreamEnd, 1)
+				wire := "data: " + string(fixtureJSON(t, map[string]string{"encrypted_event": event})) + "\n\n" +
+					"data: " + string(fixtureJSON(t, map[string]string{"encrypted_end": end})) + "\n\n"
+				read := func(body string) ([]byte, error) {
+					stream := prepared.DecryptSSE(io.NopCloser(strings.NewReader(body)))
+					defer stream.Close()
+					return io.ReadAll(stream)
+				}
+				_, err = read(wire)
+				requireCode(t, err, "e2ee.decryption_failed")
+				got, err := read(wire + "data: [DONE]\n\n")
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, rest, _ := bytes.Cut(got, []byte("\n\n"))
+				if string(rest) != "data: [DONE]\n\n" {
+					t.Fatalf("unexpected stream ending: %s", rest)
+				}
+				data, _ := sseData(first)
+				var chunk struct{ ID, Delta string }
+				if json.Unmarshal([]byte(data), &chunk) != nil || chunk.ID != "r.1" || chunk.Delta != "金" {
+					t.Fatalf("unexpected stream: %s", got)
+				}
+			} else {
+				response := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindResponse, 0)
+				got, err := prepared.DecryptJSON(fixtureJSON(t, map[string]string{"encrypted_response": response}))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var value struct{ ID, Result string }
+				if json.Unmarshal(got, &value) != nil || value.ID != "r.1" || value.Result != "ok" {
+					t.Fatalf("unexpected response: %s", got)
+				}
+			}
+		})
 	}
 }
 

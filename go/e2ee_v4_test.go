@@ -274,9 +274,11 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 			var jsonSalt [16]byte
 			_, _ = rand.Read(jsonSalt[:])
 			innerResp := map[string]any{
-				"id":     "chatcmpl-real",
-				"object": "chat.completion",
-				"model":  "test-model",
+				"id":      "chatcmpl-real",
+				"object":  "chat.completion",
+				"model":   "test-model",
+				"created": json.Number("123"),
+				"usage":   map[string]any{"total_tokens": json.Number("5")},
 				"choices": []any{
 					map[string]any{"index": json.Number("0"), "message": map[string]any{"role": "assistant", "content": "ok"}},
 				},
@@ -289,6 +291,9 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 			wireJSON, _ := json.Marshal(map[string]any{
 				"id":                 "chatcmpl-real",
 				"model":              "outer-model-override",
+				"created":            999,
+				"usage":              map[string]any{"total_tokens": 999},
+				"service_tier":       nil,
 				"encrypted_response": encResp,
 			})
 			plainJSON, err := preparedJSON.DecryptJSON(wireJSON)
@@ -296,7 +301,7 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 				t.Fatalf("DecryptJSON: %v", err)
 			}
 			plainObj, _ := decodeObject(plainJSON)
-			if plainObj["id"] != "chatcmpl-real" || plainObj["model"] != "test-model" {
+			if !reflect.DeepEqual(plainObj, innerResp) {
 				t.Fatalf("outer metadata leaked into decrypted JSON: %v", plainObj)
 			}
 			// Omitted outer id also succeeds.
@@ -313,12 +318,13 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 				{"encrypted_response": encResp, "error": map[string]any{"message": "forged"}},
 				{"id": "chatcmpl-real"},
 				{"id": "tampered-outer", "encrypted_response": encResp},
+				{"id": "", "encrypted_response": encResp},
+				{"created": "yesterday", "encrypted_response": encResp},
+				{"usage": []any{}, "encrypted_response": encResp},
 				{"untrusted_extra": "evil", "encrypted_response": encResp},
 			} {
-				b, _ := json.Marshal(bad)
-				if _, err := preparedJSON.DecryptJSON(b); err == nil {
-					t.Fatalf("expected malicious JSON %v to fail", bad)
-				}
+				_, err := preparedJSON.DecryptJSON(fixtureJSON(t, bad))
+				requireCode(t, err, "e2ee.decryption_failed")
 			}
 
 			// 4. Streaming SSE round-trip + malicious SSE + authenticated encrypted_abort
@@ -382,6 +388,7 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 			splicedEnd, _ := encryptV4Blob(map[string]any{"chunk_count": 1}, suite.SigningAlgo, sseReplyPub, sseSecret, sseNonce, otherSalt, "/v1/chat/completions", true, e2eeV4FrameKindStreamEnd, 1, true)
 
 			for _, badSSE := range []string{
+				`data: {"encrypted_event":"` + ev0 + `","encrypted_end":"` + end1 + `"}` + "\n\n" + `data: {"encrypted_end":"` + end1 + `"}` + "\n\ndata: [DONE]\n\n",
 				`data: {"encrypted_event":"` + ev0 + `"}` + "\n\ndata: [DONE]\n\n",
 				`data: {"encrypted_event":"` + ev0 + `"}` + "\n\n",
 				`data: {"encrypted_event":"` + ev0 + `"}` + "\n\n" + `data: {"encrypted_end":"` + end1 + `"}` + "\n\n",
@@ -395,9 +402,8 @@ func TestE2EEV4SharedVectorsAndRoundTrip(t *testing.T) {
 				`data: {"encrypted_event":"` + ev0 + `"}` + "\n\n" + `data: {"encrypted_end":"` + splicedEnd + `"}` + "\n\ndata: [DONE]\n\n",
 				`data: {"encrypted_event":"` + ev0 + `"}` + "\n\n" + `data: {"encrypted_end":"` + end1 + `"}` + "\n\ndata: [DONE]\n\ntrailing garbage",
 			} {
-				if _, err := io.ReadAll(preparedSSE.DecryptSSE(io.NopCloser(strings.NewReader(badSSE)))); err == nil {
-					t.Fatalf("expected malicious SSE to fail: %q", badSSE)
-				}
+				_, err := io.ReadAll(preparedSSE.DecryptSSE(io.NopCloser(strings.NewReader(badSSE))))
+				requireCode(t, err, "e2ee.decryption_failed")
 			}
 
 			// Authenticated encrypted_abort returns structured Error{Code: "api.stream_aborted"}

@@ -1256,6 +1256,9 @@ mod tests {
                     json!({
                         "id": "chatcmpl-real",
                         "model": "outer-model-override",
+                        "created": 999,
+                        "usage": {"total_tokens": 999},
+                        "service_tier": null,
                         "encrypted_response": enc_resp
                     })
                     .to_string()
@@ -1283,9 +1286,15 @@ mod tests {
                 json!({"encrypted_response": enc_resp, "error": {"message": "forged"}}),
                 json!({"id": "chatcmpl-real"}),
                 json!({"id": "tampered-outer", "encrypted_response": enc_resp}),
+                json!({"id": "", "encrypted_response": enc_resp}),
+                json!({"created": "yesterday", "encrypted_response": enc_resp}),
+                json!({"usage": [], "encrypted_response": enc_resp}),
                 json!({"untrusted_extra": "evil", "encrypted_response": enc_resp}),
             ] {
-                assert!(prepared.decrypt_json(bad.to_string().as_bytes()).is_err());
+                let err = prepared
+                    .decrypt_json(bad.to_string().as_bytes())
+                    .unwrap_err();
+                assert_eq!(err.code(), "e2ee.decryption_failed");
             }
 
             // 2. Streaming SSE round-trip + malicious SSE + authenticated encrypted_abort
@@ -1388,7 +1397,7 @@ mod tests {
             assert!(combined.contains("data: [DONE]"));
 
             // Malicious SSE cases must fail with e2ee.decryption_failed.
-            for case in 0..12 {
+            for case in 0..13 {
                 let (p_bad, pk, sec, n) = make_sse_prepared();
                 let mut slt = [0u8; 16];
                 OsRng.fill_bytes(&mut slt);
@@ -1494,6 +1503,11 @@ mod tests {
                     10 => format!(
                         "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
                         json!({"encrypted_event": e0, "untrusted_extra": 1}),
+                        json!({"encrypted_end": ok_end})
+                    ),
+                    11 => format!(
+                        "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                        json!({"encrypted_event": e0, "encrypted_end": ok_end}),
                         json!({"encrypted_end": ok_end})
                     ),
                     _ => {

@@ -689,8 +689,83 @@ mod tests {
         }
     }
 
+    fn check_response(
+        receiver: &hpke::aead::AeadCtxR<AesGcm256, HkdfSha256, XWing>,
+        pending: Pending,
+    ) {
+        let ctx = &pending.receipt;
+        let suite = ctx.keys.profile.suite();
+        let salt = [0x54; 16];
+        let info = |label: &[u8]| [label, &[suite], &ctx.id, &salt].concat();
+        let mut key = [0; 32];
+        let mut nonce = [0; 12];
+        receiver
+            .export(&info(b"nearai-e2ee-response-key-v4\0"), &mut key)
+            .unwrap();
+        receiver
+            .export(&info(b"nearai-e2ee-response-nonce-v4\0"), &mut nonce)
+            .unwrap();
+        let seal = |kind, seq: u64, body: Value| {
+            let mut iv = nonce;
+            for (dst, byte) in iv[4..].iter_mut().zip(seq.to_be_bytes()) {
+                *dst ^= byte;
+            }
+            let aad = v4::response_aad(
+                suite,
+                &ctx.keys.digest,
+                &ctx.id,
+                &salt,
+                ctx.path,
+                ctx.stream,
+                kind,
+                seq,
+                kind != v4::FRAME_KIND_STREAM_EVENT,
+            );
+            let frame = v4::encode_response_frame(body.to_string().as_bytes()).unwrap();
+            let sealed = Aes256Gcm::new((&key).into())
+                .encrypt(
+                    &iv.into(),
+                    Payload {
+                        msg: &frame,
+                        aad: &aad,
+                    },
+                )
+                .unwrap();
+            hex::encode([salt.as_slice(), &sealed].concat())
+        };
+
+        let (wire, check) = if ctx.stream {
+            let payload = json!({"id":"r.1","delta":"金"});
+            let event = seal(v4::FRAME_KIND_STREAM_EVENT, 0, payload.clone());
+            let end = seal(v4::FRAME_KIND_STREAM_END, 1, json!({"chunk_count":1}));
+            let wire = format!(
+                "data: {}\n\ndata: {}\n\n",
+                json!({"encrypted_event": event}),
+                json!({"encrypted_end": end})
+            );
+            let mut stream = pending.into_stream().unwrap();
+            assert_eq!(stream.push(wire.as_bytes()).unwrap(), [payload]);
+            let done = "data: [DONE]\n\n";
+            assert!(stream.push(done.as_bytes()).unwrap().is_empty());
+            (wire + done, stream.finish().unwrap())
+        } else {
+            let payload = json!({"id":"r.1","result":"ok"});
+            let sealed = seal(v4::FRAME_KIND_RESPONSE, 0, payload.clone());
+            let wire = json!({"encrypted_response":sealed}).to_string();
+            let (value, _, check) = pending.open_json(wire.as_bytes()).unwrap();
+            assert_eq!(value, payload);
+            (wire, check)
+        };
+        let record = check.record("r.1".into());
+        let transcript: Vec<Value> = serde_json::from_str(&record.text).unwrap();
+        assert_eq!(
+            transcript.last().unwrap(),
+            &hex::encode(Sha512::digest(wire.as_bytes()))
+        );
+    }
+
     #[test]
-    fn request_round_trip_and_truncated_response() {
+    fn request_response_round_trip_and_truncation() {
         for profile in [Profile::MlDsa65, Profile::MlDsa87] {
             let (secret, public) = XWing::gen_keypair();
             let keys = ModelKeys {
@@ -713,7 +788,7 @@ mod tests {
                 );
                 *request.body_mut() = Some(body.clone().into());
 
-                let original = request.try_clone();
+                let original = request.try_clone().unwrap();
                 let (request, pending) = keys.prepare(request).unwrap();
                 let raw = request.body().unwrap().as_bytes().unwrap();
                 let outer: Value = serde_json::from_slice(raw).unwrap();
@@ -740,8 +815,6 @@ mod tests {
                         serde_json::from_str(include_str!("../../../test-fixtures/pq-sse.json"))
                             .unwrap();
                     let record = |name: &str| records[name].as_str().unwrap().as_bytes();
-                    let original = original.unwrap();
-
                     for name in ["errorDone", "errorOnly"] {
                         let (_, check) = keys.prepare(original.try_clone().unwrap()).unwrap();
                         let mut alternate = check.into_stream().unwrap();
@@ -751,12 +824,15 @@ mod tests {
                         assert!(alternate.finish().is_err());
                     }
 
-                    let mut stream = pending.into_stream().unwrap();
+                    let (_, truncated) = keys.prepare(original).unwrap();
+                    let mut stream = truncated.into_stream().unwrap();
                     assert!(stream.push(record("done")).is_err());
                     assert!(stream.finish().is_err());
                 } else {
-                    assert!(pending.open_json(b"{}").is_err());
+                    let (_, truncated) = keys.prepare(original).unwrap();
+                    assert!(truncated.open_json(b"{}").is_err());
                 }
+                check_response(&receiver, pending);
             }
         }
     }
