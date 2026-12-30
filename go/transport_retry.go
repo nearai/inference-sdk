@@ -50,7 +50,10 @@ func classifySendError(err error) error {
 	return err
 }
 
-const retryBackoff time.Duration = -1
+const (
+	retryBackoff  time.Duration = -1
+	maxRetryDelay               = 2 * time.Minute
+)
 
 type retryWait time.Duration
 
@@ -112,7 +115,7 @@ func (p retryPolicy) responseDelay(r *http.Response) (time.Duration, bool) {
 			if name == "retry-after" {
 				if when, err := http.ParseTime(raw); err == nil {
 					d := max(0, time.Until(when))
-					return d, p.verification || d <= 2*time.Minute
+					return d, p.verification || d <= maxRetryDelay
 				}
 			}
 			continue
@@ -124,7 +127,7 @@ func (p retryPolicy) responseDelay(r *http.Response) (time.Duration, bool) {
 		if name == "retry-after-ms" {
 			unit = time.Millisecond
 		}
-		if value >= float64(math.MaxInt64)/float64(unit) || (!p.verification && value > float64(2*time.Minute/unit)) {
+		if value >= float64(math.MaxInt64)/float64(unit) || (!p.verification && value > float64(maxRetryDelay/unit)) {
 			return 0, false
 		}
 		return time.Duration(value * float64(unit)), true

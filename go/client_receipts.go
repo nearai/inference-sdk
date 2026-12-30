@@ -140,7 +140,12 @@ func waitForReceipt(ctx, lifetime context.Context, ready <-chan struct{}) error 
 }
 
 func (r *responseRecord) check(lifetime context.Context, id string, p *pendingResponse) {
-	ctx, cancel := context.WithTimeout(lifetime, 2*time.Minute)
+	// The shared lookup must allow the HTTP requests as well as both server-directed waits.
+	timeout := defaultRequestTimeout
+	if r.original.EndpointPath != "" {
+		timeout += pqSignatureRetries * (defaultRequestTimeout + maxRetryDelay)
+	}
+	ctx, cancel := context.WithTimeout(lifetime, timeout)
 	defer cancel()
 	var value VerifiedCompletionResult
 	sig, err := r.fetchSignature(ctx, r.binding.api, id, r.binding.algo)

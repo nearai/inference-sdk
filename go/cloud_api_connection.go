@@ -36,6 +36,11 @@ type ClientOptions struct {
 	HTTPClient *http.Client
 }
 
+const (
+	defaultRequestTimeout = 2 * time.Minute
+	pqSignatureRetries    = 2
+)
+
 // cloudAPI holds an immutable connection configuration. Verified sessions
 // replace the transport on a copy.
 type cloudAPI struct {
@@ -100,7 +105,7 @@ func newCloudAPI(o ClientOptions) (*cloudAPI, error) {
 		h.Set("Authorization", "Bearer "+o.APIKey)
 		h.Del("Api-Key")
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := &http.Client{Timeout: defaultRequestTimeout}
 	if o.HTTPClient != nil {
 		*client = *o.HTTPClient
 	}
@@ -207,7 +212,7 @@ func (c *cloudAPI) getWithPolicy(ctx context.Context, policy retryPolicy, path s
 	}
 	retries, limit := requestRetries(ctx, c.maxRetries), int64(16<<20)
 	if policy.pqModelReceipt {
-		retries, limit = 2, 8<<20
+		retries, limit = pqSignatureRetries, 8<<20
 	}
 	res, data, err := policy.buffered(c.http, req, retries, limit)
 	if err != nil {

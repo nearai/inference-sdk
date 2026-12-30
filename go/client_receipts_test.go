@@ -15,6 +15,38 @@ import (
 	"time"
 )
 
+func TestPQReceiptRetryAfterBudget(t *testing.T) {
+	for _, tc := range []struct {
+		delay string
+		want  int
+	}{{"120", 3}, {"121", 1}} {
+		t.Run(tc.delay, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				api, err := newCloudAPI(ClientOptions{HTTPClient: &http.Client{Transport: cloudTestTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					time.Sleep(100 * time.Millisecond)
+					return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {tc.delay}}, Body: http.NoBody}, nil
+				})}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				record := &responseRecord{
+					responseCapture: &responseCapture{original: ModelResponseContext{EndpointPath: "/v1/chat/completions"}},
+					binding:         &receiptBinding{api: api, algo: MLDSA65},
+				}
+				start := time.Now()
+				_, err = record.verify(t.Context(), "r.1", t.Context())
+				requireCode(t, err, "api.completion_signature_unavailable")
+				wait := time.Duration(tc.want-1) * 120 * time.Second
+				if calls != tc.want || time.Since(start) != wait+time.Duration(tc.want)*100*time.Millisecond {
+					t.Fatalf("sent %d requests in %v", calls, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
 func TestVerificationReleasesCapturedBodies(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
