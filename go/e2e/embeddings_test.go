@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -34,13 +35,22 @@ func TestEmbeddings(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if len(result.Data) != 2 || result.ID == "" {
-					t.Fatal("expected two embeddings and a receipt ID")
-				}
-				for _, item := range result.Data {
+				indices := make([]int64, len(result.Data))
+				for i, item := range result.Data {
+					if !item.JSON.Index.Valid() {
+						t.Fatal("missing embedding index")
+					}
+					indices[i] = item.Index
 					if len(item.Embedding) == 0 {
 						t.Fatal("empty embedding")
 					}
+				}
+				slices.Sort(indices)
+				if !slices.Equal(indices, []int64{0, 1}) {
+					t.Fatalf("embedding indices = %v, want [0 1]", indices)
+				}
+				if result.ID == "" {
+					t.Fatal("missing receipt ID")
 				}
 				if err := retryReceipt(ctx, func() error {
 					receipt, err := client.VerifyResponse(ctx, result.ID)

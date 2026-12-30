@@ -28,7 +28,7 @@ async def test_embeddings(
         ) as client,
     ):
         result = await client.embeddings.create(model=model, input=['hello', 'world'])
-        assert len(result.data) == 2
+        assert sorted(item.index for item in result.data) == [0, 1]
         assert all(item.embedding for item in result.data)
         assert result.id
         receipt = await retry_receipt(lambda: client.verify_response(result.id))
