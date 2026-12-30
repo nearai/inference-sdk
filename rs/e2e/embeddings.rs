@@ -18,11 +18,14 @@ pub(super) async fn verify(model: &str, mode: &EmbeddingMode) -> Result<(), Box<
         }))
         .await?;
     let data = result["data"].as_array().ok_or("missing embeddings")?;
-    assert_eq!(data.len(), 2);
+    let mut indices = Vec::with_capacity(data.len());
     for item in data {
+        indices.push(item["index"].as_u64().ok_or("missing embedding index")?);
         let vector = item["embedding"].as_array().ok_or("missing vector")?;
         assert!(!vector.is_empty());
     }
+    indices.sort_unstable();
+    assert_eq!(indices, [0, 1]);
     let id = result["id"].as_str().ok_or("missing receipt ID")?;
     assert!(!id.is_empty());
     let receipt = verify_receipt_with_retry(&client, id).await?;

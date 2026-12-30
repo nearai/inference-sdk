@@ -16,7 +16,9 @@ for (const { id: model } of selectedModels('embeddings')) {
         { model, input: ['hello', 'world'] },
         { signal: t.signal },
       );
-      assert.equal(result.data.length, 2);
+      const indices = result.data.map((item) => item.index);
+      indices.sort((a, b) => a - b);
+      assert.deepEqual(indices, [0, 1]);
       for (const item of result.data) assert.ok(item.embedding.length);
       const id = result.id;
       assert.ok(id);
