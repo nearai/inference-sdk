@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/mldsa"
+	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/binary"
 	"encoding/hex"
@@ -654,6 +656,96 @@ func pqTestVerifier(tc pqKeyCase) func(context.Context, json.RawMessage, []byte)
 	}
 }
 
+func TestPQClientRechecksGoldenWithCachedPinnedEvidence(t *testing.T) {
+	tc := pqKeyCases(t)[0]
+	a, quote, _ := attestationFixture(t, Ed25519)
+	signing, _ := hex.DecodeString(tc.SigningKey)
+	encryption, _ := hex.DecodeString(tc.PublicKey)
+	binding, _, err := modelBinding(tc.Algorithm, tc.Model, encryption, signing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gatewayCalls, modelCalls, posts atomic.Int32
+	var fingerprint [32]byte
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			posts.Add(1)
+			http.Error(w, "unexpected inference", http.StatusBadRequest)
+			return
+		}
+		query := r.URL.Query()
+		nonce, _ := hex.DecodeString(query.Get("nonce"))
+		report := map[string]any{
+			"request_nonce": query.Get("nonce"), "signing_algo": tc.Algorithm,
+			"signing_address": pqDigest(signing), "signing_public_key": tc.SigningKey,
+			"event_log": a.EventLog, "info": map[string]any{"tcb_info": map[string]any{"app_compose": a.AppCompose}},
+		}
+		var data [64]byte
+		response := map[string]any{}
+		if query.Has("model") {
+			modelCalls.Add(1)
+			report["model_name"], report["key_mode"] = query.Get("model"), query.Get("key_mode")
+			report["encryption_public_key"] = tc.PublicKey
+			data = sha512.Sum512(bytes.Join([][]byte{binding, {0}, nonce}, nil))
+			response["model_attestations"] = []any{report}
+		} else {
+			pin := fingerprint
+			if gatewayCalls.Add(1) == 1 {
+				pin[0] ^= 1
+			}
+			report["tls_cert_fingerprint"] = hex.EncodeToString(pin[:])
+			domain := []byte("nearai-gateway-key-v1\x00" + tc.Algorithm + "\x00")
+			data = sha512.Sum512(bytes.Join([][]byte{domain, signing, {1}, pin[:], nonce}, nil))
+			response["gateway_attestation"] = report
+		}
+		q := quote
+		q.ReportData = data[:]
+		raw, _ := json.Marshal(q)
+		report["intel_quote"], report["report_data"] = string(raw), hex.EncodeToString(data[:])
+		json.NewEncoder(w).Encode(response)
+	}))
+	defer server.Close()
+	fingerprint = sha256.Sum256(server.Certificate().RawSubjectPublicKeyInfo)
+
+	checks := 0
+	policy := goldenMeasurementsVerifierFunc(func(_ context.Context, gateway VerifiedAttestation, models []VerifiedAttestation) (*goldenMeasurementsResult, error) {
+		checks++
+		if gateway.SPKIFingerprint != hex.EncodeToString(fingerprint[:]) || len(models) != 1 || models[0].ModelKeyID != tc.Pin {
+			t.Error("expected the pinned Gateway and the verified model key")
+		}
+		if checks > 1 {
+			return nil, goldenError("image")
+		}
+		return &goldenMeasurementsResult{Digest: "approved"}, nil
+	})
+	opts := VerificationOptions{CPU: CPUVerifiers{Intel: fakeQuote}}
+	client, err := NewInferenceClient(InferenceOptions{
+		ClientOptions: ClientOptions{BaseURL: server.URL + "/v1", HTTPClient: server.Client()},
+		SigningAlgo:   SigningAlgo(tc.Algorithm), E2EE: true,
+		GatewayVerification: opts, ModelVerification: opts, goldenMeasurements: policy,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	_, err = client.Verify(t.Context(), tc.Model)
+	requireCode(t, err, "binding.spki_fingerprint_mismatch")
+	if modelCalls.Load() != 0 || checks != 0 {
+		t.Fatal("Gateway pin mismatch must stop model verification")
+	}
+	result, err := client.Verify(t.Context(), tc.Model)
+	if err != nil || result.goldenMeasurements == nil || result.goldenMeasurements.Digest != "approved" {
+		t.Fatalf("retry with valid pin: %v", err)
+	}
+	body := fixtureJSON(t, map[string]string{"model": tc.Model})
+	_, err = client.HTTPClient().Post(server.URL+tc.Path, "application/json", bytes.NewReader(body))
+	requireGoldenReason(t, err, "image")
+	if checks != 2 || gatewayCalls.Load() != 2 || modelCalls.Load() != 1 || posts.Load() != 0 {
+		t.Fatalf("checks=%d gateways=%d models=%d posts=%d", checks, gatewayCalls.Load(), modelCalls.Load(), posts.Load())
+	}
+}
+
 func TestPQRefreshesCachedEvidenceOnce(t *testing.T) {
 	blockGoldenDownloads(t)
 	catalog := goldenCatalog(t)
@@ -1206,32 +1298,122 @@ func pqResponseFrame(t *testing.T, x *pqExchange, tc pqKeyCase, kind byte, seq u
 	return hex.EncodeToString(aead.Seal(salt, nonce, frame, aad))
 }
 
-func TestStandalonePQResponseRoundTrip(t *testing.T) {
+func pqTestResponse(t *testing.T, tc pqKeyCase) (*PreparedE2EEChatRequest, string) {
+	t.Helper()
+	body := fixtureJSON(t, map[string]any{"model": tc.Model, "stream": tc.Stream})
+	request := httptest.NewRequest(http.MethodPost, tc.Path, bytes.NewReader(body))
+	prepared, err := PrepareE2EEChatRequest(request, E2EEModelKeys{
+		E2EEModelKey:        E2EEModelKey{SigningAlgo: SigningAlgo(tc.Algorithm), PublicKey: tc.SigningKey},
+		EncryptionPublicKey: tc.PublicKey,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !tc.Stream {
+		response := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindResponse, 0)
+		return prepared, string(fixtureJSON(t, map[string]string{"encrypted_response": response}))
+	}
+	event := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindStreamEvent, 0)
+	end := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindStreamEnd, 1)
+	wire := "data: " + string(fixtureJSON(t, map[string]string{"encrypted_event": event})) + "\n\n" +
+		"data: " + string(fixtureJSON(t, map[string]string{"encrypted_end": end})) + "\n\ndata: [DONE]\n\n"
+	return prepared, wire
+}
+
+func TestPQClientRegistersOnlyCompleteResponses(t *testing.T) {
 	for _, tc := range pqKeyCases(t) {
 		t.Run(tc.Algorithm, func(t *testing.T) {
-			body := fixtureJSON(t, map[string]any{"model": tc.Model, "stream": tc.Stream})
-			request := httptest.NewRequest(http.MethodPost, tc.Path, bytes.NewReader(body))
-			prepared, err := PrepareE2EEChatRequest(request, E2EEModelKeys{
-				E2EEModelKey:        E2EEModelKey{SigningAlgo: SigningAlgo(tc.Algorithm), PublicKey: tc.SigningKey},
-				EncryptionPublicKey: tc.PublicKey,
-			})
+			params := mldsa.MLDSA65()
+			if SigningAlgo(tc.Algorithm) == MLDSA87 {
+				params = mldsa.MLDSA87()
+			}
+			key, err := mldsa.GenerateKey(params)
 			if err != nil {
 				t.Fatal(err)
 			}
+			signing := key.PublicKey().Bytes()
+			tc.SigningKey = hex.EncodeToString(signing)
+			prepared, wire := pqTestResponse(t, tc)
+			body, err := io.ReadAll(prepared.Request.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pin := prepared.Request.Header.Get("X-Model-Pub-Key")
+			record := pqRecord{Algorithm: tc.Algorithm, Address: pqDigest(signing)}
+			prepared.pq.verified = VerifiedAttestation{
+				ModelKeyID: pin, SigningPublicKey: tc.SigningKey,
+				Signer: SigningIdentity{SigningAlgo: SigningAlgo(tc.Algorithm), SigningAddress: record.Address},
+			}
+			if err := record.setTranscript(pin, prepared.ResponseContext().RequestNonce, tc.Path, tc.Model, tc.Stream, body, pqDigest([]byte(wire))); err != nil {
+				t.Fatal(err)
+			}
+			signature, err := key.Sign(nil, []byte(record.Text), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt := fixtureJSON(t, map[string]string{
+				"signing_algo": tc.Algorithm, "signing_address": record.Address, "signature_kind": "provider_tee",
+				"text": record.Text, "signature": hex.EncodeToString(signature),
+			})
+			var lookups atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				lookups.Add(1)
+				if r.URL.Path != "/v1/signature/r.1" {
+					t.Errorf("unexpected lookup: %s", r.URL.Path)
+				}
+				w.Write(receipt)
+			}))
+			defer server.Close()
+			client, err := NewInferenceClient(InferenceOptions{SigningAlgo: SigningAlgo(tc.Algorithm), E2EE: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			transport := pqClient{HTTP: server.Client(), BaseURL: server.URL + "/v1/", Algorithm: tc.Algorithm}
+			generation := client.responseCacheGeneration()
+			callbacks := &pqCallbacks{
+				reserve:  func(id string) (func(), error) { return client.reserveID(id, generation) },
+				register: func(id string, receipt responseRecord) error { return client.storeResponse(id, generation, receipt) },
+			}
+			decode := func(response string) error {
+				return transport.decodeBody(strings.NewReader(response), io.Discard, prepared.pq, body, signing, callbacks)
+			}
+			if tc.Stream {
+				requireCode(t, decode(strings.TrimSuffix(wire, "data: [DONE]\n\n")), "e2ee.decryption_failed")
+				_, err := client.VerifyResponse(t.Context(), "r.1")
+				requireCode(t, err, "api.completion_not_found")
+				if lookups.Load() != 0 {
+					t.Fatal("partial response triggered a receipt lookup")
+				}
+			}
+			if err := decode(wire); err != nil {
+				t.Fatal(err)
+			}
+			result, err := client.VerifyResponse(t.Context(), "r.1")
+			if err != nil || result.Signature.SignedText != record.Text || lookups.Load() != 1 {
+				t.Fatalf("receipt after complete response: %v, %d lookups", err, lookups.Load())
+			}
+			if len(result.Attestations) != 1 || result.Attestations[0].ModelKeyID != pin {
+				t.Fatal("receipt did not retain the selected model key")
+			}
+		})
+	}
+}
+
+func TestStandalonePQResponseRoundTrip(t *testing.T) {
+	for _, tc := range pqKeyCases(t) {
+		t.Run(tc.Algorithm, func(t *testing.T) {
+			prepared, wire := pqTestResponse(t, tc)
 
 			if tc.Stream {
-				event := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindStreamEvent, 0)
-				end := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindStreamEnd, 1)
-				wire := "data: " + string(fixtureJSON(t, map[string]string{"encrypted_event": event})) + "\n\n" +
-					"data: " + string(fixtureJSON(t, map[string]string{"encrypted_end": end})) + "\n\n"
 				read := func(body string) ([]byte, error) {
 					stream := prepared.DecryptSSE(io.NopCloser(strings.NewReader(body)))
 					defer stream.Close()
 					return io.ReadAll(stream)
 				}
-				_, err = read(wire)
+				_, err := read(strings.TrimSuffix(wire, "data: [DONE]\n\n"))
 				requireCode(t, err, "e2ee.decryption_failed")
-				got, err := read(wire + "data: [DONE]\n\n")
+				got, err := read(wire)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -1245,8 +1427,7 @@ func TestStandalonePQResponseRoundTrip(t *testing.T) {
 					t.Fatalf("unexpected stream: %s", got)
 				}
 			} else {
-				response := pqResponseFrame(t, prepared.pq, tc, e2eeV4FrameKindResponse, 0)
-				got, err := prepared.DecryptJSON(fixtureJSON(t, map[string]string{"encrypted_response": response}))
+				got, err := prepared.DecryptJSON([]byte(wire))
 				if err != nil {
 					t.Fatal(err)
 				}

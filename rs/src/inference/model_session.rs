@@ -305,14 +305,11 @@ mod tests {
         AttestationClient::with_base_url(None, &format!("{}/tenant/v1", server.uri())).unwrap()
     }
 
-    #[test]
-    fn retire_only_the_rejected_pair_on_current_evidence() {
+    fn verified_evidence(active: KeyId) -> Evidence {
         let (keys, _) = Profile::MlDsa65
             .model_keys("m", &[1; 1216], &[2; 1952])
             .unwrap();
-        let active = [1; 64];
-        let stale = [2; 64];
-        let mut entry = Evidence {
+        Evidence {
             started: Instant::now(),
             fetched: Arc::new(FetchedModelAttestations {
                 attestations: vec![],
@@ -324,8 +321,14 @@ mod tests {
                 model: fixtures::model(),
             })],
             retired: Default::default(),
-        };
+        }
+    }
 
+    #[test]
+    fn retire_only_the_rejected_pair_on_current_evidence() {
+        let active = [1; 64];
+        let stale = [2; 64];
+        let mut entry = verified_evidence(active);
         entry.retire(stale);
         assert_eq!(entry.verified.len(), 1);
 
@@ -524,6 +527,22 @@ mod tests {
         profile: Profile,
     }
 
+    fn verified_gateway_session(
+        server: &MockServer,
+        options: &InferenceClientOptions,
+    ) -> Arc<GatewaySession> {
+        let client = ordinary_client().unwrap();
+        Arc::new(GatewaySession {
+            api: api(server)
+                .with_headers(options.headers.clone())
+                .with_http_client(client.clone()),
+            client,
+            gateway: fixtures::gateway("ab"),
+            ohttp: None,
+            pin_failed: Arc::default(),
+        })
+    }
+
     fn exchange_client(server: &MockServer, profile: Profile) -> Exchange {
         let mut options = InferenceClientOptions {
             base_url: format!("{}/tenant/v1", server.uri()),
@@ -538,19 +557,9 @@ mod tests {
         options
             .headers
             .insert("connection", "close".parse().unwrap());
-        let client = ordinary_client().unwrap();
-        let gateway = GatewaySession {
-            api: api(server)
-                .with_headers(options.headers.clone())
-                .with_http_client(client.clone()),
-            client,
-            gateway: fixtures::gateway("ab"),
-            ohttp: None,
-            pin_failed: Arc::default(),
-        };
         Exchange {
+            gateway: verified_gateway_session(server, &options),
             client: InferenceClient::with_options(options).unwrap(),
-            gateway: Arc::new(gateway),
             cache: Arc::default(),
             profile,
         }
@@ -620,6 +629,44 @@ mod tests {
                 retries += 1;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn cached_pq_evidence_does_not_bypass_golden_on_send() {
+        let server = MockServer::start().await;
+        let client = InferenceClient::with_options(InferenceClientOptions {
+            base_url: format!("{}/tenant/v1", server.uri()),
+            e2ee: true,
+            signing_algo: SigningAlgo::MlDsa65,
+            golden_measurements: Some(cache_tests::golden_policy_once()),
+            ..Default::default()
+        })
+        .unwrap();
+        {
+            let mut state = client.inner.state.lock().await;
+            let gateway = verified_gateway_session(&server, &client.inner.options);
+            state.gateway = Some((Instant::now(), gateway));
+            let cache = state
+                .model_evidence
+                .entry(("m".into(), Profile::MlDsa65.name()))
+                .or_default();
+            *cache.evidence.lock().unwrap() = Some(verified_evidence([1; 64]));
+        }
+
+        assert!(client
+            .verify("m")
+            .await
+            .unwrap()
+            .golden_measurements
+            .is_some());
+        let request = client.chat_request(json!({"model": "m"})).unwrap();
+        assert!(matches!(
+            client.send(request).await,
+            Err(InferenceError::Verification(
+                VerificationError::GoldenMeasurements { reason: "revoked" }
+            ))
+        ));
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 
     #[tokio::test]

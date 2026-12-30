@@ -807,6 +807,105 @@ async def test_metadata_limit_stops_chunked_response():
     assert await _read_metadata(httpx.Response(200, content=b'1234'), 4) == b'1234'
 
 
+def pq_model_report(gateway, case, model, nonce):
+    algorithm = case['algorithm']
+    report = gateway.attestation(nonce)
+    data = sha512(
+        f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+        + bytes.fromhex(case['public_key'])
+        + bytes.fromhex(case['signing_key'])
+        + len(model.encode()).to_bytes(4, 'big')
+        + model.encode()
+        + bytes(1)
+        + bytes.fromhex(nonce)
+    ).digest()
+    quote_id = report['intel_quote']
+    gateway.quotes[quote_id] = replace(gateway.quotes[quote_id], report_data=data)
+    report.update(
+        report_data=data.hex(),
+        model_name=model,
+        key_mode='ephemeral',
+        signing_algo=algorithm,
+        signing_address=case['receipt']['signing_address'],
+        signing_public_key=case['signing_key'],
+        encryption_public_key=case['public_key'],
+    )
+    return report
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
+)
+async def test_client_registers_only_complete_pq_responses(monkeypatch, case):
+    from nearai_inference_sdk.core import pq_e2ee_v4 as pq
+
+    from .support.gateway import Gateway
+
+    gateway = Gateway()
+    handle = gateway.handle
+    model = case['model']
+    lookups = []
+    wire = case['response']
+    replay_pq_request(monkeypatch, case)
+    seal = pq._seal_request
+
+    def recorded_request(*args):
+        # The fixture receipt signs the original timestamp and JSON field order.
+        _, headers, context = seal(*args)
+        return case['request'].encode(), headers, context
+
+    monkeypatch.setattr(pq, '_seal_request', recorded_request)
+
+    async def respond(request):
+        if request.method == 'POST':
+            assert request.url.path == case['path']
+            assert request.headers['x-model-pub-key'] == case['pin']
+            return httpx.Response(200, content=wire)
+        if request.url.path == '/v1/signature/r.1':
+            lookups.append(request)
+            return httpx.Response(
+                200, json={**case['receipt'], 'signature_kind': 'provider_tee'}
+            )
+        if 'model' in request.url.params:
+            report = pq_model_report(gateway, case, model, request.url.params['nonce'])
+            return httpx.Response(200, json={'model_attestations': [report]})
+        return await handle(request)
+
+    monkeypatch.setattr(gateway, 'handle', respond)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(signing_algo=case['algorithm']) as client:
+
+        async def send():
+            response = await client.send(
+                httpx.Request(
+                    'POST',
+                    httpx.URL(client.base_url).join('chat/completions'),
+                    json={
+                        'model': model,
+                        'stream': case['stream'],
+                        'messages': [{'role': 'user', 'content': 'hi'}],
+                    },
+                )
+            )
+            await response.aread()
+
+        if case['stream']:
+            wire = wire.removesuffix('data: [DONE]\n\n')
+            with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
+                await send()
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response('r.1')
+            assert not lookups
+            wire = case['response']
+
+        await send()
+        result = await client.verify_response('r.1')
+        assert result.signature.signed_text == case['receipt']['text']
+        assert result.attestations[0].model_key_id == case['pin']
+        assert len(lookups) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
@@ -851,17 +950,9 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
         nonce = request.url.params['nonce']
         challenges.append(nonce)
         await asyncio.sleep(0)
-        report = gateway.attestation(nonce)
-        data = sha512(
-            f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
-            + bytes.fromhex(case['public_key'])
-            + bytes.fromhex(case['signing_key'])
-            + len(model).to_bytes(4, 'big')
-            + model.encode()
-            + bytes(1)
-            + bytes.fromhex(nonce)
-        ).digest()
+        report = pq_model_report(gateway, case, model, nonce)
         if snp:
+            data = bytes.fromhex(report['report_data'])
             report.pop('intel_quote')
             report.pop('event_log')
             # Match the synthetic envelope to the authenticated report data.
@@ -869,20 +960,6 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
             report['dstack_attestation'] = envelope.hex()
             report['info']['tcb_info']['app_compose'] = '{}'
             authenticated.append(data)
-        else:
-            quote_id = report['intel_quote']
-            gateway.quotes[quote_id] = replace(
-                gateway.quotes[quote_id], report_data=data
-            )
-        report.update(
-            report_data=data.hex(),
-            model_name=model,
-            key_mode='ephemeral',
-            signing_algo=algorithm,
-            signing_address=case['receipt']['signing_address'],
-            signing_public_key=case['signing_key'],
-            encryption_public_key=case['public_key'],
-        )
         return httpx.Response(200, json={'model_attestations': [report]})
 
     monkeypatch.setattr(gateway, 'handle', respond)
@@ -949,14 +1026,24 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
         assert loads == [False, True, False, True]
         assert not posted
 
-    def reject(gateway_report, models):
+    revoked = False
+
+    def check_policy(gateway_report, models):
         assert gateway_report is not None
         assert models[0].signer.signing_algo == algorithm
-        raise ValueError('Golden policy refused model')
+        if revoked:
+            raise ValueError('Golden policy refused model')
+        return {'digest': 'approved'}
 
     async with gateway.build_client(
-        signing_algo=algorithm, model_verification=options, golden_measurements=reject
+        signing_algo=algorithm,
+        model_verification=options,
+        golden_measurements=check_policy,
     ) as client:
+        result = await client.verify(model)
+        assert result.golden_measurements == {'digest': 'approved'}
+        warm = len(challenges)
+        revoked = True
         with pytest.raises(ValueError, match='Golden policy refused model'):
             await client.verify(model)
         with pytest.raises(ValueError, match='Golden policy refused model'):
@@ -967,6 +1054,7 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
                     json={'model': model},
                 )
             )
+    assert len(challenges) == warm
     assert not posted
 
 

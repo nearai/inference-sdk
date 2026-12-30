@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { gcm } from '@noble/ciphers/aes';
 import { sha512 } from '@noble/hashes/sha512';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
+import { ml_dsa65, ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import { KEM_MLKEM768_X25519 } from '@panva/hpke-noble';
 import {
   AEAD_AES_256_GCM,
@@ -32,16 +33,19 @@ import {
   E2EE_V4_FRAME_KIND_RESPONSE,
   E2EE_V4_FRAME_KIND_STREAM_END,
   E2EE_V4_FRAME_KIND_STREAM_EVENT,
+  E2EE_V4_REQUEST_DOMAIN,
   E2EE_V4_RESPONSE_DOMAIN,
 } from '../src/core/e2ee-v4';
 import {
   checkPQStreamId,
   exchange,
   lookupPQReceipt,
+  modelReceiptText,
   pqStreamData,
   verifyPQReceipt,
 } from '../src/core/pq-e2ee-v4';
 import {
+  modelKeyPin,
   type PQModelBinding,
   verifyPQModelBinding,
 } from '../src/core/pq-model';
@@ -52,6 +56,13 @@ import {
   createModelAttestation,
   createModelQuote,
 } from './fixtures';
+import {
+  baseUrl,
+  createTestGateway,
+  eventLog,
+  GoldenTestClient,
+  inferenceClientOptions,
+} from './inference-client-fixtures';
 
 const cases = JSON.parse(
   readFileSync(resolve(__dirname, '../../test-fixtures/pq-v4.json'), 'utf8'),
@@ -370,12 +381,12 @@ for (const v of JSON.parse(
       body: raw,
     });
 
-  async function responseSealer(
+  async function sealResponse(
     recipient: RecipientContext,
     requestNonce: Uint8Array,
+    pin: Uint8Array,
   ) {
     // Seal the shared response frames for this request using the model's HPKE context.
-    const pin = hexToBytes(v.pin);
     const salt = hexToBytes(v.salt);
     const infoFor = (label: string) =>
       Buffer.concat([
@@ -392,7 +403,7 @@ for (const v of JSON.parse(
       infoFor('nearai-e2ee-response-nonce-v4'),
       12,
     );
-    return (kind: number, seq: number) => {
+    const seal = (kind: number, seq: number) => {
       const nonce = Buffer.from(baseNonce);
       nonce.writeBigUInt64BE(nonce.readBigUInt64BE(4) ^ BigInt(seq), 4);
       const counter = Buffer.alloc(8);
@@ -415,6 +426,46 @@ for (const v of JSON.parse(
       );
       return bytesToHex(salt) + bytesToHex(ciphertext);
     };
+    if (!v.stream) {
+      return JSON.stringify({
+        encrypted_response: seal(E2EE_V4_FRAME_KIND_RESPONSE, 0),
+      });
+    }
+    const event = { encrypted_event: seal(E2EE_V4_FRAME_KIND_STREAM_EVENT, 0) };
+    const end = { encrypted_end: seal(E2EE_V4_FRAME_KIND_STREAM_END, 1) };
+    return `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(end)}\n\ndata: [DONE]\n\n`;
+  }
+
+  async function modelReply(body: string, pin: string) {
+    const suite = new CipherSuite(
+      KEM_MLKEM768_X25519,
+      KDF_HKDF_SHA256,
+      AEAD_AES_256_GCM,
+    );
+    const { encrypted_request } = JSON.parse(body);
+    const wire = hexToBytes(encrypted_request);
+    const info = Buffer.concat([
+      Buffer.from(E2EE_V4_REQUEST_DOMAIN),
+      hexToBytes(pin),
+      Buffer.from(`\0${v.path}\0${v.model}\0`),
+      Buffer.of(Number(v.stream)),
+    ]);
+    const offset = v.enc.length / 2;
+    const recipient = await suite.SetupRecipient(
+      await suite.DeserializePrivateKey(hexToBytes(v.xwing_seed)),
+      wire.slice(0, offset),
+      { info },
+    );
+    const frame = decodeE2eeV4RequestFrame(
+      await recipient.Open(wire.slice(offset), info),
+    );
+
+    const response = await sealResponse(
+      recipient,
+      frame.requestNonce,
+      hexToBytes(pin),
+    );
+    return { frame, response, info };
   }
 
   test(`standalone v4 round-trips a ${v.algorithm} response`, async () => {
@@ -431,51 +482,29 @@ for (const v of JSON.parse(
     expect(headers.has('x-encrypt-all-fields')).toBe(false);
     expect(prepared.endpointPath).toBe(v.path);
 
-    const suite = new CipherSuite(
-      KEM_MLKEM768_X25519,
-      KDF_HKDF_SHA256,
-      AEAD_AES_256_GCM,
-    );
-    const { encrypted_request } = await prepared.request.json();
-    const wire = hexToBytes(encrypted_request);
-    const info = hexToBytes(v.request_info);
-    const offset = v.enc.length / 2;
-    const recipient = await suite.SetupRecipient(
-      await suite.DeserializePrivateKey(hexToBytes(v.xwing_seed)),
-      wire.slice(0, offset),
-      { info },
-    );
-    const frame = decodeE2eeV4RequestFrame(
-      await recipient.Open(wire.slice(offset), info),
-    );
+    const {
+      frame,
+      response: reply,
+      info,
+    } = await modelReply(await prepared.request.text(), v.pin);
+    expect(bytesToHex(info)).toBe(v.request_info);
     expect(frame.requestNonce).toEqual(prepared.requestNonce);
     expect(new TextDecoder().decode(frame.innerJsonBytes)).toBe(raw);
 
-    const seal = await responseSealer(recipient, frame.requestNonce);
     if (v.stream) {
-      const event = {
-        encrypted_event: seal(E2EE_V4_FRAME_KIND_STREAM_EVENT, 0),
-      };
-      const end = { encrypted_end: seal(E2EE_V4_FRAME_KIND_STREAM_END, 1) };
-      const wire = `data: ${JSON.stringify(event)}\n\ndata: ${JSON.stringify(end)}\n\n`;
+      const wire = reply.replace('data: [DONE]\n\n', '');
       const truncated = await prepared.decryptResponse(new Response(wire));
       await expect(truncated.text()).rejects.toMatchObject({
         failure: { code: 'e2ee.decryption_failed' },
       });
-      const response = await prepared.decryptResponse(
-        new Response(`${wire}data: [DONE]\n\n`),
-      );
+      const response = await prepared.decryptResponse(new Response(reply));
       const { records } = takeCompleteSseRecords(await response.text(), true);
       const data = records.map(({ value }) => getSseRecordData(value));
       expect(data).toHaveLength(2);
       expect(JSON.parse(data[0] ?? '')).toEqual({ id: 'r.1', delta: '金' });
       expect(data[1]).toBe('[DONE]');
     } else {
-      const response = await prepared.decryptResponse(
-        Response.json({
-          encrypted_response: seal(E2EE_V4_FRAME_KIND_RESPONSE, 0),
-        }),
-      );
+      const response = await prepared.decryptResponse(new Response(reply));
       expect(await response.json()).toEqual({ id: 'r.1', result: 'ok' });
     }
 
@@ -483,6 +512,162 @@ for (const v of JSON.parse(
     await expect(prepared.decryptResponse(error)).resolves.toBe(error);
     const unrelated = await prepared.decryptResponse(new Response(v.response));
     await expect(unrelated.text()).rejects.toBeInstanceOf(VerificationError);
+  });
+
+  function createPqService() {
+    const gateway = createTestGateway();
+    const signer = v.algorithm === 'ml-dsa-65' ? ml_dsa65 : ml_dsa87;
+    const { publicKey, secretKey } = signer.keygen();
+    const address = bytesToHex(sha512(publicKey));
+    const encryption = hexToBytes(v.public_key);
+    const pin = modelKeyPin({
+      algorithm: v.algorithm,
+      model: v.model,
+      encryption,
+      signing: publicKey,
+    });
+    const model = Buffer.from(v.model);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(model.length);
+    const calls = { modelRequests: 0, lookups: 0, posts: 0, text: '' };
+
+    function report(nonce: string) {
+      const reportData = sha512(
+        Buffer.concat([
+          Buffer.from(`nearai-ephemeral-xwing-${v.algorithm}-model-key-v1\0`),
+          encryption,
+          publicKey,
+          length,
+          model,
+          Buffer.of(0),
+          Buffer.from(nonce, 'hex'),
+        ]),
+      );
+      return Response.json({
+        model_attestations: [
+          {
+            request_nonce: nonce,
+            model_name: v.model,
+            key_mode: 'ephemeral',
+            signing_algo: v.algorithm,
+            signing_address: address,
+            signing_public_key: bytesToHex(publicKey),
+            encryption_public_key: v.public_key,
+            intel_quote: bytesToHex(reportData),
+            report_data: bytesToHex(reportData),
+            event_log: eventLog,
+            info: { tcb_info: { app_compose: appCompose } },
+          },
+        ],
+      });
+    }
+
+    async function handle(input: RequestInfo | URL, init?: RequestInit) {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      if (url.pathname === '/v1/attestation/report') {
+        if (!url.searchParams.has('model')) return gateway.fetch(request);
+        calls.modelRequests++;
+        const nonce = url.searchParams.get('nonce') ?? '';
+        return report(nonce);
+      }
+      if (url.pathname === '/v1/signature/r.1') {
+        calls.lookups++;
+        return Response.json({
+          signing_algo: v.algorithm,
+          signing_address: address,
+          signature_kind: 'provider_tee',
+          text: calls.text,
+          signature: bytesToHex(
+            signer.sign(Buffer.from(calls.text), secretKey),
+          ),
+        });
+      }
+      expect(url.pathname).toBe(v.path);
+      expect(request.headers.get('x-model-pub-key')).toBe(pin);
+      calls.posts++;
+      const body = await request.text();
+      const { frame, response } = await modelReply(body, pin);
+      if (v.stream && calls.posts === 1)
+        return new Response(response.replace('data: [DONE]\n\n', ''));
+      calls.text = modelReceiptText(
+        v.algorithm,
+        address,
+        pin,
+        frame.requestNonce,
+        v.path,
+        v.model,
+        v.stream,
+        Buffer.from(body),
+        sha512(Buffer.from(response)),
+      );
+      return new Response(response);
+    }
+
+    return { gateway, pin, calls, handle };
+  }
+
+  test(`client verifies ${v.algorithm} receipts only after completion and rechecks Golden`, async () => {
+    const { gateway, pin, calls, handle } = createPqService();
+    let revoked = false;
+    const client = new GoldenTestClient({
+      ...inferenceClientOptions(gateway),
+      e2eeVersion: 4,
+      signingAlgo: v.algorithm,
+      modelVerification: {
+        verifiers: {
+          cpu: {
+            intel: async (quote) =>
+              createModelQuote({ reportData: Buffer.from(quote, 'hex') }),
+          },
+        },
+      },
+      goldenMeasurements: ({ models }) => {
+        expect(models[0].modelKeyId).toBe(pin);
+        if (revoked) throw new Error('revoked deployment');
+        const report = { boot: 'verified', mrKms: 'verified' } as const;
+        return {
+          schemaVersion: 1,
+          digest: 'ab'.repeat(32),
+          publishedAt: '2025-02-01T00:00:00Z',
+          gateway: report,
+          models: [report],
+        };
+      },
+    });
+    const send = async () =>
+      (
+        await client.fetch(new URL(v.path, baseUrl), {
+          method: 'POST',
+          body: raw,
+        })
+      ).text();
+    const service = jest.spyOn(globalThis, 'fetch').mockImplementation(handle);
+    try {
+      await client.verify(v.model);
+      if (v.stream) {
+        await expect(send()).rejects.toMatchObject({
+          failure: { code: 'e2ee.decryption_failed' },
+        });
+        await expect(client.verifyResponse('r.1')).rejects.toMatchObject({
+          failure: { code: 'api.completion_not_found' },
+        });
+        expect(calls.lookups).toBe(0);
+      }
+      await send();
+      const result = await client.verifyResponse('r.1');
+      expect(result).toMatchObject({
+        signature: { signedText: calls.text },
+        attestations: [{ modelKeyId: pin }],
+      });
+      expect(calls.lookups).toBe(1);
+      revoked = true;
+      await expect(send()).rejects.toThrow('revoked deployment');
+      expect(calls.modelRequests).toBe(1);
+      expect(calls.posts).toBe(v.stream ? 2 : 1);
+    } finally {
+      service.mockRestore();
+    }
   });
 
   test(`standalone ${v.algorithm} supports non-chat v4 and rejects incomplete keys and v3`, async () => {

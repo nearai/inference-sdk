@@ -692,6 +692,7 @@ mod tests {
     fn check_response(
         receiver: &hpke::aead::AeadCtxR<AesGcm256, HkdfSha256, XWing>,
         pending: Pending,
+        omit_done: bool,
     ) {
         let ctx = &pending.receipt;
         let suite = ctx.keys.profile.suite();
@@ -745,6 +746,14 @@ mod tests {
             );
             let mut stream = pending.into_stream().unwrap();
             assert_eq!(stream.push(wire.as_bytes()).unwrap(), [payload]);
+            if omit_done {
+                let error = stream
+                    .finish()
+                    .err()
+                    .expect("missing [DONE] must not yield a receipt");
+                assert_eq!(error.code(), "e2ee.decryption_failed");
+                return;
+            }
             let done = "data: [DONE]\n\n";
             assert!(stream.push(done.as_bytes()).unwrap().is_empty());
             (wire + done, stream.finish().unwrap())
@@ -776,7 +785,7 @@ mod tests {
                 signing: Vec::new(),
             };
             let path = "/v1/chat/completions";
-            for stream in [false, true] {
+            for (stream, omit_done) in [(false, false), (true, false), (true, true)] {
                 let body = json!({
                     "model": keys.model,
                     "stream": stream,
@@ -832,7 +841,7 @@ mod tests {
                     let (_, truncated) = keys.prepare(original).unwrap();
                     assert!(truncated.open_json(b"{}").is_err());
                 }
-                check_response(&receiver, pending);
+                check_response(&receiver, pending, omit_done);
             }
         }
     }
