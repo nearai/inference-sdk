@@ -208,6 +208,10 @@ async with (
 
 ## Verify embeddings
 
+With Ed25519 or ECDSA, the model signs embedding receipts with or without
+E2EE. With ML-DSA, the Gateway signs plaintext responses and the model
+signs E2EE v4 responses.
+
 Use `result.id` to verify embeddings and [image generation](../../examples/example-py/image_generation.py)
 with any signing algorithm. For plaintext [ML-DSA](./api-reference.md#post-quantum-endpoints),
 the ID comes from the `Inference-Id` header.

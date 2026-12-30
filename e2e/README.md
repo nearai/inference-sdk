@@ -57,14 +57,16 @@ cargo test --manifest-path rs/Cargo.toml --locked --test e2e -- --ignored --test
 - Messages verifies Gateway signatures for JSON and streaming responses.
   NEAR models use ML-DSA-65 and ML-DSA-87 without encryption or OHTTP.
   External models use the standard receipt cases.
-- Embeddings checks that one input returns one nonempty vector.
+- Embeddings tests send two inputs and verify the receipt for the whole batch.
+  They cover plaintext and E2EE v4 with Ed25519, ECDSA and ML-DSA-65. Only
+  plaintext ML-DSA expects a Gateway receipt. The other cases expect a model receipt.
 - Image generation sends an encrypted prompt, checks for one image and
   verifies the model's Ed25519 signature using the returned ID.
 
-The image test leaves inference retries disabled. Other inference tests
-allow up to two retries. A pending signature can trigger up to five lookups
-without resending the prompt. Encrypted ML-DSA cases use the SDK's three
-lookup attempts.
+Embeddings and image generation run without inference retries. Other tests
+allow up to two retries per inference request. A pending signature can trigger
+up to five lookups without resending the prompt. Encrypted ML-DSA cases use
+the SDK's three lookup attempts.
 
 The Golden Measurements case runs only when `NEARAI_BASE_URL` matches
 `golden_measurements.base_url`. It checks the Gateway and model reports

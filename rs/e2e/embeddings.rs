@@ -1,24 +1,36 @@
-use nearai_inference_sdk::{InferenceClient, InferenceClientOptions, SigningAlgo};
+use super::{integrated::verify_receipt_with_retry, required_env, EmbeddingMode};
+use nearai_inference_sdk::{InferenceClient, InferenceClientOptions};
 use serde_json::json;
 use std::error::Error;
 
-pub(super) async fn verify_embeddings(model: &str) -> Result<(), Box<dyn Error>> {
+pub(super) async fn verify_embeddings(
+    model: &str,
+    mode: &EmbeddingMode,
+) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
-        api_key: Some(super::required_env("NEARAI_API_KEY")?),
-        base_url: super::required_env("NEARAI_BASE_URL")?,
-        signing_algo: SigningAlgo::Ed25519,
-        e2ee: false,
-        ohttp: false,
-        max_retries: 2,
+        api_key: Some(required_env("NEARAI_API_KEY")?),
+        base_url: required_env("NEARAI_BASE_URL")?,
+        signing_algo: mode.signing_algo,
+        e2ee: mode.e2ee,
         ..Default::default()
     })?;
-    let reply = client
-        .create_embedding(json!({"model": model, "input": "hello", "encoding_format": "float"}))
+    let result = client
+        .create_embedding(json!({
+            "model": model,
+            "input": ["hello", "world"],
+        }))
         .await?;
-    assert!(!reply["id"].as_str().unwrap().trim().is_empty());
-    let data = reply["data"].as_array().ok_or("missing embeddings")?;
-    assert_eq!(data.len(), 1);
-    let vector = data[0]["embedding"].as_array().ok_or("missing vector")?;
-    assert!(!vector.is_empty() && vector.iter().all(|value| value.is_number()));
+    let data = result["data"].as_array().ok_or("missing embeddings")?;
+    assert_eq!(data.len(), 2);
+    for item in data {
+        let vector = item["embedding"].as_array().ok_or("missing vector")?;
+        assert!(!vector.is_empty());
+    }
+    let id = result["id"].as_str().ok_or("missing receipt ID")?;
+    assert!(!id.is_empty());
+    let receipt = verify_receipt_with_retry(&client, id).await?;
+    assert_eq!(receipt.id, id);
+    assert_eq!(receipt.signature_kind(), mode.signature_kind);
+    assert_eq!(receipt.signature.signer.signing_algo, mode.signing_algo);
     Ok(())
 }

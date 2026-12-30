@@ -230,6 +230,10 @@ calling `client.VerifyResponse(ctx, id)`.
 
 ## Verify embeddings
 
+With Ed25519 or ECDSA, the model signs embedding receipts with or without
+E2EE. With ML-DSA, the Gateway signs plaintext responses and the model
+signs E2EE v4 responses.
+
 Use `result.ID` for every signing algorithm, including for
 [image generation](../../examples/example-go/cmd/image-generation/main.go).
 Go decodes base64 vectors into floating-point values and preserves the original response in `RawJSON()`.

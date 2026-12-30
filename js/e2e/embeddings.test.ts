@@ -1,24 +1,32 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InferenceClient } from '@nearai/inference-sdk';
-import { requiredEnv, selectedModels } from './helpers.ts';
+import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
 
 for (const { id: model } of selectedModels('embeddings')) {
-  test(`embeddings/ed25519/${model}`, { timeout: 180_000 }, async (t) => {
-    const client = new InferenceClient({
-      apiKey: requiredEnv('NEARAI_API_KEY'),
-      baseUrl: requiredEnv('NEARAI_BASE_URL'),
-      maxRetries: 2,
-      signingAlgo: 'ed25519',
-      e2ee: false,
-      ohttp: false,
+  for (const mode of cases.embeddings) {
+    test(`embeddings/${mode.id}/${model}`, { timeout: 180_000 }, async (t) => {
+      const client = new InferenceClient({
+        apiKey: requiredEnv('NEARAI_API_KEY'),
+        baseUrl: requiredEnv('NEARAI_BASE_URL'),
+        signingAlgo: mode.signing_algo,
+        e2ee: mode.e2ee,
+      });
+      const result = await client.embeddings.create(
+        { model, input: ['hello', 'world'] },
+        { signal: t.signal },
+      );
+      assert.equal(result.data.length, 2);
+      for (const item of result.data) assert.ok(item.embedding.length);
+      const id = result.id;
+      assert.ok(id);
+      const receipt = await retryReceipt(
+        () => client.verifyResponse(id),
+        t.signal,
+      );
+      assert.equal(receipt.id, id);
+      assert.equal(receipt.signatureKind, mode.signature_kind);
+      assert.equal(receipt.signature.signer.signingAlgo, mode.signing_algo);
     });
-    const result = await client.embeddings.create(
-      { model, input: 'hello', encoding_format: 'float' },
-      { signal: t.signal },
-    );
-    assert.ok(result.id.trim());
-    assert.equal(result.data.length, 1);
-    assert.ok(result.data[0].embedding.length > 0);
-  });
+  }
 }

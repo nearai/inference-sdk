@@ -136,6 +136,44 @@
       "ohttp": true
     }
   ],
+  "embeddings": [
+    {
+      "id": "plaintext_ed25519",
+      "signing_algo": "ed25519",
+      "e2ee": false,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "e2ee_v4_ed25519",
+      "signing_algo": "ed25519",
+      "e2ee": true,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "plaintext_ecdsa",
+      "signing_algo": "ecdsa",
+      "e2ee": false,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "e2ee_v4_ecdsa",
+      "signing_algo": "ecdsa",
+      "e2ee": true,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "plaintext_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "e2ee": false,
+      "signature_kind": "gateway"
+    },
+    {
+      "id": "e2ee_v4_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "e2ee": true,
+      "signature_kind": "provider_tee"
+    }
+  ],
   "pq_messages": [
     {
       "id": "ml_dsa_65",

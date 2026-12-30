@@ -1,30 +1,37 @@
-"""Opt-in live Embeddings request."""
-
 import asyncio
 
 import pytest
 
-from e2e.helpers import endpoint_models, required_env
-from nearai_inference_sdk import InferenceClient
+from e2e.helpers import CASES, required_env, retry_receipt, selected_models
+from nearai_inference_sdk import InferenceClient, SigningAlgo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('model', [model for model, _ in endpoint_models('embeddings')])
-async def test_embeddings(model: str) -> None:
+@pytest.mark.parametrize('model', selected_models('embeddings', 'near'))
+@pytest.mark.parametrize(
+    'signing_algo,e2ee,signature_kind',
+    [
+        pytest.param(c['signing_algo'], c['e2ee'], c['signature_kind'], id=c['id'])
+        for c in CASES['embeddings']
+    ],
+)
+async def test_embeddings(
+    model: str, signing_algo: SigningAlgo, e2ee: bool, signature_kind: str
+) -> None:
     async with (
         asyncio.timeout(180),
         InferenceClient(
             required_env('NEARAI_API_KEY'),
             base_url=required_env('NEARAI_BASE_URL'),
-            max_retries=2,
-            signing_algo='ed25519',
-            e2ee=False,
-            ohttp=False,
+            signing_algo=signing_algo,
+            e2ee=e2ee,
         ) as client,
     ):
-        result = await client.embeddings.create(
-            model=model, input='hello', encoding_format='float'
-        )
-        assert result.id.strip()
-        assert len(result.data) == 1
-        assert result.data[0].embedding
+        result = await client.embeddings.create(model=model, input=['hello', 'world'])
+        assert len(result.data) == 2
+        assert all(item.embedding for item in result.data)
+        assert result.id
+        receipt = await retry_receipt(lambda: client.verify_response(result.id))
+        assert receipt.id == result.id
+        assert receipt.signature_kind == signature_kind
+        assert receipt.signature.signer.signing_algo == signing_algo

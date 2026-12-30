@@ -6,7 +6,7 @@ mod messages;
 mod responses;
 mod systemone;
 
-use nearai_inference_sdk::SigningIdentity;
+use nearai_inference_sdk::{CompletionSignatureKind, SigningAlgo, SigningIdentity};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{env, error::Error, io};
@@ -14,9 +14,10 @@ use std::{env, error::Error, io};
 #[derive(Clone, Deserialize)]
 struct ReceiptMode {
     id: String,
-    signing_algo: nearai_inference_sdk::SigningAlgo,
+    signing_algo: SigningAlgo,
     ohttp: bool,
 }
+
 #[derive(Clone, Deserialize)]
 struct ChatMode {
     #[serde(flatten)]
@@ -29,7 +30,6 @@ struct ChatMode {
 
 impl ChatMode {
     fn is_pq(&self) -> bool {
-        use nearai_inference_sdk::SigningAlgo;
         matches!(
             self.receipt.signing_algo,
             SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87
@@ -43,13 +43,22 @@ struct GoldenMeasurementsCase {
     model: String,
 }
 
+#[derive(Clone, Deserialize)]
+struct EmbeddingMode {
+    id: String,
+    signing_algo: SigningAlgo,
+    e2ee: bool,
+    signature_kind: CompletionSignatureKind,
+}
+
 #[derive(Deserialize)]
 struct LiveCases {
     golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
     receipts: Vec<ReceiptMode>,
+    embeddings: Vec<EmbeddingMode>,
     pq_messages: Vec<ReceiptMode>,
-    systemone: Vec<nearai_inference_sdk::SigningAlgo>,
+    systemone: Vec<SigningAlgo>,
 }
 fn cases() -> LiveCases {
     serde_json::from_str(include_str!("../../e2e/live-cases.json")).unwrap()
@@ -294,12 +303,16 @@ fn main() -> io::Result<()> {
         }
     }
     for model in select_models(&catalog, "embeddings")? {
-        let id = model.id;
-        trials.push(live_test(
-            format!("embeddings/ed25519/{id}"),
-            move || async move { embeddings::verify_embeddings(&id).await },
-        ));
+        for mode in &cases.embeddings {
+            let id = model.id.clone();
+            let mode = mode.clone();
+            trials.push(live_test(
+                format!("embeddings/{}/{id}", mode.id),
+                move || async move { embeddings::verify_embeddings(&id, &mode).await },
+            ));
+        }
     }
+
     for model in select_models(&catalog, "images")? {
         let id = model.id;
         trials.push(live_test(format!("images/{id}"), move || async move {

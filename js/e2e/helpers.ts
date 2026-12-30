@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isApiError, type SigningIdentity } from '@nearai/inference-sdk';
+import {
+  type CompletionSignatureKind,
+  isApiError,
+  type SigningAlgo,
+  type SigningIdentity,
+} from '@nearai/inference-sdk';
 
 type ReceiptMode = { id: string } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
@@ -12,6 +17,13 @@ type PqReceiptMode = {
   signing_algo: 'ml-dsa-65' | 'ml-dsa-87';
   ohttp: false;
 };
+type EmbeddingMode = {
+  id: string;
+  signing_algo: SigningAlgo;
+  e2ee: boolean;
+  signature_kind: CompletionSignatureKind;
+};
+
 export const cases: {
   golden_measurements: { base_url: string; model: string };
   chat: ((ReceiptMode | PqReceiptMode) & {
@@ -21,6 +33,7 @@ export const cases: {
     verify_first: boolean;
   })[];
   receipts: ReceiptMode[];
+  embeddings: EmbeddingMode[];
   pq_messages: PqReceiptMode[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(

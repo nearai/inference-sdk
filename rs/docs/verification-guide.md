@@ -143,6 +143,10 @@ A valid Responses receipt can authenticate `response.incomplete` or
 
 ### Embeddings, image generation and System One
 
+With Ed25519 or ECDSA, the model signs embedding receipts with or without
+E2EE. With ML-DSA, the Gateway signs plaintext responses and the model
+signs E2EE v4 responses.
+
 [Embeddings](../../examples/example-rs/src/bin/embeddings.rs) and
 [image generation](../../examples/example-rs/src/bin/image-generation.rs)
 return the lookup ID in `result["id"]`, including for plaintext ML-DSA.

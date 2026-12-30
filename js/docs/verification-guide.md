@@ -163,6 +163,10 @@ returned by `verifyGatewayAttestation` or `verifyModelAttestation`.
 
 ## Embeddings
 
+With Ed25519 or ECDSA, the model signs embedding receipts with or without
+E2EE. With ML-DSA, the Gateway signs plaintext responses and the model
+signs E2EE v4 responses.
+
 To verify a single batch, pass a fresh receipt to `createEmbedding`.
 The result ID comes from the response body or, for plaintext ML-DSA,
 from the `Inference-Id` header. [Image generation](../../examples/example-js/image-generation.ts)
