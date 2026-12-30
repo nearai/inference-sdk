@@ -7,7 +7,7 @@ toolchain go1.27.5
 require (
 	filippo.io/edwards25519 v1.2.0
 	github.com/andybalholm/brotli v1.3.0
-	github.com/anthropics/anthropic-sdk-go/v2 v2.22.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.27.0
 	github.com/cloudflare/circl v1.6.5
 	github.com/decred/dcrd/dcrec/secp256k1/v4 v4.4.1
 	github.com/golang-jwt/jwt/v5 v5.4.0
