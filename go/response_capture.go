@@ -177,7 +177,7 @@ func (x *exchange) newResponseRecord() *responseRecord {
 	capture.modelKey = x.modelKey
 	capture.modelKeyMode = x.client.options.ModelKeyMode
 	capture.requireGatewaySigner = x.input.plan.requireGatewaySigner
-	return &responseRecord{responseCapture: capture}
+	return &responseRecord{responseCapture: capture, binding: x.binding}
 }
 
 func (x *exchange) streamReceipt() *streamReceipt {

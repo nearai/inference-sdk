@@ -31,8 +31,8 @@ func (c *clientState) clientTarget() selectTarget {
 			}
 		}
 		if c.responseTTL != 0 {
+			target.binding = s.bindReceipt(&c.options, plan)
 			target.record = func(id string, record *responseRecord) error {
-				record.binding = s.bindReceipt(&c.options, plan)
 				return c.storeResponse(id, generation, record)
 			}
 			target.finishStream = c.finishStream

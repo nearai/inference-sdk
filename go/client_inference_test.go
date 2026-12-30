@@ -354,6 +354,47 @@ func TestDoneWithoutIDIsRejectedBeforeExposingIt(t *testing.T) {
 	}
 }
 
+type cancelOnRead struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (r cancelOnRead) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		r.cancel()
+	}
+	return n, err
+}
+
+func TestCancelDuringFirstStreamEvent(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := newFakeCloud(t)
+	f.stream = true
+	c, _ := fakeClient(t, f, func(o *InferenceOptions) {
+		o.HTTPClient = &http.Client{Transport: cloudTestTransport(func(req *http.Request) (*http.Response, error) {
+			res, err := f.RoundTrip(req)
+			if err == nil && req.Method == http.MethodPost {
+				res.Body = cancelOnRead{res.Body, cancel}
+			}
+			return res, err
+		})}
+	})
+	stream := c.Chat.Completions.NewStreaming(ctx, typedChatRequest())
+	defer stream.Close()
+	for stream.Next() {
+	}
+	if !errors.Is(stream.Err(), context.Canceled) {
+		t.Fatalf("expected cancellation, got %v", stream.Err())
+	}
+	_, err := c.VerifyResponse(t.Context(), "chat-1")
+	requireCode(t, err, "api.transport_failed")
+	if f.signatureCalls.Load() != 0 {
+		t.Fatal("requested a signature for an interrupted stream")
+	}
+}
+
 func TestBufferedChatStreamCancellation(t *testing.T) {
 	const event = "data: {\"id\":\"chat-1\",\"choices\":[]}\n\n"
 	const wire = event + event + "data: [DONE]\n\n"

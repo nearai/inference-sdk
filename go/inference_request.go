@@ -76,6 +76,7 @@ type inferenceTarget struct {
 	roundTrip    func(*http.Request) (*http.Response, error)
 	modelKey     *ModelKey
 	retireKey    func()
+	binding      *receiptBinding
 	record       recordResponse
 	finishStream func(*responseRecord)
 }
