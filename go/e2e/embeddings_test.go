@@ -4,6 +4,7 @@ package e2e
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -12,46 +13,64 @@ import (
 )
 
 func TestEmbeddings(t *testing.T) {
+	cases := readCases(t)
 	for _, model := range selectedModels(t, "embeddings") {
-		t.Run(model.ID, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
-			defer cancel()
-			client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
-				ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
-				E2EE:          true,
-				SigningAlgo:   nearai.MLDSA65,
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer client.Close()
-			result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
-				Model: model.ID,
-				Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(result.Data) != 2 || result.ID == "" {
-				t.Fatal("expected two embeddings and a receipt ID")
-			}
-			for _, item := range result.Data {
-				if len(item.Embedding) == 0 {
-					t.Fatal("empty embedding")
-				}
-			}
-			if err := retry(ctx, func() error {
-				receipt, err := client.VerifyResponse(ctx, result.ID)
+		for _, mode := range cases.Embeddings {
+			t.Run(mode.ID+"/"+model.ID, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 180*time.Second)
+				defer cancel()
+				client, err := nearai.NewInferenceClient(nearai.InferenceOptions{
+					ClientOptions: nearai.ClientOptions{APIKey: required(t, "NEARAI_API_KEY"), BaseURL: required(t, "NEARAI_BASE_URL")},
+					SigningAlgo:   mode.Algo,
+					E2EE:          mode.E2EE,
+				})
 				if err != nil {
-					return err
+					t.Fatal(err)
 				}
-				if receipt.ID != result.ID || receipt.SignatureKind != "provider_tee" || receipt.Signature.Signer.SigningAlgo != nearai.MLDSA65 {
-					t.Fatal("unexpected embedding receipt")
+				defer client.Close()
+				result, err := client.Embeddings.New(ctx, nearai.EmbeddingNewParams{
+					Model: model.ID,
+					Input: openai.EmbeddingNewParamsInputUnion{OfArrayOfStrings: []string{"hello", "world"}},
+				})
+				if err != nil {
+					t.Fatal(err)
 				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-		})
+				indices := make([]int64, len(result.Data))
+				for i, item := range result.Data {
+					if !item.JSON.Index.Valid() {
+						t.Fatal("missing embedding index")
+					}
+					indices[i] = item.Index
+					if len(item.Embedding) == 0 {
+						t.Fatal("empty embedding")
+					}
+				}
+				slices.Sort(indices)
+				if !slices.Equal(indices, []int64{0, 1}) {
+					t.Fatalf("embedding indices = %v, want [0 1]", indices)
+				}
+				if result.ID == "" {
+					t.Fatal("missing receipt ID")
+				}
+				if err := retry(ctx, func() error {
+					receipt, err := client.VerifyResponse(ctx, result.ID)
+					if err != nil {
+						return err
+					}
+					if receipt.ID != result.ID {
+						t.Fatal("receipt ID does not match the embedding response")
+					}
+					if receipt.SignatureKind != mode.SignatureKind {
+						t.Fatalf("receipt kind = %s, want %s", receipt.SignatureKind, mode.SignatureKind)
+					}
+					if algo := receipt.Signature.Signer.SigningAlgo; algo != mode.Algo {
+						t.Fatalf("signing algorithm = %s, want %s", algo, mode.Algo)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
 	}
 }

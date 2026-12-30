@@ -7,7 +7,8 @@ mod responses;
 mod systemone;
 
 use nearai_inference_sdk::{
-    DefaultAmdCpuVerifier, ModelVerificationOptions, SigningAlgo, SigningIdentity,
+    CompletionSignatureKind, DefaultAmdCpuVerifier, ModelVerificationOptions, SigningAlgo,
+    SigningIdentity,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -49,12 +50,21 @@ struct GoldenMeasurementsCase {
 }
 */
 
+#[derive(Clone, Deserialize)]
+struct EmbeddingMode {
+    id: String,
+    signing_algo: SigningAlgo,
+    e2ee: bool,
+    signature_kind: CompletionSignatureKind,
+}
+
 #[derive(Deserialize)]
 struct LiveCases {
     // golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
     amd_kds_url: String,
     receipts: Vec<ReceiptMode>,
+    embeddings: Vec<EmbeddingMode>,
     pq_messages: Vec<ReceiptMode>,
     systemone: Vec<SigningAlgo>,
 }
@@ -267,10 +277,14 @@ fn main() -> io::Result<()> {
     */
 
     for model in select_models(&catalog, "embeddings")? {
-        trials.push(live_test(
-            format!("embeddings/{}", model.id),
-            move || async move { embeddings::verify(&model.id).await },
-        ));
+        for mode in &cases.embeddings {
+            let id = model.id.clone();
+            let mode = mode.clone();
+            trials.push(live_test(
+                format!("embeddings/{}/{id}", mode.id),
+                move || async move { embeddings::verify(&id, &mode).await },
+            ));
+        }
     }
 
     for model in select_models(&catalog, "images")? {

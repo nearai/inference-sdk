@@ -265,6 +265,13 @@ func (m chatMode) expectsModel(model liveModel) bool {
 	return model.Provider == "near" && (!m.isPQ() || m.E2EE)
 }
 
+type embeddingMode struct {
+	ID            string
+	Algo          nearai.SigningAlgo `json:"signing_algo"`
+	E2EE          bool
+	SignatureKind string `json:"signature_kind"`
+}
+
 type liveCases struct {
 	GoldenMeasurements struct {
 		BaseURL string `json:"base_url"`
@@ -273,6 +280,7 @@ type liveCases struct {
 	Chat       []chatMode
 	AMDKDSURL  string `json:"amd_kds_url"`
 	Receipts   []receiptMode
+	Embeddings []embeddingMode
 	PQMessages []receiptMode `json:"pq_messages"`
 	SystemOne  []nearai.SigningAlgo
 }
