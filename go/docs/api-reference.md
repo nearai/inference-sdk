@@ -52,9 +52,9 @@ completion chunk. [Chat example](../../examples/example-go/gateway/chat-completi
 
 `POST /v1/embeddings`
 
-Use E2EE v4 with ML-DSA-65 to verify a model receipt. Plaintext ML-DSA verifies
-a Gateway receipt. Ed25519 and ECDSA receipt lookups can return HTTP 404
-even when the response includes an ID.
+With Ed25519 or ECDSA, the model signs embedding receipts with or without
+E2EE. With ML-DSA, the Gateway signs plaintext responses and the model
+signs E2EE v4 responses.
 
 ```go
 client, err := nearai.NewInferenceClient(nearai.InferenceOptions{

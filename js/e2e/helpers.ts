@@ -2,7 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isApiError as isGenericApiError } from '../dist/index.js';
-import type { SigningIdentity } from '../dist/node.js';
+import type {
+  CompletionSignatureKind,
+  SigningAlgo,
+  SigningIdentity,
+} from '../dist/node.js';
 import { createDefaultAmdCpuVerifier, isApiError } from '../dist/node.js';
 
 type ReceiptMode = { id: string; amd?: boolean } & (
@@ -17,6 +21,13 @@ type PostQuantumMode = {
   version: 4;
 };
 
+type EmbeddingMode = {
+  id: string;
+  signing_algo: SigningAlgo;
+  e2ee: boolean;
+  signature_kind: CompletionSignatureKind;
+};
+
 export const cases: {
   golden_measurements: { base_url: string; model: string };
   chat: ((ReceiptMode | PostQuantumMode) & {
@@ -27,6 +38,7 @@ export const cases: {
   })[];
   amd_kds_url: string;
   receipts: ReceiptMode[];
+  embeddings: EmbeddingMode[];
   pq_messages: Omit<PostQuantumMode, 'version'>[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(

@@ -52,7 +52,8 @@ go -C go test -tags=e2e ./e2e -v -timeout 15m
 ```
 
 Run precompiled Go test binaries from the repository root.
-Live tests allow two retries per inference request.
+Embeddings and image generation run without inference retries. Other tests
+allow up to two retries per inference request.
 
 ## CI configuration
 
@@ -116,5 +117,9 @@ CGO_ENABLED=0 go -C go test -tags=e2e ./e2e -run '^TestChat$/^pq_' -count=1
 Messages tests use ML-DSA-65 and ML-DSA-87 for NEAR models and retain the
 classical signing modes for external models. Both JSON and streaming cases
 require visible text, an `end_turn` finish and a matching Gateway receipt.
+
+Embeddings tests send two inputs and verify the receipt for the whole batch.
+They cover plaintext and E2EE v4 with Ed25519, ECDSA and ML-DSA-65. Only
+plaintext ML-DSA expects a Gateway receipt. The other cases expect a model receipt.
 
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.
