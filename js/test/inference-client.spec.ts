@@ -2535,47 +2535,67 @@ describe('inference client', () => {
     expect(gateway.state.completionRequests).toBe(0);
   });
 
-  test.each(['http', 'empty'] as const)(
-    'does not fall back to Gateway-only when NEAR evidence is %s',
-    async (failure) => {
-      const gateway = createTestGateway();
-      jest.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
-        const request = new Request(input, init);
-        const url = new URL(request.url);
-        if (
-          url.pathname === '/v1/attestation/report' &&
-          url.searchParams.has('model')
-        ) {
-          expect(url.searchParams.get('provider')).toBe('near');
-          return Promise.resolve(
-            failure === 'http'
-              ? new Response('', { status: 503 })
-              : jsonResponse({ model_attestations: [] }),
-          );
-        }
-        return gateway.fetch(request);
-      });
-      const client = new InferenceClient({
-        ...inferenceClientOptions(gateway),
-        e2ee: false,
+  test('does not fall back to Gateway-only when NEAR evidence is empty', async () => {
+    const gateway = createTestGateway({
+      firstModelAttestationResponse: jsonResponse({ model_attestations: [] }),
+    });
+    mockProviderSignatures(gateway);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+    });
+
+    await expect(
+      client.fetch(`${baseUrl}chat/completions`, chatRequest({ messages: [] })),
+    ).rejects.toMatchObject({
+      failure: { code: 'policy.model_attestation_required' },
+    });
+    expect(gateway.state.completionRequests).toBe(0);
+  });
+
+  test('blocks Chat on a model attestation 503 and recovers on the next call', async () => {
+    const gateway = createTestGateway({
+      firstModelAttestationResponse: new Response(null, { status: 503 }),
+    });
+    mockProviderSignatures(gateway);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: false,
+    });
+    const chat = () =>
+      client.chat.completions.create({
+        model,
+        messages: [{ role: 'user', content: 'hello' }],
       });
 
-      await expect(
-        client.fetch(
-          `${baseUrl}chat/completions`,
-          chatRequest({ messages: [] }),
-        ),
-      ).rejects.toMatchObject({
+    await expect(chat()).rejects.toMatchObject({
+      cause: {
         failure: {
-          code:
-            failure === 'http'
-              ? 'api.http_status'
-              : 'policy.model_attestation_required',
+          code: 'api.http_status',
+          details: { resource: 'model_attestation', status: 503 },
+          retryable: true,
         },
-      });
-      expect(gateway.state.completionRequests).toBe(0);
-    },
-  );
+      },
+    });
+    expect(gateway.state).toMatchObject({
+      gatewayAttestationRequests: 1,
+      modelAttestationRequests: 1,
+      completionRequests: 0,
+      signatureRequests: 0,
+    });
+
+    const completion = await chat();
+    await expect(client.verifyResponse(completion.id)).resolves.toMatchObject({
+      id: completion.id,
+      signatureKind: 'provider_tee',
+    });
+    expect(gateway.state).toMatchObject({
+      gatewayAttestationRequests: 2,
+      modelAttestationRequests: 2,
+      completionRequests: 1,
+      signatureRequests: 1,
+    });
+  });
 
   test('encrypts rich content and forwards other Chat fields to the Gateway', async () => {
     const gateway = createTestGateway();

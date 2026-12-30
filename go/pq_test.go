@@ -599,8 +599,9 @@ func TestPQCandidateCollateralErrors(t *testing.T) {
 	rejected := failure("binding.model_public_key_mismatch", nil)
 	for _, failures := range [][]error{
 		{unavailable, unavailable},
-		{rejected, unavailable},
 		{unavailable, rejected},
+		{rejected, unavailable},
+		{rejected, rejected},
 	} {
 		i := 0
 		client := pqClient{
@@ -618,15 +619,12 @@ func TestPQCandidateCollateralErrors(t *testing.T) {
 		if i != len(failures) {
 			t.Fatal("expected verification of both candidates")
 		}
-		if !slices.Contains(failures, rejected) {
-			if err != unavailable {
-				t.Fatalf("expected original collateral error, got %v", err)
+		if slices.Contains(failures, rejected) {
+			if requireCode(t, err, "binding.model_public_key_mismatch").Retryable {
+				t.Fatal("a binding failure must not be retryable")
 			}
-		} else {
-			requireCode(t, err, "binding.model_public_key_mismatch")
-			if !errors.Is(err, rejected) {
-				t.Fatal("lost binding failure")
-			}
+		} else if !requireCode(t, err, "quote.collateral_unavailable").Retryable {
+			t.Fatal("collateral failures should be retryable")
 		}
 	}
 }

@@ -105,7 +105,7 @@ async def test_reuses_collateral_verified_during_backoff(monkeypatch):
 
 
 @pytest.mark.parametrize(('delay', 'count'), [('0', 2), ('60', 1), ('invalid', 1)])
-async def test_bounded_retry(monkeypatch, delay, count):
+async def test_bounded_retry_and_recovery(monkeypatch, delay, count):
     get = AsyncMock(return_value=response(429, delay=delay))
     monkeypatch.setattr(httpx.AsyncClient, 'get', get)
     with pytest.raises(VerificationError) as error:
@@ -113,6 +113,11 @@ async def test_bounded_retry(monkeypatch, delay, count):
     assert error.value.failure.code == 'quote.collateral_unavailable'
     assert error.value.failure.retryable
     assert get.await_count == count
+
+    get.return_value = response(200, b'ok')
+    entry = await fetch_snp_collateral(PATH)
+    assert entry.value == '6f6b'
+    assert get.await_count == count + 1
 
 
 async def test_supplied_snp_collateral_verifies_both_certificate_sources_without_kds(

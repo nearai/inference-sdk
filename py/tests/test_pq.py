@@ -353,7 +353,8 @@ async def test_pq_preserves_collateral_errors_before_inference(failures):
         assert caught.value.failure.code == 'binding.model_public_key_mismatch'
         assert not caught.value.retryable
     else:
-        assert caught.value is unavailable
+        assert caught.value.failure.code == 'quote.collateral_unavailable'
+        assert caught.value.retryable
 
 
 @pytest.mark.parametrize(

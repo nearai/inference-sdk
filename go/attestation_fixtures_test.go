@@ -13,12 +13,13 @@ import (
 	"testing"
 )
 
-func requireCode(t *testing.T, e error, code string) {
+func requireCode(t *testing.T, e error, code string) *Error {
 	t.Helper()
 	var failure *Error
 	if !errors.As(e, &failure) || failure.Code != code {
 		t.Fatalf("want %s, got %v", code, e)
 	}
+	return failure
 }
 func attestationFixture(t *testing.T, algo SigningAlgo) (Attestation, QuoteVerificationResult, ed25519.PrivateKey) {
 	t.Helper()

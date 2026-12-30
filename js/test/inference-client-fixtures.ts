@@ -8,6 +8,7 @@ import {
   InferenceClient,
   type InferenceClientOptions,
   type TdxQuoteVerificationResult,
+  VerificationError,
   type VerifyOptions,
 } from '../src';
 import type {
@@ -93,6 +94,7 @@ type CompletionRequest = {
 
 type TestGatewayState = {
   completionRequests: number;
+  signatureRequests: number;
   gatewayAttestationRequests: number;
   readonly gatewayAttestationIncludeSpkiFingerprints: boolean[];
   readonly metadataModels: string[];
@@ -140,6 +142,8 @@ type CreateTestGatewayParams = {
   readonly attestationSupported?: boolean;
   readonly includeNullableResponseFields?: boolean;
   readonly includeSecondModelAttestation?: boolean;
+  readonly firstModelAttestationResponse?: Response;
+  readonly modelReplicas?: readonly string[];
   readonly sharedModelSigner?: boolean;
   readonly encryptedRefusal?: string;
   readonly streamRecordSeparators?: readonly string[];
@@ -266,6 +270,25 @@ export function streamResponse(events: readonly string[]): Response {
   });
 }
 
+function ephemeralModelBinding(publicKey: Uint8Array, name: string) {
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(Buffer.byteLength(name));
+  return createHash('sha256')
+    .update('nearai-ephemeral-ed25519-model-key-v1\0')
+    .update(publicKey)
+    .update(length)
+    .update(name)
+    .update(Buffer.of(0))
+    .digest();
+}
+
+type AttestationFixtureOptions = {
+  gatewaySpkiFingerprint?: string;
+  ephemeralModel?: string;
+  quoteSuffix?: string;
+  outcome?: string;
+};
+
 export function createTestGateway({
   expectedRequestHeader = aggregatorHeader,
   includeModelPublicKey = true,
@@ -273,6 +296,8 @@ export function createTestGateway({
   attestationSupported = true,
   includeNullableResponseFields = false,
   includeSecondModelAttestation = false,
+  firstModelAttestationResponse,
+  modelReplicas,
   sharedModelSigner = false,
   encryptedRefusal,
   streamRecordSeparators,
@@ -290,6 +315,7 @@ export function createTestGateway({
   const quotes = new Map<string, TdxQuoteVerificationResult>();
   const state: TestGatewayState = {
     completionRequests: 0,
+    signatureRequests: 0,
     gatewayAttestationRequests: 0,
     gatewayAttestationIncludeSpkiFingerprints: [],
     metadataModels: [],
@@ -307,26 +333,26 @@ export function createTestGateway({
     nonce: string,
     signingKeyPair: nacl.SignKeyPair,
     includePublicKey: boolean,
-    gatewaySpkiFingerprint?: string,
-    quoteSuffix = '',
+    {
+      gatewaySpkiFingerprint,
+      ephemeralModel,
+      quoteSuffix = '',
+      outcome,
+    }: AttestationFixtureOptions = {},
   ) {
-    const quoteId = `${keyHex(signingKeyPair.publicKey)}:${nonce}${quoteSuffix}`;
+    const { publicKey } = signingKeyPair;
+    const quoteId = `${keyHex(publicKey)}:${nonce}${quoteSuffix}`;
+    let binding: Uint8Array = publicKey;
+    if (gatewaySpkiFingerprint !== undefined) {
+      binding = sha256(
+        Buffer.concat([publicKey, Buffer.from(gatewaySpkiFingerprint, 'hex')]),
+      );
+    } else if (ephemeralModel !== undefined) {
+      binding = ephemeralModelBinding(publicKey, ephemeralModel);
+    }
     const quote = createGatewayTlsQuote({
-      reportData:
-        gatewaySpkiFingerprint === undefined
-          ? Buffer.concat([
-              Buffer.from(signingKeyPair.publicKey),
-              Buffer.from(nonce, 'hex'),
-            ])
-          : Buffer.concat([
-              sha256(
-                Buffer.concat([
-                  Buffer.from(signingKeyPair.publicKey),
-                  Buffer.from(gatewaySpkiFingerprint, 'hex'),
-                ]),
-              ),
-              Buffer.from(nonce, 'hex'),
-            ]),
+      reportData: Buffer.concat([binding, Buffer.from(nonce, 'hex')]),
+      debugEnabled: outcome === 'debug',
     });
     quotes.set(quoteId, quote);
     return {
@@ -336,7 +362,10 @@ export function createTestGateway({
       ...(includePublicKey
         ? { signing_public_key: keyHex(signingKeyPair.publicKey) }
         : {}),
-      intel_quote: quoteId,
+      intel_quote: outcome === 'unavailable' ? 'unavailable' : quoteId,
+      ...(ephemeralModel === undefined
+        ? {}
+        : { key_mode: 'ephemeral', model_name: ephemeralModel }),
       event_log: eventLog,
       info: { tcb_info: { app_compose: appCompose } },
       report_data: quote.reportData.toString('hex'),
@@ -344,6 +373,24 @@ export function createTestGateway({
         ? {}
         : { tls_cert_fingerprint: gatewaySpkiFingerprint }),
     };
+  }
+
+  function modelReports(nonce: string, params: URLSearchParams) {
+    const keys =
+      includeSecondModelAttestation || modelReplicas
+        ? [modelKeyPair, secondModelKeyPair]
+        : [modelKeyPair];
+    const ephemeralModel =
+      params.get('key_mode') === 'ephemeral'
+        ? (params.get('model') ?? undefined)
+        : undefined;
+    return keys.map((key, index) =>
+      createAttestation(nonce, key, includeModelPublicKey, {
+        ephemeralModel,
+        quoteSuffix: sharedModelSigner && index === 1 ? ':replica-2' : '',
+        outcome: modelReplicas?.[index],
+      }),
+    );
   }
 
   function expectRequestHeader(request: Request): void {
@@ -392,21 +439,13 @@ export function createTestGateway({
         expect(url.searchParams.get('provider')).toBe('near');
         state.modelAttestationRequests += 1;
         state.modelAttestationModels.push(url.searchParams.get('model') ?? '');
+        if (
+          state.modelAttestationRequests === 1 &&
+          firstModelAttestationResponse
+        )
+          return firstModelAttestationResponse;
         return jsonResponse({
-          model_attestations: [
-            createAttestation(nonce, modelKeyPair, includeModelPublicKey),
-            ...(includeSecondModelAttestation
-              ? [
-                  createAttestation(
-                    nonce,
-                    secondModelKeyPair,
-                    includeModelPublicKey,
-                    undefined,
-                    sharedModelSigner ? ':replica-2' : '',
-                  ),
-                ]
-              : []),
-          ],
+          model_attestations: modelReports(nonce, url.searchParams),
         });
       }
       state.gatewayAttestationRequests += 1;
@@ -415,12 +454,11 @@ export function createTestGateway({
       state.gatewayAttestationIncludeSpkiFingerprints.push(
         includeSpkiFingerprint,
       );
-      const report = createAttestation(
-        nonce,
-        gatewayKeyPair,
-        false,
-        includeSpkiFingerprint ? tlsFingerprint : undefined,
-      );
+      const report = createAttestation(nonce, gatewayKeyPair, false, {
+        gatewaySpkiFingerprint: includeSpkiFingerprint
+          ? tlsFingerprint
+          : undefined,
+      });
       const pq = gatewayKeys.find(
         ({ algorithm }) => algorithm === url.searchParams.get('signing_algo'),
       );
@@ -847,6 +885,11 @@ export function createTestGateway({
       };
     },
     tdxQuoteVerifier(quote: string): TdxQuoteVerificationResult {
+      if (quote === 'unavailable')
+        throw new VerificationError({
+          code: 'quote.collateral_unavailable',
+          retryable: true,
+        });
       const result = quotes.get(quote);
       if (result === undefined) {
         throw new Error(`Unknown quote: ${quote}`);
@@ -943,6 +986,7 @@ export function createSignatureFetch(
     const request = new Request(input, init);
     const url = new URL(request.url);
     if (url.pathname.startsWith('/v1/signature/')) {
+      gateway.state.signatureRequests += 1;
       gateway.expectRequestHeader(request);
       const completionId = url.pathname.slice('/v1/signature/'.length);
       const signature = signatures.get(completionId);

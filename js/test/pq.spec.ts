@@ -175,10 +175,14 @@ test('only uniform collateral failures are retryable before inference', async ()
       { model: cases[0].model },
     );
 
-  await expect(request(unavailable, unavailable)).rejects.toBe(unavailable);
+  await expect(request(unavailable, unavailable)).rejects.toMatchObject({
+    failure: { code: 'quote.collateral_unavailable' },
+    retryable: true,
+  });
   for (const failures of [
-    [rejected, unavailable],
     [unavailable, rejected],
+    [rejected, unavailable],
+    [rejected, rejected],
   ]) {
     await expect(request(...failures)).rejects.toMatchObject({
       failure: { code: 'binding.model_public_key_mismatch' },
@@ -186,7 +190,7 @@ test('only uniform collateral failures are retryable before inference', async ()
       retryable: false,
     });
   }
-  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch).toHaveBeenCalledTimes(4);
 });
 
 for (const c of JSON.parse(

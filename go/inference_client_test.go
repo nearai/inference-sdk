@@ -545,6 +545,38 @@ func TestGatewayStreamReceiptKeepsGatewayEvidenceWithAttestedModels(t *testing.T
 	}
 }
 
+func TestModelAttestation503BlocksChatAndRecoversOnNextCall(t *testing.T) {
+	f := newFakeCloud(t)
+	f.tee = true
+	f.firstModelStatus = http.StatusServiceUnavailable
+	client, _ := fakeClient(t, f, nil)
+	ctx := t.Context()
+
+	_, err := client.Chat.Completions.New(ctx, typedChatRequest())
+	failure := requireCode(t, err, "api.http_status")
+	if failure.Details["status"] != http.StatusServiceUnavailable || !failure.Retryable {
+		t.Fatalf("expected a retryable model attestation 503, got %v", err)
+	}
+	if f.attestations.Load() != 2 || f.modelReports.Load() != 1 || f.chats.Load() != 0 || f.signatureCalls.Load() != 0 {
+		t.Fatal("expected one Gateway and one model attestation, without Chat or signature requests")
+	}
+
+	completion, err := client.Chat.Completions.New(ctx, typedChatRequest())
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := client.VerifyResponse(ctx, completion.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if receipt.ID != completion.ID || receipt.SignatureKind != "provider_tee" {
+		t.Fatalf("unexpected receipt %s (%s)", receipt.ID, receipt.SignatureKind)
+	}
+	if f.attestations.Load() != 4 || f.modelReports.Load() != 2 || f.chats.Load() != 1 || f.signatureCalls.Load() != 1 {
+		t.Fatal("expected fresh Gateway and model evidence, one Chat and one signature lookup")
+	}
+}
+
 func TestGatewayRejectsUnacceptedSharedSignerReportBeforeChat(t *testing.T) {
 	for _, name := range []string{"policy", "evidence"} {
 		t.Run(name, func(t *testing.T) {

@@ -365,6 +365,44 @@ async fn gateway_stream_receipt_keeps_gateway_evidence_with_attested_models() {
 }
 
 #[tokio::test]
+async fn model_attestation_503_blocks_chat_and_recovers_on_next_call() {
+    let (_server, f, mut options) = setup(Fixture {
+        first_model_attestation_status: Some(503),
+        ..Default::default()
+    })
+    .await;
+    options.e2ee = false;
+    let client = InferenceClient::with_options(options).unwrap();
+
+    let error = client.create_chat_completion(body()).await.unwrap_err();
+    assert!(matches!(
+        error,
+        InferenceError::Api(ApiError::HttpStatus {
+            resource: ApiResource::ModelAttestation,
+            status: 503,
+        })
+    ));
+    assert!(error.retryable());
+    assert_eq!(f.gateway.load(Ordering::SeqCst), 1);
+    assert_eq!(f.model.load(Ordering::SeqCst), 1);
+    assert_eq!(f.chat.load(Ordering::SeqCst), 0);
+    assert_eq!(f.signatures.load(Ordering::SeqCst), 0);
+
+    let completion = client.create_chat_completion(body()).await.unwrap();
+    let id = completion["id"].as_str().unwrap();
+    let receipt = client.verify_response(id).await.unwrap();
+    assert_eq!(receipt.id, id);
+    assert_eq!(
+        receipt.signature_kind(),
+        CompletionSignatureKind::ProviderTee
+    );
+    assert_eq!(f.gateway.load(Ordering::SeqCst), 2);
+    assert_eq!(f.model.load(Ordering::SeqCst), 2);
+    assert_eq!(f.chat.load(Ordering::SeqCst), 1);
+    assert_eq!(f.signatures.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn gateway_shared_signer_rejects_second_report_evidence_and_policy_failures() {
     struct RejectSecond(AtomicUsize);
     #[async_trait]
@@ -1292,6 +1330,52 @@ async fn ephemeral_recovery_covers_streaming_and_ohttp_without_replay() {
                     );
                     assert_eq!(fixture.model.load(Ordering::SeqCst), attempt);
                 }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn model_replica_verification() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        reports: Vec<String>,
+        default_error: String,
+        ephemeral_error: Option<String>,
+    }
+
+    let cases: Vec<Case> =
+        serde_json::from_str(include_str!("../../test-fixtures/model-replicas.json")).unwrap();
+    for case in cases {
+        for (mode, expected) in [
+            (None, Some(case.default_error.as_str())),
+            (
+                Some(ModelKeyMode::Ephemeral),
+                case.ephemeral_error.as_deref(),
+            ),
+        ] {
+            let (_server, f, mut options) = setup(Fixture {
+                model_replicas: case.reports.clone(),
+                ..Default::default()
+            })
+            .await;
+            options.e2ee = true;
+            options.e2ee_version = E2eeVersion::V4;
+            options.model_key_mode = mode;
+            let client = InferenceClient::with_options(options).unwrap();
+
+            let result = client.verify("vendor/model").await;
+            assert_eq!(f.model.load(Ordering::SeqCst), 1);
+            if let Some(code) = expected {
+                let error = result.unwrap_err();
+                assert_eq!(error.code(), code);
+                assert_eq!(error.retryable(), code == "quote.collateral_unavailable");
+            } else {
+                let verified = result.unwrap();
+                let seed = if case.reports[0] == "valid" { 7 } else { 8 };
+                let key = hex::encode(fixture::key(seed).verifying_key().as_bytes());
+                assert_eq!(verified.models.len(), 1);
+                assert_eq!(verified.models[0].signing_public_key.as_ref(), Some(&key));
             }
         }
     }

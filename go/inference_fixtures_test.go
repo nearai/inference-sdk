@@ -50,6 +50,8 @@ type fakeCloud struct {
 	metadata         atomic.Int32
 	attestations     atomic.Int32
 	modelReports     atomic.Int32
+	firstModelStatus int
+	modelReplicas    []string
 	chats            atomic.Int32
 	dropChatAt       int32
 	extraModel       bool
@@ -180,6 +182,10 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if model != "" {
 			generation := f.modelReports.Add(1)
+			if generation == 1 && f.firstModelStatus != 0 {
+				w.WriteHeader(f.firstModelStatus)
+				return
+			}
 			if f.missingModelKey {
 				delete(a, "signing_public_key")
 			}
@@ -199,7 +205,7 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				other["intel_quote"] = string(encoded)
 				items = append(items, other)
 			}
-			if f.extraModel {
+			if f.extraModel || f.modelReplicas != nil {
 				other := maps.Clone(a)
 				other["signing_address"] = strings.Repeat("22", 32)
 				other["signing_public_key"] = other["signing_address"]
@@ -220,14 +226,19 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				otherQuote := q
 				otherQuote.ReportData = report
-				encoded, _ := json.Marshal(otherQuote)
-				other["intel_quote"] = string(encoded)
 				other["report_data"] = hex.EncodeToString(report)
-				if f.sharedModel {
-					items = slices.Insert(items, 1, any(other))
-				} else {
-					items = append([]any{other}, items...)
+				index := 0
+				if f.sharedModel || f.modelReplicas != nil {
+					index = 1
 				}
+				if f.modelReplicas != nil {
+					a["intel_quote"] = replicaQuote(q, f.modelReplicas[0])
+					other["intel_quote"] = replicaQuote(otherQuote, f.modelReplicas[1])
+				} else {
+					encoded, _ := json.Marshal(otherQuote)
+					other["intel_quote"] = string(encoded)
+				}
+				items = slices.Insert(items, index, any(other))
 			}
 
 			if f.badModel {
@@ -366,7 +377,20 @@ func (f *fakeCloud) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}
 }
+
+func replicaQuote(quote QuoteVerificationResult, outcome string) string {
+	if outcome == "unavailable" {
+		return "unavailable"
+	}
+	quote.DebugEnabled = outcome == "debug"
+	encoded, _ := json.Marshal(quote)
+	return string(encoded)
+}
+
 func fakeQuote(ctx context.Context, raw string) (QuoteVerificationResult, error) {
+	if raw == "unavailable" {
+		return QuoteVerificationResult{}, &Error{Code: "quote.collateral_unavailable", Retryable: true}
+	}
 	var q QuoteVerificationResult
 	e := json.Unmarshal([]byte(raw), &q)
 	return q, e

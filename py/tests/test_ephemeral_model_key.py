@@ -7,7 +7,9 @@ from e2e.helpers import CASES, verify_chat_evidence
 from nearai_inference_sdk.core.attestation_model import (
     verify_ephemeral_model_report_data,
 )
-from nearai_inference_sdk.utils.errors import VerificationError
+from nearai_inference_sdk.utils.errors import VerificationError, verification_failure
+
+from .support.paths import SHARED_FIXTURES
 
 
 def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
@@ -40,6 +42,73 @@ def test_ephemeral_model_key_binds_model_signer_and_nonce() -> None:
         verify_ephemeral_model_report_data(report, nonce, signer, model, 'ed25519')
 
 
+def _replica_reports(gateways, nonce, ephemeral_model):
+    reports = [g.model_attestation(nonce, ephemeral_model) for g in gateways]
+    if ephemeral_model is not None:
+        reports.append({**reports[0], 'key_mode': 'future'})
+        malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
+        reports.insert(0, malformed)
+        reports.append(malformed)
+    return reports
+
+
+@pytest.mark.parametrize('mode', ['default', 'ephemeral'])
+@pytest.mark.parametrize(
+    'scenario', json.loads((SHARED_FIXTURES / 'model-replicas.json').read_text())
+)
+async def test_model_replica_verification(monkeypatch, mode, scenario):
+    from nearai_inference_sdk import (
+        CpuVerifiers,
+        ModelAttestationVerifiers,
+        ModelVerificationOptions,
+    )
+
+    from .support.gateway import MODEL, Gateway
+
+    replicas = [Gateway(seed=bytes([seed]) * 32) for seed in (7, 8)]
+    gateway = replicas[0]
+    replicas[1].quotes = gateway.quotes
+    ephemeral = mode == 'ephemeral'
+
+    def reports(nonce, ephemeral_model):
+        result = []
+        for replica, outcome in zip(replicas, scenario['reports'], strict=True):
+            replica.bad_quote = outcome == 'debug'
+            report = replica.model_attestation(nonce, ephemeral_model)
+            if outcome == 'unavailable':
+                report['intel_quote'] = 'unavailable'
+            result.append(report)
+        return result
+
+    def verify(quote):
+        if quote == 'unavailable':
+            raise verification_failure('quote.collateral_unavailable', retryable=True)
+        return gateway.quotes[quote]
+
+    monkeypatch.setattr(gateway, 'model_attestations', reports)
+    gateway.install(monkeypatch)
+    async with gateway.client(
+        e2ee_version=4,
+        model_key_mode='ephemeral' if ephemeral else None,
+        model_verification=ModelVerificationOptions(
+            verifiers=ModelAttestationVerifiers(cpu=CpuVerifiers(intel=verify))
+        ),
+    ) as client:
+        error = scenario[f'{mode}_error']
+        if error:
+            with pytest.raises(VerificationError) as caught:
+                await client.verify(MODEL)
+            assert caught.value.failure.code == error
+            assert caught.value.retryable == (error == 'quote.collateral_unavailable')
+        else:
+            verified = await client.verify(MODEL)
+            valid = scenario['reports'].index('valid')
+            assert [model.signing_public_key for model in verified.models] == [
+                replicas[valid].public_key
+            ]
+        assert gateway.model_requests == [MODEL]
+
+
 @pytest.mark.parametrize('selected_index', [0, 1])
 @pytest.mark.parametrize('signing_algo', ['ed25519', 'ecdsa'])
 @pytest.mark.parametrize('ephemeral', [False, True])
@@ -47,7 +116,6 @@ async def test_session_selects_once_and_binds_receipts(
     monkeypatch, selected_index, signing_algo, ephemeral
 ):
     import hashlib
-    from dataclasses import replace
     from unittest.mock import Mock
 
     import httpx
@@ -70,30 +138,7 @@ async def test_session_selects_once_and_binds_receipts(
             and 'model' in request.url.params
         ):
             nonce = request.url.params['nonce']
-            reports = [g.attestation(nonce) for g in gateways]
-            if ephemeral:
-                model_bytes = MODEL.encode()
-                for report in reports:
-                    digest = hashlib.sha256(
-                        f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
-                        + bytes.fromhex(report['signing_public_key'])
-                        + len(model_bytes).to_bytes(4, 'big')
-                        + model_bytes
-                        + b'\0'
-                    ).digest()
-                    data = digest + bytes.fromhex(nonce)
-                    report.update(
-                        key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
-                    )
-                    quote_id = report['intel_quote']
-                    gateway.quotes[quote_id] = replace(
-                        gateway.quotes[quote_id], report_data=data
-                    )
-            if ephemeral:
-                reports.append({**reports[0], 'key_mode': 'future'})
-                malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
-                reports.insert(0, malformed)
-                reports.append(malformed)
+            reports = _replica_reports(gateways, nonce, MODEL if ephemeral else None)
             return httpx.Response(200, json={'model_attestations': reports})
         return await original_handle(request)
 
@@ -198,44 +243,14 @@ def _chat_error(status, code):
 
 
 def _install_ephemeral_gateway(monkeypatch, gateway, on_chat):
-    import hashlib
-    from dataclasses import replace
-
-    import httpx
-
-    from .support.gateway import MODEL
     from .support.gateway_ohttp import ObliviousGateway
 
     original = gateway.handle
-    algo = gateway.signing_algo
 
     async def handle(request):
         if request.url.path == '/v1/chat/completions':
             return await on_chat(request)
-        response = await original(request)
-        if (
-            request.url.path == '/v1/attestation/report'
-            and 'model' in request.url.params
-        ):
-            payload = response.json()
-            for report in payload['model_attestations']:
-                name = MODEL.encode()
-                data = hashlib.sha256(
-                    f'nearai-ephemeral-{algo}-model-key-v1\0'.encode()
-                    + bytes.fromhex(report['signing_public_key'])
-                    + len(name).to_bytes(4, 'big')
-                    + name
-                    + b'\0'
-                ).digest() + bytes.fromhex(report['request_nonce'])
-                report.update(
-                    key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
-                )
-                quote_id = report['intel_quote']
-                gateway.quotes[quote_id] = replace(
-                    gateway.quotes[quote_id], report_data=data
-                )
-            return httpx.Response(200, json=payload)
-        return response
+        return await original(request)
 
     monkeypatch.setattr(gateway, 'handle', handle)
     if isinstance(gateway, ObliviousGateway):
@@ -439,13 +454,8 @@ async def test_manual_ephemeral_ecdsa_pin_and_endpoints():
 async def test_recovery_reuses_candidates_without_extending_expiry(
     monkeypatch, signing_algo, status, code, rotate
 ):
-    import openai
-
-    ephemeral = True
-    import hashlib
-    from dataclasses import replace
-
     import httpx
+    import openai
 
     from .support.gateway import MODEL, Gateway
 
@@ -468,30 +478,7 @@ async def test_recovery_reuses_candidates_without_extending_expiry(
         ):
             fetched += 1
             nonce = request.url.params['nonce']
-            reports = [g.attestation(nonce) for g in gateways]
-            if ephemeral:
-                model_bytes = MODEL.encode()
-                for report in reports:
-                    digest = hashlib.sha256(
-                        f'nearai-ephemeral-{signing_algo}-model-key-v1\0'.encode()
-                        + bytes.fromhex(report['signing_public_key'])
-                        + len(model_bytes).to_bytes(4, 'big')
-                        + model_bytes
-                        + b'\0'
-                    ).digest()
-                    data = digest + bytes.fromhex(nonce)
-                    report.update(
-                        key_mode='ephemeral', model_name=MODEL, report_data=data.hex()
-                    )
-                    quote_id = report['intel_quote']
-                    gateway.quotes[quote_id] = replace(
-                        gateway.quotes[quote_id], report_data=data
-                    )
-            if ephemeral:
-                reports.append({**reports[0], 'key_mode': 'future'})
-                malformed = {k: v for k, v in reports[0].items() if k != 'intel_quote'}
-                reports.insert(0, malformed)
-                reports.append(malformed)
+            reports = _replica_reports(gateways, nonce, MODEL)
             return httpx.Response(200, json={'model_attestations': reports})
         return await original_handle(request)
 

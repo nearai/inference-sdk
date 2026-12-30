@@ -109,16 +109,23 @@ test.each([
   ['0', 2],
   ['60', 1],
   ['invalid', 1],
-] as const)('bounded retry for Retry-After %s', async (delay, count) => {
-  const get = jest
-    .spyOn(globalThis, 'fetch')
-    .mockImplementation(async () => throttled(delay));
-  await expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
-    failure: { code: 'quote.collateral_unavailable', retryable: true },
-  });
-  await expect(kds.fetchSnpCollateral(path)).rejects.toBeDefined();
-  expect(get).toHaveBeenCalledTimes(count * 2);
-});
+] as const)(
+  'bounds KDS retries and recovers after Retry-After %s',
+  async (delay, count) => {
+    const get = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => throttled(delay));
+    await expect(kds.fetchSnpCollateral(path)).rejects.toMatchObject({
+      failure: { code: 'quote.collateral_unavailable', retryable: true },
+    });
+    expect(get).toHaveBeenCalledTimes(count);
+
+    get.mockResolvedValueOnce(new Response('ok'));
+    const entry = await kds.fetchSnpCollateral(path);
+    expect(entry.value).toBe('6f6b');
+    expect(get).toHaveBeenCalledTimes(count + 1);
+  },
+);
 
 const fixture = (file: string) =>
   readFileSync(resolve(__dirname, '../../rs/src/dstack/fixtures', file));

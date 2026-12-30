@@ -165,18 +165,46 @@ func TestSNPCollateralVerifiedDuringBackoff(t *testing.T) {
 	})
 }
 
-func TestSNPCollateralRetryBudget(t *testing.T) {
-	for delay, want := range map[string]int{"0": 2, "60": 1, "invalid": 1} {
-		var calls int
-		var kds snpCollateralClient
-		kds.client.Transport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
-			calls++
-			return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {delay}}, Body: http.NoBody}, nil
-		})
-		if _, err := kds.fetch(t.Context(), amdKDSAPIURL+"/vcek/v1/Turin/crl"); err == nil || calls != want {
-			t.Fatalf("delay %s: %d requests, error %v", delay, calls, err)
-		}
+func TestSNPCollateralRetryBudgetAndRecovery(t *testing.T) {
+	// An embedded certificate chain leaves just the CRL to fetch from KDS.
+	raw := readSNPFixture(t, "../test-fixtures/turin-with-chain.scale")
+	proof, err := snptdxverifier.Prepare(t.Context(), hex.EncodeToString(raw))
+	if err != nil {
+		t.Fatal(err)
 	}
+	evidence := SNPReportEvidence(proof.SNPReport)
+	crl := readSNPFixture(t, "../rs/src/dstack/fixtures/turin.crl")
+	const base = "https://kds.example/recovery"
+	verify := CreateDefaultAMDCPUVerifier(base)
+	previous := amdKDS.client.Transport
+	t.Cleanup(func() { amdKDS.client.Transport = previous })
+
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(time.Until(time.Unix(1797292800, 0))) // Signed fixture validity window.
+		for delay, want := range map[string]int{"0": 2, "60": 1, "invalid": 1} {
+			var calls int
+			amdKDS.client.Transport = gpuTestTransport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if calls > want {
+					return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(crl))}, nil
+				}
+				return &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": {delay}}, Body: http.NoBody}, nil
+			})
+			_, err := verify(t.Context(), evidence)
+			failure := requireCode(t, err, "quote.collateral_unavailable")
+			if !failure.Retryable || calls != want {
+				t.Fatalf("delay %s: %d requests, error %v", delay, calls, err)
+			}
+
+			claims, err := verify(t.Context(), evidence)
+			if err != nil || !bytes.Equal(claims.ReportData, evidence.Report[0x50:0x90]) || calls != want+1 {
+				t.Fatalf("delay %s: recovery after %d requests, error %v", delay, calls, err)
+			}
+			if entry, ok := amdKDS.cache.peek(base + "/vcek/v1/Turin/crl"); ok {
+				amdKDS.cache.evict(entry)
+			}
+		}
+	})
 }
 
 func TestSNPCollateralRefetchesExpiredCRL(t *testing.T) {

@@ -4,12 +4,15 @@ import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import nacl from 'tweetnacl';
 import fixture from '../../test-fixtures/ephemeral-model-key.json';
+import replicaCases from '../../test-fixtures/model-replicas.json';
 import { verifyEphemeralModelReportData } from '../src/core/attestation-model';
 import { prepareE2eeV4Request } from '../src/core/e2ee-request';
 import { InferenceClient } from '../src/core/inference-client';
 import {
   createTestGateway,
   inferenceClientOptions,
+  keyHex,
+  keyPair,
   model,
 } from './inference-client-fixtures';
 
@@ -148,11 +151,6 @@ test.each(
 )('recovery without replay: %o', async ({ status, stream, ohttp, rotate }) => {
   const gateway = createTestGateway({ includeSecondModelAttestation: true });
   const pins: Array<string | null> = [];
-  const quotes = new Map<string, Buffer>();
-  const modelBytes = Buffer.from(model);
-  const modelLength = Buffer.alloc(4);
-  modelLength.writeUInt32BE(modelBytes.length);
-
   let sent = 0;
   const innerFetch: typeof globalThis.fetch = async (input, init) => {
     const request = new Request(input, init);
@@ -182,42 +180,12 @@ test.each(
       );
     }
 
-    const response = await gateway.fetch(request);
     if (
-      !url.searchParams.has('model') ||
-      url.pathname !== '/v1/attestation/report'
+      url.searchParams.has('model') &&
+      url.pathname === '/v1/attestation/report'
     )
-      return response;
-    expect(url.searchParams.get('key_mode')).toBe('ephemeral');
-    const { model_attestations: reports } = (await response.json()) as {
-      model_attestations: Array<{
-        intel_quote: string;
-        signing_address: string;
-        request_nonce: string;
-      }>;
-    };
-    return Response.json({
-      model_attestations: reports.map((report) => {
-        const digest = createHash('sha256')
-          .update('nearai-ephemeral-ed25519-model-key-v1\0')
-          .update(Buffer.from(report.signing_address, 'hex'))
-          .update(modelLength)
-          .update(modelBytes)
-          .update(Buffer.from([0]))
-          .digest();
-        const reportData = Buffer.concat([
-          digest,
-          Buffer.from(report.request_nonce, 'hex'),
-        ]);
-        quotes.set(report.intel_quote, reportData);
-        return {
-          ...report,
-          key_mode: 'ephemeral',
-          model_name: model,
-          report_data: reportData.toString('hex'),
-        };
-      }),
-    });
+      expect(url.searchParams.get('key_mode')).toBe('ephemeral');
+    return gateway.fetch(request);
   };
   const endpoint = ohttp
     ? await createOhttpEndpoint({
@@ -236,19 +204,6 @@ test.each(
       ...(ohttp ? { ohttp: true as const } : { ohttp: undefined }),
       signingAlgo: 'ed25519',
       modelKeyMode: 'ephemeral',
-      modelVerification: {
-        verifiers: {
-          cpu: {
-            intel: (quote) => {
-              const original = gateway.tdxQuoteVerifier(quote);
-              const reportData = quotes.get(quote);
-              if (reportData === undefined)
-                throw new Error('missing ephemeral quote');
-              return { ...original, reportData };
-            },
-          },
-        },
-      },
     });
     const request = {
       model,
@@ -287,10 +242,6 @@ test.each([0, 1])(
   'ephemeral sessions pin choice %i for encryption and receipt verification',
   async (chosen) => {
     const gateway = createTestGateway({ includeSecondModelAttestation: true });
-    const quotes = new Map<string, Buffer>();
-    const modelBytes = Buffer.from(model);
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(modelBytes.length);
     const fetch = jest
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input, init) => {
@@ -300,30 +251,10 @@ test.each([0, 1])(
         const payload = (await response.json()) as {
           model_attestations: Array<{
             intel_quote: string;
-            signing_address: string;
-            request_nonce: string;
+            key_mode: string;
           }>;
         };
-        const reports = payload.model_attestations.map((report) => {
-          const digest = createHash('sha256')
-            .update('nearai-ephemeral-ed25519-model-key-v1\0')
-            .update(Buffer.from(report.signing_address, 'hex'))
-            .update(length)
-            .update(modelBytes)
-            .update(Buffer.from([0]))
-            .digest();
-          const reportData = Buffer.concat([
-            digest,
-            Buffer.from(report.request_nonce, 'hex'),
-          ]);
-          quotes.set(report.intel_quote, reportData);
-          return {
-            ...report,
-            key_mode: 'ephemeral',
-            model_name: model,
-            report_data: reportData.toString('hex'),
-          };
-        });
+        const reports = payload.model_attestations;
         const firstReport = reports[0];
         if (!firstReport) throw new Error('Expected a model report');
         reports.push({ ...firstReport, key_mode: 'future' });
@@ -342,19 +273,6 @@ test.each([0, 1])(
         ...inferenceClientOptions(gateway),
         e2eeVersion: 4,
         modelKeyMode: 'ephemeral',
-        modelVerification: {
-          verifiers: {
-            cpu: {
-              intel: (quote) => {
-                const original = gateway.tdxQuoteVerifier(quote);
-                const reportData = quotes.get(quote);
-                if (reportData === undefined)
-                  throw new Error('missing quote binding');
-                return { ...original, reportData };
-              },
-            },
-          },
-        },
       });
       const session = await client.session();
       const reports = session.attestationResult.models;
@@ -430,6 +348,36 @@ test.each([0, 1])(
     }
   },
 );
+
+describe.each(['default', 'ephemeral'] as const)('%s model keys', (mode) => {
+  afterEach(() => jest.restoreAllMocks());
+
+  test.each(replicaCases)('verifies replicas $reports', async (scenario) => {
+    const gateway = createTestGateway({ modelReplicas: scenario.reports });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(gateway.fetch);
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2eeVersion: 4,
+      modelKeyMode: mode === 'ephemeral' ? mode : undefined,
+    });
+
+    const error =
+      mode === 'ephemeral' ? scenario.ephemeral_error : scenario.default_error;
+    if (error) {
+      await expect(client.verify(model)).rejects.toMatchObject({
+        failure: { code: error },
+        retryable: error === 'quote.collateral_unavailable',
+      });
+    } else {
+      const verified = await client.verify(model);
+      const valid = scenario.reports.indexOf('valid');
+      expect(verified.models.map((report) => report.signingPublicKey)).toEqual([
+        keyHex(keyPair(valid + 2).publicKey),
+      ]);
+    }
+    expect(gateway.state.modelAttestationRequests).toBe(1);
+  });
+});
 
 test('default mode keeps the first eligible report without random selection', async () => {
   const gateway = createTestGateway({ includeSecondModelAttestation: true });

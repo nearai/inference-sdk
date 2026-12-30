@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -300,6 +301,58 @@ func TestSharedEphemeralVectors(t *testing.T) {
 			requireCode(t, err, "binding.report_data_mismatch")
 		} else if err != nil {
 			t.Fatalf("verify %s report for %s: %v", vector.Algorithm, vector.Model, err)
+		}
+	}
+}
+
+func TestModelReplicaVerification(t *testing.T) {
+	data, err := os.ReadFile("../test-fixtures/model-replicas.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Reports        []string
+		DefaultError   string `json:"default_error"`
+		EphemeralError string `json:"ephemeral_error"`
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		for mode, want := range map[string]string{"default": tc.DefaultError, "ephemeral": tc.EphemeralError} {
+			t.Run(mode+"/"+strings.Join(tc.Reports, "-"), func(t *testing.T) {
+				f := newFakeCloud(t)
+				f.tee = true
+				f.modelReplicas = tc.Reports
+				client, _ := fakeClient(t, f, func(o *InferenceOptions) {
+					o.E2EE = true
+					o.E2EEVersion = E2EEVersion4
+					if mode == "ephemeral" {
+						o.ModelKeyMode = mode
+					}
+				})
+				result, err := client.Verify(t.Context(), "canonical/model")
+				if f.modelReports.Load() != 1 {
+					t.Fatalf("expected one model attestation request, got %d", f.modelReports.Load())
+				}
+				if want != "" {
+					failure := requireCode(t, err, want)
+					if failure.Retryable != (want == "quote.collateral_unavailable") {
+						t.Fatalf("%s: retryable = %t", want, failure.Retryable)
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				key := f.a.SigningPublicKey
+				if tc.Reports[1] == "valid" {
+					key = strings.Repeat("22", 32)
+				}
+				if len(result.Models) != 1 || result.Models[0].SigningPublicKey != key {
+					t.Fatal("expected only the verified replica's signing key")
+				}
+			})
 		}
 	}
 }

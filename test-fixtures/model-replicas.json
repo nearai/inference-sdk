@@ -1,0 +1,32 @@
+[
+  {
+    "reports": ["valid", "debug"],
+    "default_error": "policy.debug_enabled",
+    "ephemeral_error": null
+  },
+  {
+    "reports": ["debug", "valid"],
+    "default_error": "policy.debug_enabled",
+    "ephemeral_error": null
+  },
+  {
+    "reports": ["valid", "unavailable"],
+    "default_error": "quote.collateral_unavailable",
+    "ephemeral_error": null
+  },
+  {
+    "reports": ["unavailable", "valid"],
+    "default_error": "quote.collateral_unavailable",
+    "ephemeral_error": null
+  },
+  {
+    "reports": ["debug", "debug"],
+    "default_error": "policy.debug_enabled",
+    "ephemeral_error": "policy.debug_enabled"
+  },
+  {
+    "reports": ["unavailable", "unavailable"],
+    "default_error": "quote.collateral_unavailable",
+    "ephemeral_error": "quote.collateral_unavailable"
+  }
+]

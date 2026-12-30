@@ -345,13 +345,27 @@ mod tests {
             server.reset().await;
             Mock::given(method("GET"))
                 .respond_with(ResponseTemplate::new(429).insert_header("Retry-After", delay))
+                .up_to_n_times(count as u64)
                 .mount(&server)
                 .await;
+            Mock::given(method("GET"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+                .mount(&server)
+                .await;
+            let url = format!("{}/vcek/v1/Turin/chip?fmcSPL=1", server.uri());
+            let Err(error) = fetch_url(&client, url.clone()).await else {
+                panic!("KDS retry budget exceeded for Retry-After {delay}");
+            };
             assert!(matches!(
-                fetch_url(&client, server.uri()).await,
-                Err(VerificationError::QuoteCollateralUnavailable)
+                error,
+                VerificationError::QuoteCollateralUnavailable
             ));
+            assert!(error.retryable());
             assert_eq!(server.received_requests().await.unwrap().len(), count);
+
+            let entry = fetch_url(&client, url).await.unwrap();
+            assert_eq!(entry.value, "ok");
+            assert_eq!(server.received_requests().await.unwrap().len(), count + 1);
         }
     }
 }

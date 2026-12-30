@@ -450,11 +450,12 @@ mod tests {
         };
 
         let unavailable = VerificationError::QuoteCollateralUnavailable;
-        let mismatch = VerificationError::ReportDataMismatch { binding: "model" };
+        let mismatch = protocol("binding.model_public_key_mismatch", "model key rejected");
         for (failures, expected) in [
             ([&unavailable, &unavailable], &unavailable),
             ([&unavailable, &mismatch], &mismatch),
             ([&mismatch, &unavailable], &mismatch),
+            ([&mismatch, &mismatch], &mismatch),
         ] {
             let failures = std::cell::RefCell::new(failures.into_iter());
 

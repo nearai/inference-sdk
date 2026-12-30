@@ -19,6 +19,9 @@ pub(super) struct Quote;
 #[async_trait]
 impl IntelCpuVerifier for Quote {
     async fn verify(&self, quote: &str) -> Result<TdxQuoteVerificationResult, VerificationError> {
+        if quote == "unavailable" {
+            return Err(VerificationError::QuoteCollateralUnavailable);
+        }
         let mut result = model_quote(TcbStatus::UpToDate);
         let quote = if let Some((label, quote)) = quote.split_once(':') {
             result.advisory_ids.push(label.to_owned());
@@ -37,6 +40,8 @@ pub(super) struct Fixture {
     pub(super) response_encoding: Option<&'static str>,
     pub(super) gateway: AtomicUsize,
     pub(super) model: AtomicUsize,
+    pub(super) first_model_attestation_status: Option<u16>,
+    pub(super) model_replicas: Vec<String>,
     pub(super) chat: AtomicUsize,
     pub(super) systemone: AtomicUsize,
     pub(super) systemone_body: Option<String>,
@@ -77,7 +82,7 @@ pub(super) struct Fixture {
     pub(super) response_status: Option<u16>,
     pub(super) chat_status: Option<u16>,
 }
-fn key(seed: u8) -> ed25519_dalek::SigningKey {
+pub(super) fn key(seed: u8) -> ed25519_dalek::SigningKey {
     ed25519_dalek::SigningKey::from_bytes(&[seed; 32])
 }
 fn report(nonce: &str, seed: u8) -> Value {
@@ -106,6 +111,28 @@ impl Fixture {
             response = response.insert_header("content-encoding", encoding);
         }
         response.set_body_bytes(body)
+    }
+
+    fn model_report(&self, nonce: &str, seed: u8, ephemeral_model: Option<&str>) -> Value {
+        let mut report = self.report(nonce, seed);
+        let Some(model) = ephemeral_model else {
+            return report;
+        };
+        let domain = if self.ecdsa {
+            b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()
+        } else {
+            b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()
+        };
+        let mut binding = domain.to_vec();
+        binding.extend(hex::decode(report["signing_public_key"].as_str().unwrap()).unwrap());
+        binding.extend_from_slice(&(model.len() as u32).to_be_bytes());
+        binding.extend_from_slice(model.as_bytes());
+        binding.push(0);
+        let data = format!("{}{nonce}", sha256_hex(&binding));
+        report["key_mode"] = json!("ephemeral");
+        report["intel_quote"] = json!(data);
+        report["report_data"] = json!(data);
+        report
     }
 
     fn report(&self, nonce: &str, seed: u8) -> Value {
@@ -177,27 +204,16 @@ impl Respond for Fixture {
                 if q.contains_key("model") {
                     let generation = self.model.fetch_add(1, Ordering::SeqCst);
                     assert_eq!(r.headers.get("x-no-aliasing").unwrap(), "true");
-                    let mut value = self.report(nonce, 7);
-                    if q.get("key_mode").is_some_and(|mode| mode == "ephemeral") {
-                        let model = q["model"].as_bytes();
-                        let domain = if self.ecdsa {
-                            b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()
-                        } else {
-                            b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()
-                        };
-                        let mut binding = domain.to_vec();
-                        binding.extend(
-                            hex::decode(value["signing_public_key"].as_str().unwrap()).unwrap(),
-                        );
-                        binding.extend_from_slice(&(model.len() as u32).to_be_bytes());
-                        binding.extend_from_slice(model);
-                        binding.push(0);
-
-                        let report_data = format!("{}{nonce}", sha256_hex(&binding));
-                        value["key_mode"] = json!("ephemeral");
-                        value["intel_quote"] = json!(report_data);
-                        value["report_data"] = json!(report_data);
+                    if generation == 0 {
+                        if let Some(status) = self.first_model_attestation_status {
+                            return ResponseTemplate::new(status);
+                        }
                     }
+                    let ephemeral_model = q
+                        .get("key_mode")
+                        .is_some_and(|mode| mode == "ephemeral")
+                        .then_some(q["model"].as_ref());
+                    let mut value = self.model_report(nonce, 7, ephemeral_model);
                     if let Some((field, override_value)) = self.model_metadata_override {
                         if let Some(override_value) = override_value {
                             value[field] = json!(override_value);
@@ -217,27 +233,23 @@ impl Respond for Fixture {
                         reports.push(malformed);
                     }
 
-                    if self.extra_model {
-                        let mut other = self.report(nonce, 8);
-                        if q.get("key_mode").is_some_and(|mode| mode == "ephemeral") {
-                            let model = q["model"].as_bytes();
-                            let domain = if self.ecdsa {
-                                b"nearai-ephemeral-ecdsa-model-key-v1\0".as_slice()
-                            } else {
-                                b"nearai-ephemeral-ed25519-model-key-v1\0".as_slice()
-                            };
-                            let mut binding = domain.to_vec();
-                            binding.extend(
-                                hex::decode(other["signing_public_key"].as_str().unwrap()).unwrap(),
-                            );
-                            binding.extend_from_slice(&(model.len() as u32).to_be_bytes());
-                            binding.extend_from_slice(model);
-                            binding.push(0);
-                            let data = format!("{}{nonce}", sha256_hex(&binding));
-                            other["key_mode"] = json!("ephemeral");
-                            other["intel_quote"] = json!(data);
-                            other["report_data"] = json!(data);
+                    if !self.model_replicas.is_empty() {
+                        reports.push(self.model_report(nonce, 8, ephemeral_model));
+                        for (report, outcome) in reports.iter_mut().zip(&self.model_replicas) {
+                            match outcome.as_str() {
+                                "valid" => {}
+                                "debug" => {
+                                    report["intel_quote"] = json!(format!(
+                                        "debug:{}",
+                                        report["intel_quote"].as_str().unwrap()
+                                    ))
+                                }
+                                "unavailable" => report["intel_quote"] = json!("unavailable"),
+                                _ => panic!("unknown replica outcome {outcome}"),
+                            }
                         }
+                    } else if self.extra_model {
+                        let other = self.model_report(nonce, 8, ephemeral_model);
                         reports.insert(usize::from(self.shared_model), other);
                     }
                     if self.shared_model {

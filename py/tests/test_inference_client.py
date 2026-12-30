@@ -10,6 +10,7 @@ import weakref
 from dataclasses import replace
 
 import httpx
+import openai
 import pytest
 from eth_account.messages import encode_defunct
 
@@ -581,6 +582,36 @@ async def test_empty_model_reports_never_fall_back_to_gateway_only(monkeypatch, 
             )
     assert rejected.value.failure.code == 'policy.model_attestation_required'
     assert gateway.completion_requests == []
+
+
+async def test_model_attestation_503_blocks_chat_and_recovers_on_next_call(monkeypatch):
+    gateway = Gateway()
+    gateway.first_model_attestation_status = 503
+    gateway.install(monkeypatch)
+    async with gateway.client(e2ee=False) as client:
+        with pytest.raises(openai.APIConnectionError) as rejected:
+            await client.chat.completions.create(model=MODEL, messages=MESSAGES)
+        cause = rejected.value.__cause__
+        assert isinstance(cause, ApiError)
+        failure = cause.failure
+        assert failure.code == 'api.http_status'
+        assert failure.details == {'resource': 'model_attestation', 'status': 503}
+        assert failure.retryable
+        assert gateway.gateway_requests == 1
+        assert gateway.model_requests == [MODEL]
+        assert gateway.completion_requests == []
+        assert gateway.signature_requests == 0
+
+        completion = await client.chat.completions.create(
+            model=MODEL, messages=MESSAGES
+        )
+        receipt = await client.verify_response(completion.id)
+        assert receipt.id == completion.id
+        assert receipt.signature_kind == 'provider_tee'
+        assert gateway.gateway_requests == 2
+        assert gateway.model_requests == [MODEL, MODEL]
+        assert len(gateway.completion_requests) == 1
+        assert gateway.signature_requests == 1
 
 
 async def test_second_shared_signer_report_must_pass_deployment_policy(monkeypatch):

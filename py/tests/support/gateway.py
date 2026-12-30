@@ -111,6 +111,7 @@ class Gateway:
         self.signatures = {}
         self.metadata = {'providerType': 'vllm', 'attestationSupported': True}
         self.model_report_count = 1
+        self.first_model_attestation_status = None
         self.additional_model_is_invalid = False
         self.bad_quote = False
         self.tail_gate: asyncio.Event | None = None
@@ -178,6 +179,36 @@ class Gateway:
             'info': {'tcb_info': {'app_compose': APP_COMPOSE}},
         }
 
+    def model_attestation(self, nonce: str, ephemeral_model: str | None = None):
+        report = self.attestation(nonce)
+        if ephemeral_model is None:
+            return report
+        model = ephemeral_model.encode()
+        digest = hashlib.sha256(
+            f'nearai-ephemeral-{self.signing_algo}-model-key-v1\0'.encode()
+            + bytes.fromhex(self.public_key)
+            + len(model).to_bytes(4, 'big')
+            + model
+            + b'\0'
+        ).digest()
+        data = digest + bytes.fromhex(nonce)
+        quote = report['intel_quote']
+        self.quotes[quote] = replace(self.quotes[quote], report_data=data)
+        report.update(
+            key_mode='ephemeral', model_name=ephemeral_model, report_data=data.hex()
+        )
+        return report
+
+    def model_attestations(self, nonce, ephemeral_model):
+        reports = [
+            self.model_attestation(nonce, ephemeral_model)
+            for _ in range(self.model_report_count)
+        ]
+        if self.additional_model_is_invalid:
+            self.bad_quote = True
+            reports.append(self.model_attestation(nonce, ephemeral_model))
+        return reports
+
     def _open_v4_chat(self, request, envelope):
         reply_key = E2eeModelKey(
             signing_algo=self.signing_algo,
@@ -222,12 +253,17 @@ class Gateway:
             nonce = request.url.params['nonce']
             if 'model' in request.url.params:
                 self.model_requests.append(request.url.params['model'])
-                attestations = [
-                    self.attestation(nonce) for _ in range(self.model_report_count)
-                ]
-                if self.additional_model_is_invalid:
-                    self.bad_quote = True
-                    attestations.append(self.attestation(nonce))
+                if (
+                    len(self.model_requests) == 1
+                    and self.first_model_attestation_status
+                ):
+                    return httpx.Response(self.first_model_attestation_status)
+                ephemeral_model = (
+                    request.url.params['model']
+                    if request.url.params.get('key_mode') == 'ephemeral'
+                    else None
+                )
+                attestations = self.model_attestations(nonce, ephemeral_model)
                 return httpx.Response(200, json={'model_attestations': attestations})
             self.gateway_requests += 1
             report = self.attestation(nonce)
