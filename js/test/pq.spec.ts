@@ -362,18 +362,28 @@ for (const c of JSON.parse(
   });
 }
 
-for (const v of JSON.parse(
+const pqVectors = JSON.parse(
   readFileSync(
     resolve(__dirname, '../../test-fixtures/pq-interop.json'),
     'utf8',
   ),
-)) {
+);
+
+// The clear response frames depend only on the format.
+const responseCases = [];
+for (const profile of pqVectors) {
+  for (const { stream, frames } of pqVectors) {
+    responseCases.push({ profile, stream, frames });
+  }
+}
+
+for (const { profile: v, stream, frames } of responseCases) {
   const modelKey = {
     signingAlgo: v.algorithm,
     publicKey: v.signing_key,
     encryptionPublicKey: v.public_key,
   };
-  const raw = JSON.stringify({ model: v.model, stream: v.stream }, null, 2);
+  const raw = JSON.stringify({ model: v.model, stream }, null, 2);
   const request = () =>
     new Request(new URL(v.path, 'https://example.test'), {
       method: 'POST',
@@ -417,16 +427,16 @@ for (const v of JSON.parse(
         salt,
         Uint8Array.of(0),
         Buffer.from(v.path),
-        Uint8Array.of(0, Number(v.stream), 0, kind, 0),
+        Uint8Array.of(0, Number(stream), 0, kind, 0),
         counter,
         Uint8Array.of(Number(kind !== E2EE_V4_FRAME_KIND_STREAM_EVENT)),
       ]);
       const ciphertext = gcm(key, nonce, aad).encrypt(
-        hexToBytes(v.frames[seq].frame),
+        hexToBytes(frames[seq].frame),
       );
       return bytesToHex(salt) + bytesToHex(ciphertext);
     };
-    if (!v.stream) {
+    if (!stream) {
       return JSON.stringify({
         encrypted_response: seal(E2EE_V4_FRAME_KIND_RESPONSE, 0),
       });
@@ -448,7 +458,7 @@ for (const v of JSON.parse(
       Buffer.from(E2EE_V4_REQUEST_DOMAIN),
       hexToBytes(pin),
       Buffer.from(`\0${v.path}\0${v.model}\0`),
-      Buffer.of(Number(v.stream)),
+      Buffer.of(Number(stream)),
     ]);
     const offset = v.enc.length / 2;
     const recipient = await suite.SetupRecipient(
@@ -468,7 +478,7 @@ for (const v of JSON.parse(
     return { frame, response, info };
   }
 
-  test(`standalone v4 round-trips a ${v.algorithm} response`, async () => {
+  test(`standalone v4 round-trips ${v.algorithm} (stream=${stream})`, async () => {
     const prepared = await prepareE2eeChatRequest({
       request: request(),
       modelKey,
@@ -487,11 +497,11 @@ for (const v of JSON.parse(
       response: reply,
       info,
     } = await modelReply(await prepared.request.text(), v.pin);
-    expect(bytesToHex(info)).toBe(v.request_info);
+    if (stream === v.stream) expect(bytesToHex(info)).toBe(v.request_info);
     expect(frame.requestNonce).toEqual(prepared.requestNonce);
     expect(new TextDecoder().decode(frame.innerJsonBytes)).toBe(raw);
 
-    if (v.stream) {
+    if (stream) {
       const wire = reply.replace('data: [DONE]\n\n', '');
       const truncated = await prepared.decryptResponse(new Response(wire));
       await expect(truncated.text()).rejects.toMatchObject({
@@ -510,7 +520,11 @@ for (const v of JSON.parse(
 
     const error = new Response(null, { status: 409 });
     await expect(prepared.decryptResponse(error)).resolves.toBe(error);
-    const unrelated = await prepared.decryptResponse(new Response(v.response));
+    const other = await prepareE2eeChatRequest({
+      request: request(),
+      modelKey,
+    });
+    const unrelated = await other.decryptResponse(new Response(reply));
     await expect(unrelated.text()).rejects.toBeInstanceOf(VerificationError);
   });
 
@@ -588,7 +602,7 @@ for (const v of JSON.parse(
       calls.posts++;
       const body = await request.text();
       const { frame, response } = await modelReply(body, pin);
-      if (v.stream && calls.posts === 1)
+      if (stream && calls.posts === 1)
         return new Response(response.replace('data: [DONE]\n\n', ''));
       calls.text = modelReceiptText(
         v.algorithm,
@@ -597,7 +611,7 @@ for (const v of JSON.parse(
         frame.requestNonce,
         v.path,
         v.model,
-        v.stream,
+        stream,
         Buffer.from(body),
         sha512(Buffer.from(response)),
       );
@@ -607,7 +621,7 @@ for (const v of JSON.parse(
     return { gateway, pin, calls, handle };
   }
 
-  test(`client verifies ${v.algorithm} receipts only after completion and rechecks Golden`, async () => {
+  test(`client verifies ${v.algorithm} receipts only after completion and rechecks Golden (stream=${stream})`, async () => {
     const { gateway, pin, calls, handle } = createPqService();
     let revoked = false;
     const client = new GoldenTestClient({
@@ -645,7 +659,7 @@ for (const v of JSON.parse(
     const service = jest.spyOn(globalThis, 'fetch').mockImplementation(handle);
     try {
       await client.verify(v.model);
-      if (v.stream) {
+      if (stream) {
         await expect(send()).rejects.toMatchObject({
           failure: { code: 'e2ee.decryption_failed' },
         });
@@ -664,12 +678,19 @@ for (const v of JSON.parse(
       revoked = true;
       await expect(send()).rejects.toThrow('revoked deployment');
       expect(calls.modelRequests).toBe(1);
-      expect(calls.posts).toBe(v.stream ? 2 : 1);
+      expect(calls.posts).toBe(stream ? 2 : 1);
     } finally {
       service.mockRestore();
     }
   });
+}
 
+for (const v of pqVectors) {
+  const modelKey = {
+    signingAlgo: v.algorithm,
+    publicKey: v.signing_key,
+    encryptionPublicKey: v.public_key,
+  };
   test(`standalone ${v.algorithm} supports non-chat v4 and rejects incomplete keys and v3`, async () => {
     const embedding = () =>
       new Request('https://example.test/v1/embeddings', {
@@ -686,7 +707,14 @@ for (const v of JSON.parse(
     expect(await prepared.request.json()).not.toHaveProperty('stream');
 
     await expect(
-      prepareE2eeChatRequest({ request: request(), modelKey, version: 3 }),
+      prepareE2eeChatRequest({
+        request: new Request(new URL(v.path, baseUrl), {
+          method: 'POST',
+          body: JSON.stringify({ model: v.model }),
+        }),
+        modelKey,
+        version: 3,
+      }),
     ).rejects.toBeInstanceOf(ApiError);
     await expect(
       prepareE2eeV4Request({

@@ -1298,6 +1298,21 @@ func pqResponseFrame(t *testing.T, x *pqExchange, tc pqKeyCase, kind byte, seq u
 	return hex.EncodeToString(aead.Seal(salt, nonce, frame, aad))
 }
 
+// The clear response frames depend only on the format.
+func pqResponseCases(t *testing.T) []pqKeyCase {
+	t.Helper()
+	profiles := pqKeyCases(t)
+	var cases []pqKeyCase
+	for _, profile := range profiles {
+		for _, response := range profiles {
+			tc := profile
+			tc.Stream, tc.Frames = response.Stream, response.Frames
+			cases = append(cases, tc)
+		}
+	}
+	return cases
+}
+
 func pqTestResponse(t *testing.T, tc pqKeyCase) (*PreparedE2EEChatRequest, string) {
 	t.Helper()
 	body := fixtureJSON(t, map[string]any{"model": tc.Model, "stream": tc.Stream})
@@ -1321,8 +1336,8 @@ func pqTestResponse(t *testing.T, tc pqKeyCase) (*PreparedE2EEChatRequest, strin
 }
 
 func TestPQClientRegistersOnlyCompleteResponses(t *testing.T) {
-	for _, tc := range pqKeyCases(t) {
-		t.Run(tc.Algorithm, func(t *testing.T) {
+	for _, tc := range pqResponseCases(t) {
+		t.Run(tc.Algorithm+"/stream="+strconv.FormatBool(tc.Stream), func(t *testing.T) {
 			params := mldsa.MLDSA65()
 			if SigningAlgo(tc.Algorithm) == MLDSA87 {
 				params = mldsa.MLDSA87()
@@ -1401,8 +1416,8 @@ func TestPQClientRegistersOnlyCompleteResponses(t *testing.T) {
 }
 
 func TestStandalonePQResponseRoundTrip(t *testing.T) {
-	for _, tc := range pqKeyCases(t) {
-		t.Run(tc.Algorithm, func(t *testing.T) {
+	for _, tc := range pqResponseCases(t) {
+		t.Run(tc.Algorithm+"/stream="+strconv.FormatBool(tc.Stream), func(t *testing.T) {
 			prepared, wire := pqTestResponse(t, tc)
 
 			if tc.Stream {
