@@ -34,7 +34,15 @@ export function clientTarget(
       signal,
       plan.pinModelKey,
     );
-    const { route, fetchSignature } = session;
+    const { route } = session;
+    function onError(error: unknown): never {
+      if (
+        isVerificationError(error) &&
+        error.failure.code === 'binding.spki_fingerprint_mismatch'
+      )
+        deployments.invalidate(model, session);
+      throw error;
+    }
     return {
       modelKey: route?.modelKey,
       retireKey: route?.ephemeral
@@ -45,21 +53,11 @@ export function clientTarget(
             save({
               ...exchange,
               binding: bindReceipt(session, policy),
-              fetchSignature,
+              fetchSignature: (query) =>
+                session.fetchSignature(query).catch(onError),
             })
         : undefined,
-      async fetch(input, init) {
-        try {
-          return await session.fetch(input, init);
-        } catch (error) {
-          if (
-            isVerificationError(error) &&
-            error.failure.code === 'binding.spki_fingerprint_mismatch'
-          )
-            deployments.invalidate(model, session);
-          throw error;
-        }
-      },
+      fetch: (input, init) => session.fetch(input, init).catch(onError),
     };
   };
 }

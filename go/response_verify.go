@@ -22,6 +22,7 @@ type VerifiedCompletionResult struct {
 
 type receiptBinding struct {
 	api                  *cloudAPI
+	onError              func(error)
 	algo                 SigningAlgo
 	gateway              *VerifiedAttestation
 	selected             *VerifiedAttestation

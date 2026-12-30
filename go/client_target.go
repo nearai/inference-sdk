@@ -16,11 +16,16 @@ func (c *clientState) clientTarget() selectTarget {
 		if err != nil {
 			return inferenceTarget{}, err
 		}
-		target := inferenceTarget{roundTrip: func(req *http.Request) (*http.Response, error) {
-			res, err := s.transport.RoundTrip(req)
+		onError := func(err error) {
 			var sdk *Error
 			if errors.As(err, &sdk) && sdk.Code == "binding.spki_fingerprint_mismatch" {
 				c.invalidateSession(model, s)
+			}
+		}
+		target := inferenceTarget{roundTrip: func(req *http.Request) (*http.Response, error) {
+			res, err := s.transport.RoundTrip(req)
+			if err != nil {
+				onError(err)
 			}
 			return res, err
 		}}
@@ -32,6 +37,7 @@ func (c *clientState) clientTarget() selectTarget {
 		}
 		if c.responseTTL != 0 {
 			target.binding = s.bindReceipt(&c.options, plan)
+			target.binding.onError = onError
 			target.record = func(id string, record *responseRecord) error {
 				return c.storeResponse(id, generation, record)
 			}

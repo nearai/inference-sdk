@@ -585,6 +585,43 @@ func TestPQBatchReceiptIDs(t *testing.T) {
 	}
 }
 
+func TestSignaturePinMismatchOnlyInvalidatesBoundSession(t *testing.T) {
+	for _, refresh := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refresh=%t", refresh), func(t *testing.T) {
+			f := newPQCloud(t, MLDSA65)
+			options := f.options(false)
+			options.HTTPClient.Transport = cloudTestTransport(func(req *http.Request) (*http.Response, error) {
+				if strings.Contains(req.URL.Path, "/signature/") {
+					return nil, failure("binding.spki_fingerprint_mismatch", nil)
+				}
+				return f.RoundTrip(req)
+			})
+			c, err := NewInferenceClient(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			result, err := c.Chat.Completions.New(t.Context(), typedChatRequest())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if refresh {
+				if _, err := c.VerifyDeployment(t.Context(), "canonical/model", VerifyOptions{ForceRefresh: true}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = c.VerifyResponse(t.Context(), result.ID)
+			requireCode(t, err, "binding.spki_fingerprint_mismatch")
+			if _, err := c.VerifyDeployment(t.Context(), "canonical/model"); err != nil {
+				t.Fatal(err)
+			}
+			if f.gateways != 2 || f.posts != 1 {
+				t.Fatalf("gateway checks=%d inference requests=%d", f.gateways, f.posts)
+			}
+		})
+	}
+}
+
 func TestPQPinMismatchInvalidatesSession(t *testing.T) {
 	f := newPQCloud(t, MLDSA65)
 	c, err := NewInferenceClient(f.options(false))

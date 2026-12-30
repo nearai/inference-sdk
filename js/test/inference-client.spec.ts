@@ -1,11 +1,10 @@
 import { Buffer } from 'node:buffer';
-import { InferenceClient } from '../src/browser';
+import { InferenceClient, VerificationError } from '../src/browser';
 import type { InferenceClientBaseOptions } from '../src/client/inference-client';
 import { InferenceClient as NodeInferenceClient } from '../src/node';
 import * as nodeHttps from '../src/node/https';
 import { tlsFingerprint } from './fixtures';
 import {
-  TestNodeInferenceClient,
   aggregatorHeader,
   baseUrl,
   chatRequest,
@@ -20,6 +19,7 @@ import {
   mockProviderSignatures,
   model,
   signedChatResponse,
+  TestNodeInferenceClient,
 } from './inference-client-fixtures';
 import { createOhttpEndpoint } from './ohttp-fixtures';
 
@@ -855,6 +855,40 @@ describe('inference client', () => {
         '/v1/signature/chatcmpl-test',
       ]);
     });
+
+    test.each([false, true])(
+      'signature pin mismatch only invalidates the bound session (refreshed=%s)',
+      async (refresh) => {
+        const gateway = createTestGateway();
+        const checks = mockNodeGatewayAttestation({ gateway });
+        const client = new TestNodeInferenceClient(
+          inferenceClientOptions(gateway),
+          async (input, init) => {
+            const request = new Request(input, init);
+            if (new URL(request.url).pathname.startsWith('/v1/signature/'))
+              throw new VerificationError({
+                code: 'binding.spki_fingerprint_mismatch',
+              });
+            return gateway.fetch(request);
+          },
+        );
+        const response = await client.fetch(
+          `${baseUrl}chat/completions`,
+          chatRequest({ messages: [{ role: 'user', content: 'hello model' }] }),
+        );
+        await response.text();
+        if (refresh)
+          await client.verifyDeployment(model, { forceRefresh: true });
+        await expect(
+          client.verifyResponse('chatcmpl-test'),
+        ).rejects.toMatchObject({
+          failure: { code: 'binding.spki_fingerprint_mismatch' },
+        });
+        await client.verifyDeployment(model);
+        expect(checks).toHaveLength(2);
+        expect(gateway.state.completionRequests).toBe(1);
+      },
+    );
 
     test('can disable Gateway TLS binding for an aggregator or proxy', async () => {
       const gateway = createTestGateway();
