@@ -466,6 +466,38 @@ test('PQ retires a rejected key without replaying the prompt, including standalo
   expect(pins).toHaveLength(2);
 });
 
+test.each([409, 429, 503])(
+  'PQ never replays a %i key rejection at or above the body limit',
+  async (status) => {
+    const v = vectors[0];
+    const server = provider(v);
+    const code =
+      status === 409 ? 'stale_model_key' : 'ephemeral_replica_unavailable';
+    let size = 64 << 10;
+    let sends = 0;
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method !== 'POST') return server.fetch(request);
+      sends++;
+      return new Response(JSON.stringify({ error: { code } }).padEnd(size), {
+        status,
+        headers: { 'retry-after-ms': '1' },
+      });
+    });
+    const client = new InferenceClient({
+      ...encryptedOptions(v),
+      maxRetries: 1,
+    });
+    const send = () =>
+      client.chat.completions.create({ model: v.model, messages: [] });
+    await expect(send()).rejects.toThrow();
+    expect(sends).toBe(1);
+    size++;
+    await expect(send()).rejects.toThrow();
+    expect(sends).toBe(2);
+  },
+);
+
 test('PQ rechecks Golden before sending to a replacement replica', async () => {
   const v = vectors[0];
   const server = provider(v, [v.public_key, vectors[1].public_key]);

@@ -33,6 +33,7 @@ type pqCloud struct {
 	gateways, models, posts, lookups, pending int
 	rejectStatus                              int
 	rejectCode                                string
+	rejectSize                                int
 }
 
 func newPQCloud(t *testing.T, algo SigningAlgo) *pqCloud {
@@ -146,7 +147,8 @@ func (f *pqCloud) RoundTrip(r *http.Request) (*http.Response, error) {
 		if f.rejectStatus != 0 {
 			w.Header().Set("Retry-After", "0")
 			w.WriteHeader(f.rejectStatus)
-			fmt.Fprintf(w, `{"error":{"code":%q}}`, f.rejectCode)
+			body := fmt.Sprintf(`{"error":{"code":%q}}`, f.rejectCode)
+			fmt.Fprintf(w, "%-*s", f.rejectSize, body)
 			break
 		}
 		request, err := io.ReadAll(r.Body)
@@ -509,6 +511,38 @@ func TestPQUnsupportedModesFailBeforeIO(t *testing.T) {
 	requireCode(t, err, "api.invalid_input")
 	if f.gateways+f.models+f.posts != 0 {
 		t.Fatal("unsupported request reached the network")
+	}
+}
+
+func TestPQRejectionBodyLimitDoesNotReplay(t *testing.T) {
+	for status, code := range map[int]string{
+		409: "stale_model_key",
+		429: "ephemeral_replica_unavailable",
+		503: "ephemeral_replica_unavailable",
+	} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			f := newPQCloud(t, MLDSA65)
+			f.rejectStatus, f.rejectCode = status, code
+			options := f.options(true)
+			options.MaxRetries = 1
+			c, err := NewInferenceClient(options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			f.rejectSize = 64 << 10
+			_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
+			requireInferenceHTTPStatus(t, err, status)
+			if f.posts != 1 {
+				t.Fatalf("replayed rejection at limit: %d requests", f.posts)
+			}
+			f.rejectSize++
+			_, err = c.Chat.Completions.New(t.Context(), typedChatRequest())
+			if f.posts != 2 {
+				t.Fatalf("replayed oversized rejection: %d requests", f.posts)
+			}
+			requireCode(t, err, "api.body_too_large")
+		})
 	}
 }
 

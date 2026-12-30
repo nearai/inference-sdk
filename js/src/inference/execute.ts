@@ -11,7 +11,7 @@ import {
 } from '../transport/retry';
 import { dispatch } from '../transport/send';
 import { parseJsonBytes } from '../utils/common';
-import { ApiError } from '../utils/errors';
+import { ApiError, isApiError } from '../utils/errors';
 import { jsonReceiptId } from './json';
 import type { InferenceConfig } from './options';
 import { type InferencePlan, planInference } from './plan';
@@ -123,13 +123,10 @@ async function sendAttempt(
   const { request, requestBody, context, decryptResponse } =
     await operation.prepare(key);
   const response = await dispatch(target.fetch, request, operation.resource);
-  if (
-    key &&
-    (target.retireKey || isPqModelKey(key)) &&
-    (await rejectedKey(response))
-  ) {
+  const pq = key !== undefined && isPqModelKey(key);
+  if (key && (target.retireKey || pq) && (await rejectedKey(response, pq))) {
     target.retireKey?.();
-    if (isPqModelKey(key)) return { response, signal, retryable: false };
+    if (pq) return { response, signal, retryable: false };
   }
 
   const receipt = target.record
@@ -144,14 +141,21 @@ async function sendAttempt(
 }
 
 const rejection = v.object({ error: v.object({ code: v.string() }) });
-async function rejectedKey(response: Response) {
+async function rejectedKey(response: Response, pq: boolean) {
   const { status } = response;
   if (![409, 429, 503].includes(status)) return false;
   const bytes = limitResponseBody(response.clone(), 64 << 10);
   const body: unknown = await bytes
     .arrayBuffer()
     .then(parseJsonBytes)
-    .catch(() => undefined);
+    .catch((error: unknown) => {
+      // A truncated PQ refusal cannot authorize replay or key rotation.
+      if (pq && isApiError(error)) {
+        void response.body?.cancel().catch(() => undefined);
+        throw error;
+      }
+      return undefined;
+    });
   const code =
     status === 409 ? 'stale_model_key' : 'ephemeral_replica_unavailable';
   return v.is(rejection, body) && body.error.code === code;

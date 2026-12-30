@@ -3,6 +3,7 @@ package nearai
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"sync"
@@ -116,6 +117,10 @@ func (x *exchange) checkRejectedKey(res *http.Response) (*http.Response, error) 
 		body, err := io.ReadAll(res.Body)
 		res.Body.Close()
 		if err != nil {
+			var tooLarge *http.MaxBytesError
+			if errors.As(err, &tooLarge) {
+				return nil, failure("api.body_too_large", err)
+			}
 			// The status still controls retries. Only a complete refusal can rotate the key.
 			if delay, ok := (retryPolicy{}).delay(res); ok {
 				return nil, transientSendError{err, delay}
