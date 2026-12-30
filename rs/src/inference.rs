@@ -2740,7 +2740,7 @@ mod cache_tests {
         assert!(client.model_gateway(false).await.is_err());
     }
 
-    async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {
+    pub(super) fn golden_policy_once() -> Arc<dyn GoldenMeasurementsVerifier> {
         use std::sync::atomic::{AtomicBool, Ordering};
         struct AllowOnce(AtomicBool);
 
@@ -2760,8 +2760,12 @@ mod cache_tests {
             }
         }
 
+        Arc::new(AllowOnce(AtomicBool::new(true)))
+    }
+
+    async fn allow_golden_once(options: InferenceClientOptions) -> InferenceClient {
         let client = InferenceClient::with_options(InferenceClientOptions {
-            golden_measurements: Some(Arc::new(AllowOnce(AtomicBool::new(true)))),
+            golden_measurements: Some(golden_policy_once()),
             ..options
         })
         .unwrap();

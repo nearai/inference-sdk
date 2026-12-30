@@ -73,11 +73,24 @@ def test_delayed_pq_stream_id(first):
         _check_stream_id(current, {}, {'id': 'b'}, event=False)
 
 
+def replay_pq_request(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from nearai_inference_sdk.core import pq_e2ee_v4 as pq
+
+    # Use the original encapsulation and request ID for the shared encrypted response.
+    secret = bytes.fromhex(case['secret'])
+    enc = bytes.fromhex(case['enc'])
+    monkeypatch.setattr(pq._XWing, 'encap', lambda *args: (secret, enc))
+    request_id = bytes.fromhex(case['request_frame'])[9:25]
+    monkeypatch.setattr(
+        pq, 'os', SimpleNamespace(urandom=lambda n: request_id if n == 16 else bytes(n))
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('terminal', ['done', 'errorDone', 'errorOnly', None])
 async def test_pq_stream_control_records(monkeypatch, terminal):
-    from types import SimpleNamespace
-
     from nearai_inference_sdk.core import pq_e2ee_v4 as pq
 
     records = json.loads(CASES.with_name('pq-sse.json').read_text())
@@ -85,16 +98,7 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
     algorithm = case['algorithm']
     model = case['model']
     registered = []
-
-    # Replay the encrypted stream with its original encapsulation and request ID.
-    def raw(key):
-        return bytes.fromhex(case[key])
-
-    monkeypatch.setattr(pq._XWing, 'encap', lambda *args: (raw('secret'), raw('enc')))
-    request_id = raw('request_frame')[9:25]
-    monkeypatch.setattr(
-        pq, 'os', SimpleNamespace(urandom=lambda n: request_id if n == 16 else bytes(n))
-    )
+    replay_pq_request(monkeypatch, case)
 
     keepalive = records['keepalive']
     stream = case['response'].removesuffix(records['done'])
@@ -130,8 +134,8 @@ async def test_pq_stream_control_records(monkeypatch, terminal):
     async def verify(report, challenge):
         return sha512(
             f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
-            + raw('public_key')
-            + raw('signing_key')
+            + bytes.fromhex(case['public_key'])
+            + bytes.fromhex(case['signing_key'])
             + len(model.encode()).to_bytes(4, 'big')
             + model.encode()
             + b'\0'
@@ -803,6 +807,208 @@ async def test_metadata_limit_stops_chunked_response():
     assert await _read_metadata(httpx.Response(200, content=b'1234'), 4) == b'1234'
 
 
+def pq_model_report(gateway, case, model, nonce):
+    algorithm = case['algorithm']
+    signing = bytes.fromhex(case['signing_key'])
+    report = gateway.attestation(nonce)
+    data = sha512(
+        f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
+        + bytes.fromhex(case['public_key'])
+        + signing
+        + len(model.encode()).to_bytes(4, 'big')
+        + model.encode()
+        + bytes(1)
+        + bytes.fromhex(nonce)
+    ).digest()
+    quote_id = report['intel_quote']
+    gateway.quotes[quote_id] = replace(gateway.quotes[quote_id], report_data=data)
+    report.update(
+        report_data=data.hex(),
+        model_name=model,
+        key_mode='ephemeral',
+        signing_algo=algorithm,
+        signing_address=sha512(signing).hexdigest(),
+        signing_public_key=case['signing_key'],
+        encryption_public_key=case['public_key'],
+    )
+    return report
+
+
+def pq_response_cases():
+    profiles = json.loads(CASES.with_name('pq-interop.json').read_text())
+    cases = []
+    for profile in profiles:
+        for response in profiles:
+            stream = response['stream']
+            cases.append(
+                pytest.param(
+                    profile,
+                    stream,
+                    response['frames'],
+                    id=f'{profile["algorithm"]}-{"stream" if stream else "json"}',
+                )
+            )
+    return cases
+
+
+def seal_pq_response(context, frames, salt):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from nearai_inference_sdk.core.e2ee_v4 import (
+        E2EE_V4_FRAME_KIND_RESPONSE,
+        E2EE_V4_FRAME_KIND_STREAM_END,
+        E2EE_V4_FRAME_KIND_STREAM_EVENT,
+    )
+
+    suffix = b'\0' + context.bundle[:1] + context.nonce + salt
+    key = context.sender.export(b'nearai-e2ee-response-key-v4' + suffix, 32)
+    base = context.sender.export(b'nearai-e2ee-response-nonce-v4' + suffix, 12)
+
+    def seal(kind, seq):
+        nonce = (int.from_bytes(base, 'big') ^ seq).to_bytes(12, 'big')
+        aad = b'\0'.join(
+            [
+                b'nearai-e2ee-response-v4' + context.bundle,
+                context.nonce,
+                salt,
+                context.path.encode(),
+                bytes([context.stream]),
+                bytes([kind]),
+                seq.to_bytes(8, 'big')
+                + bytes([kind != E2EE_V4_FRAME_KIND_STREAM_EVENT]),
+            ]
+        )
+        frame = bytes.fromhex(frames[seq]['frame'])
+        ciphertext = (salt + AESGCM(key).encrypt(nonce, frame, aad)).hex()
+        return json.dumps({frames[seq]['field']: ciphertext}, separators=(',', ':'))
+
+    if not context.stream:
+        return seal(E2EE_V4_FRAME_KIND_RESPONSE, 0)
+    event = seal(E2EE_V4_FRAME_KIND_STREAM_EVENT, 0)
+    end = seal(E2EE_V4_FRAME_KIND_STREAM_END, 1)
+    return f'data: {event}\n\ndata: {end}\n\ndata: [DONE]\n\n'
+
+
+@pytest.fixture
+def pq_request_contexts(monkeypatch):
+    from nearai_inference_sdk.core import pq_e2ee_v4 as pq
+
+    # Keep the real request bytes and use its HPKE context to seal the reply.
+    seal = pq._seal_request
+    contexts = []
+
+    def record(*args):
+        body, headers, context = seal(*args)
+        contexts.append(context)
+        return body, headers, context
+
+    monkeypatch.setattr(pq, '_seal_request', record)
+    return contexts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('profile,stream,frames', pq_response_cases())
+async def test_client_registers_only_complete_pq_responses(
+    monkeypatch, profile, stream, frames, pq_request_contexts
+):
+    from cryptography.hazmat.primitives.asymmetric import mldsa
+
+    from nearai_inference_sdk.core.pq_e2ee_v4 import _model_receipt_text
+    from nearai_inference_sdk.core.pq_model import _model_binding
+
+    from .support.gateway import Gateway
+
+    gateway = Gateway()
+    handle = gateway.handle
+    algorithm = profile['algorithm']
+    model = profile['model']
+    key_type = (
+        mldsa.MLDSA65PrivateKey if algorithm == 'ml-dsa-65' else mldsa.MLDSA87PrivateKey
+    )
+    key = key_type.generate()
+    public = key.public_key().public_bytes_raw()
+    address = sha512(public).hexdigest()
+    _, pin = _model_binding(
+        algorithm, model, bytes.fromhex(profile['public_key']), public
+    )
+    case = dict(profile, signing_key=public.hex())
+    lookups = []
+    text = ''
+    interrupt = stream
+
+    async def respond(request):
+        nonlocal text
+        if request.method == 'POST':
+            assert request.url.path == case['path']
+            assert request.headers['x-model-pub-key'] == pin
+            context = pq_request_contexts.pop()
+            wire = seal_pq_response(context, frames, bytes.fromhex(profile['salt']))
+            if interrupt:
+                return httpx.Response(
+                    200, content=wire.removesuffix('data: [DONE]\n\n')
+                )
+            text = _model_receipt_text(
+                algorithm,
+                address,
+                pin,
+                context.nonce,
+                case['path'],
+                model,
+                stream,
+                request.content,
+                sha512(wire.encode()).hexdigest(),
+            )
+            return httpx.Response(200, content=wire)
+        if request.url.path == '/v1/signature/r.1':
+            lookups.append(request)
+            return httpx.Response(
+                200,
+                json={
+                    'signature_kind': 'provider_tee',
+                    'signing_algo': algorithm,
+                    'signing_address': address,
+                    'text': text,
+                    'signature': key.sign(text.encode()).hex(),
+                },
+            )
+        if 'model' in request.url.params:
+            report = pq_model_report(gateway, case, model, request.url.params['nonce'])
+            return httpx.Response(200, json={'model_attestations': [report]})
+        return await handle(request)
+
+    monkeypatch.setattr(gateway, 'handle', respond)
+    gateway.install(monkeypatch)
+    async with gateway.build_client(signing_algo=case['algorithm']) as client:
+
+        async def send():
+            response = await client.send(
+                httpx.Request(
+                    'POST',
+                    httpx.URL(client.base_url).join('chat/completions'),
+                    json={
+                        'model': model,
+                        'stream': stream,
+                        'messages': [{'role': 'user', 'content': 'hi'}],
+                    },
+                )
+            )
+            await response.aread()
+
+        if stream:
+            with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
+                await send()
+            with pytest.raises(ApiError, match='api.completion_not_found'):
+                await client.verify_response('r.1')
+            assert not lookups
+            interrupt = False
+
+        await send()
+        result = await client.verify_response('r.1')
+        assert result.signature.signed_text == text
+        assert result.attestations[0].model_key_id == pin
+        assert len(lookups) == 1
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     'case', json.loads(CASES.with_name('pq-interop.json').read_text())
@@ -847,17 +1053,9 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
         nonce = request.url.params['nonce']
         challenges.append(nonce)
         await asyncio.sleep(0)
-        report = gateway.attestation(nonce)
-        data = sha512(
-            f'nearai-ephemeral-xwing-{algorithm}-model-key-v1\0'.encode()
-            + bytes.fromhex(case['public_key'])
-            + bytes.fromhex(case['signing_key'])
-            + len(model).to_bytes(4, 'big')
-            + model.encode()
-            + bytes(1)
-            + bytes.fromhex(nonce)
-        ).digest()
+        report = pq_model_report(gateway, case, model, nonce)
         if snp:
+            data = bytes.fromhex(report['report_data'])
             report.pop('intel_quote')
             report.pop('event_log')
             # Match the synthetic envelope to the authenticated report data.
@@ -865,20 +1063,6 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
             report['dstack_attestation'] = envelope.hex()
             report['info']['tcb_info']['app_compose'] = '{}'
             authenticated.append(data)
-        else:
-            quote_id = report['intel_quote']
-            gateway.quotes[quote_id] = replace(
-                gateway.quotes[quote_id], report_data=data
-            )
-        report.update(
-            report_data=data.hex(),
-            model_name=model,
-            key_mode='ephemeral',
-            signing_algo=algorithm,
-            signing_address=case['receipt']['signing_address'],
-            signing_public_key=case['signing_key'],
-            encryption_public_key=case['public_key'],
-        )
         return httpx.Response(200, json={'model_attestations': [report]})
 
     monkeypatch.setattr(gateway, 'handle', respond)
@@ -945,14 +1129,24 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
         assert loads == [False, True, False, True]
         assert not posted
 
-    def reject(gateway_report, models):
+    revoked = False
+
+    def check_policy(gateway_report, models):
         assert gateway_report is not None
         assert models[0].signer.signing_algo == algorithm
-        raise ValueError('Golden policy refused model')
+        if revoked:
+            raise ValueError('Golden policy refused model')
+        return {'digest': 'approved'}
 
     async with gateway.build_client(
-        signing_algo=algorithm, model_verification=options, golden_measurements=reject
+        signing_algo=algorithm,
+        model_verification=options,
+        golden_measurements=check_policy,
     ) as client:
+        result = await client.verify(model)
+        assert result.golden_measurements == {'digest': 'approved'}
+        warm = len(challenges)
+        revoked = True
         with pytest.raises(ValueError, match='Golden policy refused model'):
             await client.verify(model)
         with pytest.raises(ValueError, match='Golden policy refused model'):
@@ -963,6 +1157,7 @@ async def test_client_verifies_and_reuses_model_evidence(monkeypatch, case, snp)
                     json={'model': model},
                 )
             )
+    assert len(challenges) == warm
     assert not posted
 
 
@@ -1492,10 +1687,10 @@ async def test_duplicate_stream_id_reservations():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    'case', json.loads(CASES.with_name('pq-interop.json').read_text())
-)
-async def test_standalone_v4_keys(case):
+@pytest.mark.parametrize('case,stream,frames', pq_response_cases())
+async def test_standalone_v4_keys(
+    monkeypatch, pq_request_contexts, case, stream, frames
+):
     key = E2eeModelKey(
         signing_algo=case['algorithm'],
         public_key=case['signing_key'],
@@ -1505,21 +1700,42 @@ async def test_standalone_v4_keys(case):
         'POST',
         'https://example.test' + case['path'],
         headers={'x-client-pub-key': 'stale'},
-        json={'model': case['model'], 'stream': case['stream']},
+        json={'model': case['model'], 'stream': stream},
     )
-    prepared = await prepare_e2ee_chat_request(request, key)
+    with monkeypatch.context() as replay:
+        replay_pq_request(replay, case)
+        prepared = await prepare_e2ee_chat_request(request, key)
     assert prepared.endpoint_path == case['path']
     assert len(prepared.request_nonce) == 16
     assert prepared.request.headers['x-model-pub-key'] == case['pin']
     assert prepared.request.headers['x-key-mode'] == 'ephemeral'
     assert 'x-client-pub-key' not in prepared.request.headers
 
+    wire = seal_pq_response(
+        pq_request_contexts.pop(), frames, bytes.fromhex(case['salt'])
+    )
+    if stream == case['stream']:
+        assert wire == case['response']
+    if stream:
+        with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
+            truncated = await prepared.decrypt_response(
+                httpx.Response(200, content=wire.removesuffix('data: [DONE]\n\n'))
+            )
+            await truncated.aread()
+    response = await prepared.decrypt_response(httpx.Response(200, content=wire))
+    body = await response.aread()
+    if stream:
+        event, done = body.decode().strip().split('\n\n')
+        assert json.loads(event.removeprefix('data: ')) == {'id': 'r.1', 'delta': '金'}
+        assert done == 'data: [DONE]'
+    else:
+        assert json.loads(body) == {'id': 'r.1', 'result': 'ok'}
+
     failure = httpx.Response(409)
     assert await prepared.decrypt_response(failure) is failure
+    unrelated = await prepare_e2ee_chat_request(request, key)
     with pytest.raises(VerificationError):
-        response = await prepared.decrypt_response(
-            httpx.Response(200, content=case['response'])
-        )
+        response = await unrelated.decrypt_response(httpx.Response(200, content=wire))
         await response.aread()
 
     req = httpx.Request(

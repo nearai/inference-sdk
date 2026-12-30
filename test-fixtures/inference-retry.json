@@ -26,6 +26,9 @@
     {"status": 400, "headers": {"retry-after": "0", "x-should-retry": "true"}, "sends": 2},
     {"status": 503, "headers": {"retry-after": "0", "x-should-retry": "false"}, "sends": 1},
     {"status": 429, "headers": {"retry-after": "121"}, "sends": 1},
+    {"status": 429, "headers": {"retry-after-ms": "invalid", "retry-after": "0"}, "sends": 2},
+    {"status": 429, "headers": {"retry-after-ms": "invalid", "retry-after": "121"}, "sends": 1},
+    {"status": 503, "headers": {"retry-after-ms": "120001", "retry-after": "0"}, "sends": 1},
     {"status": 429, "headers": {"retry-after": "121", "retry-after-ms": "0"}, "sends": 2}
   ]
 }

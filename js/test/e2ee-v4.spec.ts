@@ -525,6 +525,9 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
         JSON.stringify({
           id: 'chatcmpl-real',
           model: 'outer-model-override',
+          created: 999,
+          usage: { total_tokens: 999 },
+          service_tier: null,
           encrypted_response: encResp,
         }),
         {
@@ -558,6 +561,9 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       { id: 'chatcmpl-real' },
       // Mismatched outer id != inner id
       { id: 'tampered-outer-id', encrypted_response: encResp },
+      { id: '', encrypted_response: encResp },
+      { created: 'yesterday', encrypted_response: encResp },
+      { usage: [], encrypted_response: encResp },
       // Unknown outer field
       { untrusted_extra: 'evil', encrypted_response: encResp },
     ]) {
@@ -568,7 +574,7 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
             headers: { 'content-type': 'application/json' },
           }),
         ),
-      ).rejects.toThrow(VerificationError);
+      ).rejects.toMatchObject({ failure: { code: 'e2ee.decryption_failed' } });
     }
 
     // Unexpected content-type (SSE or non-JSON) on a non-streaming request must fail closed.
@@ -787,6 +793,8 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
       `data: ${JSON.stringify({ id: 'outer-tamper', encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ encrypted_end: end1 })}\n\ndata: [DONE]\n\n`,
       // Mismatched outer id on end
       `data: ${JSON.stringify({ id: 'c1', encrypted_event: ev0 })}\n\ndata: ${JSON.stringify({ id: 'wrong-end-id', encrypted_end: end1 })}\n\ndata: [DONE]\n\n`,
+      // An event and a terminal frame cannot share one SSE record.
+      `data: ${JSON.stringify({ encrypted_event: ev0, encrypted_end: end1 })}\n\ndata: ${JSON.stringify({ encrypted_end: end1 })}\n\ndata: [DONE]\n\n`,
       // Unknown outer key on SSE frame
       `data: ${JSON.stringify({ encrypted_event: ev0, untrusted_extra: 1 })}\n\ndata: ${JSON.stringify({ encrypted_end: end1 })}\n\ndata: [DONE]\n\n`,
       // Forged unauthenticated event: error bypass
@@ -814,7 +822,9 @@ describe.each(suiteVectors)('v4 $signing_algo shared vectors', (suite) => {
           headers: { 'content-type': 'text/event-stream' },
         }),
       );
-      await expect(streamResp.text()).rejects.toThrow(VerificationError);
+      await expect(streamResp.text()).rejects.toMatchObject({
+        failure: { code: 'e2ee.decryption_failed' },
+      });
     }
 
     // Authenticated encrypted_abort raises ApiError with code api.stream_aborted

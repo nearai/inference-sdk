@@ -1609,6 +1609,27 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn only_active_compose_files_count() {
+        let mut manager = manager();
+        let mut down = manager.actions[0].clone();
+        down.action = "compose_down".into();
+        down.timestamp = "2025-01-31T00:00:01Z".into();
+        manager.actions.insert(1, down);
+        let catalog = GoldenMeasurementsCatalog::fixture_with_files(vec![SECOND.to_vec()]);
+        let result = verify_models(&[managed_model(manager.clone())], &catalog)
+            .await
+            .unwrap();
+        assert_eq!(result.models[0].compose_files, [digest(SECOND)]);
+
+        manager.actions.pop();
+        let catalog = GoldenMeasurementsCatalog::fixture_with_files(vec![FIRST.to_vec()]);
+        let err = verify_models(&[managed_model(manager)], &catalog)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "compose_file");
+    }
+
     #[test]
     fn managed_compose_checks_pull_policy_and_image_digests() {
         let cases: Vec<Value> =

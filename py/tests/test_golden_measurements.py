@@ -530,6 +530,23 @@ async def test_latest_compose_action_uses_nanosecond_precision(
     assert result['models'][0]['compose_files'] == COMPOSE_DIGESTS
 
 
+async def test_only_active_compose_files_count(verified_attestations, offline_catalog):
+    gateway, model = verified_attestations
+    first = compose_up('prod/0.yaml', FIRST)
+    second = compose_up('prod/1.yaml', SECOND)
+    down = dict(first, action='compose_down', timestamp='2025-01-31T00:00:01Z')
+    active = managed_model(model, first, down, second)
+    result = await verify_golden_measurements(
+        gateway, [active], offline_catalog([SECOND])
+    )
+    assert result['models'][0]['compose_files'] == [second['file_sha256']]
+
+    stopped = managed_model(model, first, down)
+    with pytest.raises(VerificationError) as err:
+        await verify_golden_measurements(gateway, [stopped], offline_catalog([FIRST]))
+    assert err.value.failure.details['reason'] == 'compose_file'
+
+
 async def test_managed_compose_rejects_tag_only_service(
     verified_attestations, offline_catalog
 ):

@@ -581,6 +581,16 @@ describe('Golden Measurements Compose Manager', () => {
     },
   );
 
+  test('requires at least one active Compose file and ignores stopped files', async () => {
+    const stopped = [firstUp, down];
+    const evidence = managedEvidence({ actions: [...stopped, secondUp] });
+    const result = await fixed([second], evidence);
+    expect(result.models[0].composeFiles).toEqual([secondUp.file_sha256]);
+    await expect(
+      fixed([first], managedEvidence({ actions: stopped })),
+    ).rejects.toMatchObject(goldenFailure('compose_file'));
+  });
+
   test('rejects an unpinned image alongside an approved image in a signed file', async () => {
     const evidence = managedEvidence({
       actions: [composeUp('prod/mixed.yaml', mixed)],
