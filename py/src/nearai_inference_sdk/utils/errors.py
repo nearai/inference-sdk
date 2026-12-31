@@ -254,6 +254,8 @@ def _format_failure(failure: ApiFailure | VerificationFailure) -> str:
             )
         case 'binding.compose_manager_boot_mismatch':
             return f'[{code}] Compose Manager and model boot measurements differ'
+        case 'binding.compose_manager_actions_mismatch':
+            return f'[{code}] Compose Manager actions do not match the quote-authenticated hash'
         case 'binding.spki_fingerprint_mismatch':
             return (
                 f'[{code}] Attestation SPKI fingerprint does not match the observed '
