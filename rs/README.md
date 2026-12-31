@@ -63,7 +63,7 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 | OHTTP for Chat, Embeddings, image generation, Responses, and Messages | Disabled. Enable with `ohttp: true` and Ed25519. |
 
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
-Use deployment and image provenance policies to restrict accepted deployments.
+Use a deployment policy to restrict which deployments you accept.
 For models without NEAR model attestation, the SDK can verify just the Gateway.
 To allow this, leave E2EE disabled and omit model
 attestation policies and deployment checks.

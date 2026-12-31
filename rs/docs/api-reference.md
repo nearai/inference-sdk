@@ -300,24 +300,6 @@ verify_model_response(
 )?;
 ```
 
-## Image build provenance
-
-`verify_deployment_image_provenance` checks the digest-pinned images in a verified
-`app_compose` against the required image policies. `ImageProvenancePolicy` identifies
-a build repository and workflow and can restrict the source ref or commit.
-
-`verify_compose_manager_deployment_image_provenance` checks images from the recorded
-Compose file and the Compose Manager startup image. Pass the measured `deployment`,
-`image_policies`, `compose_manager_image_policy`, and options. Use `compose_file`
-to select a specific file and `compose_repository` to select its repository.
-
-For a single digest, `fetch_image_provenance` retrieves the Sigstore bundles and
-`verify_image_provenance` returns the verified build identity. Use
-`verify_image_provenance_with_signer_identity` or
-`verify_deployment_image_provenance_with_signer_identities` to require a particular
-signing workflow. Set `github_token` for GitHub or `github_api_url` for a compatible
-backend with `fetch_image_provenance_with_options`. [Provenance API](../src/provenance.rs) · [Compose Manager example](./verification-guide.md#model-images-deployed-by-compose-manager)
-
 ## Errors
 
 `InferenceError` wraps `ApiError` for request failures and `VerificationError` for

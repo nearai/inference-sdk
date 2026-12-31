@@ -18,9 +18,6 @@ from .core.cloud_api import (
     find_model_attestations_for_signature,
     supports_near_model_attestation,
 )
-from .core.compose_manager_provenance import (
-    verify_compose_manager_deployment_image_provenance,
-)
 from .core.e2ee_request import prepare_e2ee_chat_request, prepare_e2ee_v4_request
 
 # from .core.golden_measurements import (
@@ -39,11 +36,6 @@ from .core.model_hardware import (
 from .core.ohttp import create_ohttp_client
 from .core.ohttp_attestation import verify_ohttp_key_config
 from .core.pinned_tls import create_pinned_tls_client
-from .core.provenance import (
-    fetch_image_provenance,
-    verify_deployment_image_provenance,
-    verify_image_provenance,
-)
 from .types.attestation_common import (
     AttestationEventLog,
     AttestationEvidence,
@@ -77,7 +69,6 @@ from .types.collateral import (
 from .types.compose_manager import (
     ComposeManagerAction,
     ComposeManagerAttestation,
-    ComposeManagerImagePolicy,
     VerifiedComposeManagerAttestation,
 )
 from .types.e2ee import (
@@ -127,7 +118,6 @@ from .types.legacy_systemone import (
     SystemOneResult,
 )
 from .types.ohttp import OhttpAttestation
-from .types.provenance import ImageProvenancePolicy, VerifiedImageProvenance
 from .types.systemone import SystemOneDecision, SystemOneParams
 from .types.verification import (
     AmdCpuVerifier,
@@ -197,7 +187,6 @@ __all__ = [
     'CompletionSignatureReference',
     'ComposeManagerAction',
     'ComposeManagerAttestation',
-    'ComposeManagerImagePolicy',
     'CpuCollateral',
     'CpuVerifiers',
     'CreateEmbeddingResponse',
@@ -222,7 +211,6 @@ __all__ = [
     'GpuEvidenceVerifier',
     'GpuVerifiers',
     'ImageGenerateParams',
-    'ImageProvenancePolicy',
     'ImagesResponse',
     'InferenceClient',
     'IntelCollateralParams',
@@ -274,7 +262,6 @@ __all__ = [
     'VerifiedComposeManagerAttestation',
     'VerifiedGatewayAttestation',
     'VerifiedGatewayCompletionResult',
-    'VerifiedImageProvenance',
     'VerifiedModelAttestation',
     'VerifiedModelCompletionResult',
     'ant',
@@ -286,7 +273,6 @@ __all__ = [
     'create_ohttp_client',
     'create_pinned_tls_client',
     'create_tdx_quote_verifier',
-    'fetch_image_provenance',
     'find_model_attestation_for_signature',
     'find_model_attestations_for_signature',
     'get_sdk_error',
@@ -299,12 +285,9 @@ __all__ = [
     'prepare_e2ee_v4_request',
     'supports_near_model_attestation',
     'typesafe',
-    'verify_compose_manager_deployment_image_provenance',
-    'verify_deployment_image_provenance',
     'verify_gateway_attestation',
     'verify_gateway_response',
     # 'verify_golden_measurements',
-    'verify_image_provenance',
     'verify_model_attestation',
     'verify_model_response',
     'verify_ohttp_key_config',

@@ -6,18 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
-
-	"github.com/sigstore/sigstore-go/pkg/root"
 )
 
 type managerFixture struct {
-	Compose     string
 	Actions     []ComposeManagerAction
 	ActionsHash string `json:"actions_hash"`
 }
@@ -33,38 +28,6 @@ func loadManagerFixture(t *testing.T) managerFixture {
 		t.Fatal(e)
 	}
 	return f
-}
-
-func TestRejectUnpinnedManagerImageBeforeAnyRequest(t *testing.T) {
-	for _, suffix := range []string{":latest", "@sha256:abcd", ":bad tag@sha256:" + strings.Repeat("aa", 32)} {
-		t.Run(suffix, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				t.Error("unexpected network request")
-				w.WriteHeader(http.StatusInternalServerError)
-			}))
-			defer server.Close()
-			fixture := loadManagerFixture(t)
-			for _, action := range fixture.Actions {
-				if action["action"] == "compose_manager_started" {
-					action["image"] = "nearaidev/compose-manager-launcher" + suffix
-				}
-			}
-			policy := ImageProvenancePolicy{Repository: "nearai/compose-manager", Workflow: ".github/workflows/build.yml"}
-			err := VerifyComposeManagerDeploymentImageProvenance(
-				context.Background(),
-				MeasuredDeployment{ComposeManager: &VerifiedComposeManagerAttestation{Actions: fixture.Actions}},
-				map[string]ImageProvenancePolicy{"nearaidev/compose-manager-launcher": policy},
-				ComposeManagerDeploymentImageProvenanceOptions{
-					ComposeManagerImagePolicy: ComposeManagerImagePolicy{
-						ImageRepository: "nearaidev/compose-manager-launcher",
-						Build:           policy,
-					},
-					ProvenanceOptions: ProvenanceOptions{GitHubAPIURL: server.URL, GitHubToken: "test-github-token"},
-				},
-			)
-			requireCode(t, err, "provenance.deployment_images_invalid")
-		})
-	}
 }
 
 func TestManagerEvidenceAuthenticatesEverySignedField(t *testing.T) {
@@ -87,11 +50,17 @@ func TestManagerEvidenceAuthenticatesEverySignedField(t *testing.T) {
 		}
 		return q, nil
 	}
+	o.DeploymentVerifier = func(_ context.Context, deployment MeasuredDeployment) error {
+		if deployment.ComposeManager == nil || !reflect.DeepEqual(deployment.ComposeManager.Actions, f.Actions) {
+			t.Fatal("deployment verifier did not receive the authenticated manager actions")
+		}
+		return nil
+	}
 	verified, e := VerifyModelAttestation(context.Background(), a, ClientBinding{Nonce: a.Nonce}, o)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(verified.Deployment.ComposeManager.Actions) != 2 {
+	if verified.DeploymentProvenance != "verified" || !reflect.DeepEqual(verified.Deployment.ComposeManager.Actions, f.Actions) {
 		t.Fatal("manager evidence missing")
 	}
 	managerQuote.BootMeasurements = goldenBootMeasurements()
@@ -178,109 +147,6 @@ func TestStandaloneManagerEvidenceResultsAreIndependent(t *testing.T) {
 	mutateManagerEvidence(selected[0].Deployment.ComposeManager, "changed selected result")
 	if !reflect.DeepEqual(verified, baseline) {
 		t.Error("selected result changed the input attestation list")
-	}
-}
-
-func TestComposeManagerImagePolicyAndProxy(t *testing.T) {
-	f := loadManagerFixture(t)
-	bundle, e := os.ReadFile("../test-fixtures/provenance/compose-manager-launcher.bundle.json")
-	if e != nil {
-		t.Fatal(e)
-	}
-	rootJSON, e := os.ReadFile("../test-fixtures/provenance/trusted-root.json")
-	if e != nil {
-		t.Fatal(e)
-	}
-	trusted, e := root.NewTrustedRootFromJSON(rootJSON)
-	if e != nil {
-		t.Fatal(e)
-	}
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if r.Header.Get("Authorization") != "" {
-			t.Error("GitHub token leaked to proxy")
-		}
-		if strings.Contains(r.URL.Path, "/contents/") {
-			if r.URL.Query().Get("ref") != strings.Repeat("12", 20) {
-				t.Error(r.URL)
-			}
-			w.Write([]byte(f.Compose))
-		} else {
-			json.NewEncoder(w).Encode(map[string]any{"attestations": []any{map[string]any{"bundle": json.RawMessage(bundle)}}})
-		}
-	}))
-	defer server.Close()
-	policy := ImageProvenancePolicy{Repository: "nearai/compose-manager", Workflow: ".github/workflows/build.yml"}
-	options := ComposeManagerDeploymentImageProvenanceOptions{ProvenanceOptions: ProvenanceOptions{TrustedRoot: trusted, GitHubAPIURL: server.URL + "/proxy", GitHubToken: "never-forward"}, ComposeManagerImagePolicy: ComposeManagerImagePolicy{ImageRepository: "nearaidev/compose-manager-launcher", Build: policy}}
-	policies := map[string]ImageProvenancePolicy{"nearaidev/compose-manager-launcher": policy}
-	deployment := MeasuredDeployment{ComposeManager: &VerifiedComposeManagerAttestation{Actions: f.Actions}}
-	if e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, policies, options); e != nil {
-		t.Fatal(e)
-	}
-	if calls != 3 {
-		t.Fatal(calls)
-	}
-	calls = 0
-	e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, nil, options)
-	requireCode(t, e, "provenance.deployment_images_invalid")
-	if calls != 0 {
-		t.Fatal(calls)
-	}
-	for _, image := range []any{nil, "other/manager@sha256:" + strings.Repeat("aa", 32)} {
-		f.Actions[1]["image"] = image
-		calls = 0
-		e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, policies, options)
-		requireCode(t, e, "provenance.compose_manager_deployment_invalid")
-		if calls != 0 {
-			t.Fatal(calls)
-		}
-	}
-	f.Actions[1]["image"] = "nearaidev/compose-manager-launcher@sha256:" + strings.Repeat("bb", 32)
-	e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, policies, options)
-	requireCode(t, e, "provenance.verification_failed")
-	f.Actions = loadManagerFixture(t).Actions
-	deployment.ComposeManager.Actions = f.Actions
-	f.Actions[0]["services"] = []string{"missing"}
-	e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, policies, options)
-	requireCode(t, e, "provenance.deployment_images_invalid")
-	f.Actions[0]["services"] = []string{"model"}
-	f.Compose += "  unselected:\n    image: ${IGNORED}\n"
-	f.Actions[0]["file_sha256"] = hashText([]byte(f.Compose))
-	if e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, policies, options); e != nil {
-		t.Fatal(e)
-	}
-	f.Compose += " "
-	e = VerifyComposeManagerDeploymentImageProvenance(context.Background(), deployment, policies, options)
-	requireCode(t, e, "provenance.compose_file_hash_mismatch")
-}
-
-func TestComposeFileSizeBoundPrecedesHashAndParsing(t *testing.T) {
-	for _, chunked := range []bool{false, true} {
-		t.Run(strconv.FormatBool(chunked), func(t *testing.T) {
-			fixture := loadManagerFixture(t)
-			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				if chunked {
-					w.(http.Flusher).Flush()
-				} else {
-					w.Header().Set("Content-Length", strconv.Itoa(maxComposeFileBytes+1))
-				}
-				_, _ = w.Write(bytes.Repeat([]byte("x"), maxComposeFileBytes+1))
-			}))
-			defer server.Close()
-			policy := ImageProvenancePolicy{Repository: "nearai/compose-manager", Workflow: ".github/workflows/build.yml"}
-			options := ComposeManagerDeploymentImageProvenanceOptions{ProvenanceOptions: ProvenanceOptions{GitHubAPIURL: server.URL}, ComposeManagerImagePolicy: ComposeManagerImagePolicy{ImageRepository: "nearaidev/compose-manager-launcher", Build: policy}}
-			err := VerifyComposeManagerDeploymentImageProvenance(context.Background(), MeasuredDeployment{ComposeManager: &VerifiedComposeManagerAttestation{Actions: fixture.Actions}}, map[string]ImageProvenancePolicy{"nearaidev/compose-manager-launcher": policy}, options)
-			requireCode(t, err, "provenance.compose_manager_deployment_invalid")
-			if err.(*Error).Details["reason"] != "compose_file_too_large" {
-				t.Fatal(err)
-			}
-			if calls != 1 {
-				t.Fatalf("image proof fetched after oversized file: %d", calls)
-			}
-		})
 	}
 }
 
