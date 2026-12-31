@@ -38,6 +38,7 @@
     },
     {
       "id": "e2ee_v4_ed25519",
+      "amd": true,
       "signing_algo": "ed25519",
       "ohttp": false,
       "e2ee": true,
@@ -58,11 +59,72 @@
       "e2ee": true,
       "version": 4,
       "verify_first": false
+    },
+    {
+      "id": "e2ee_v4_ephemeral_ed25519",
+      "signing_algo": "ed25519",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "model_key_mode": "ephemeral",
+      "verify_first": true
+    },
+    {
+      "id": "e2ee_v4_ephemeral_ecdsa",
+      "signing_algo": "ecdsa",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "model_key_mode": "ephemeral",
+      "verify_first": false
+    },
+    {
+      "id": "e2ee_v4_ephemeral_ed25519_ohttp",
+      "signing_algo": "ed25519",
+      "ohttp": true,
+      "e2ee": true,
+      "version": 4,
+      "model_key_mode": "ephemeral",
+      "verify_first": true
+    },
+    {
+      "id": "pq_plaintext_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 4,
+      "verify_first": false
+    },
+    {
+      "id": "pq_plaintext_ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false,
+      "e2ee": false,
+      "version": 4,
+      "verify_first": true
+    },
+    {
+      "id": "pq_e2ee_v4_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "verify_first": true
+    },
+    {
+      "id": "pq_e2ee_v4_ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false,
+      "e2ee": true,
+      "version": 4,
+      "verify_first": false
     }
   ],
+  "amd_kds_url": "https://cloud.near.ai/api/proxy/kds",
   "receipts": [
     {
       "id": "ed25519",
+      "amd": true,
       "signing_algo": "ed25519",
       "ohttp": false
     },
@@ -75,6 +137,56 @@
       "id": "ed25519_ohttp",
       "signing_algo": "ed25519",
       "ohttp": true
+    }
+  ],
+  "embeddings": [
+    {
+      "id": "plaintext_ed25519",
+      "signing_algo": "ed25519",
+      "e2ee": false,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "e2ee_v4_ed25519",
+      "signing_algo": "ed25519",
+      "e2ee": true,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "plaintext_ecdsa",
+      "signing_algo": "ecdsa",
+      "e2ee": false,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "e2ee_v4_ecdsa",
+      "signing_algo": "ecdsa",
+      "e2ee": true,
+      "signature_kind": "provider_tee"
+    },
+    {
+      "id": "plaintext_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "e2ee": false,
+      "signature_kind": "gateway"
+    },
+    {
+      "id": "e2ee_v4_ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "e2ee": true,
+      "signature_kind": "provider_tee"
+    }
+  ],
+  "pq_messages": [
+    {
+      "id": "ml_dsa_65",
+      "signing_algo": "ml-dsa-65",
+      "ohttp": false
+    },
+    {
+      "id": "ml_dsa_87",
+      "signing_algo": "ml-dsa-87",
+      "ohttp": false
     }
   ],
   "systemone": [

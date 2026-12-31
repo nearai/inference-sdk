@@ -4,20 +4,33 @@ import asyncio
 
 import pytest
 
-from e2e.helpers import CASES, endpoint_models, required_env, retry_receipt
+from e2e.helpers import (
+    CASES,
+    live_models,
+    model_test_name,
+    model_verification,
+    required_env,
+    retry_receipt,
+)
 from nearai_inference_sdk import InferenceClient
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    'signing_algo,ohttp,model',
+    'signing_algo,ohttp,entry',
     [
-        pytest.param(c['signing_algo'], c['ohttp'], model, id=f'{c["id"]}/{model}')
+        pytest.param(
+            c['signing_algo'],
+            c['ohttp'],
+            entry,
+            id=f'{c["id"]}/{model_test_name(entry)}',
+        )
         for c in CASES['receipts']
-        for model, _ in endpoint_models('responses')
+        for entry in live_models('responses')
+        if not entry.get('amd') or c.get('amd')
     ],
 )
-async def test_responses(ohttp: bool, model: str, signing_algo: str) -> None:
+async def test_responses(ohttp: bool, entry: dict, signing_algo: str) -> None:
     api_key = required_env('NEARAI_API_KEY')
     base_url = required_env('NEARAI_BASE_URL')
     async with (
@@ -29,10 +42,11 @@ async def test_responses(ohttp: bool, model: str, signing_algo: str) -> None:
             e2ee=False,
             ohttp=ohttp,
             signing_algo=signing_algo,
+            model_verification=model_verification(entry),
         ) as client,
     ):
         request = {
-            'model': model,
+            'model': entry['id'],
             'input': 'Reply with the word OK.',
             'store': False,
             'max_output_tokens': 1024,

@@ -1,4 +1,4 @@
-import type { SigningAlgo } from './attestation-common';
+import type { ClassicalSigningAlgo, SigningAlgo } from './attestation-common';
 
 /** Supported E2EE protocol versions. */
 export type E2eeVersion = 3 | 4;
@@ -12,12 +12,22 @@ export type E2eeV4EndpointPath =
   | '/v1/score'
   | '/v1/images/generations';
 
-/** Model public key and signing algorithm used by the E2EE protocol. */
-export type E2eeModelKey = {
-  readonly signingAlgo: SigningAlgo;
+export type ClassicalE2eeModelKey = {
+  readonly signingAlgo: ClassicalSigningAlgo;
   /** Hexadecimal model public key, obtained from verified attestation evidence. */
   readonly publicKey: string;
 };
+
+/** Use keys from the same verified model attestation. ML-DSA requires v4. */
+export type E2eeModelKey =
+  | ClassicalE2eeModelKey
+  | {
+      readonly signingAlgo: Exclude<SigningAlgo, ClassicalSigningAlgo>;
+      /** Hexadecimal ML-DSA signing public key. */
+      readonly publicKey: string;
+      /** Hexadecimal X-Wing public key from the verified report. */
+      readonly encryptionPublicKey: string;
+    };
 
 export type PrepareE2eeChatRequestParams = {
   readonly keyMode?: 'ephemeral';
@@ -38,6 +48,9 @@ export type PrepareE2eeV4RequestParams = {
 /** One encrypted request and the matching response decryption operation. */
 export type PreparedE2eeChatRequest = {
   readonly request: Request;
+  /** V4 receipt inputs. Retain these alongside the exact encrypted bodies. */
+  readonly endpointPath?: E2eeV4EndpointPath;
+  readonly requestNonce?: Uint8Array;
   /** Decrypt JSON or SSE; unsuccessful HTTP responses pass through unchanged. */
   readonly decryptResponse: (response: Response) => Promise<Response>;
 };

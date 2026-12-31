@@ -290,12 +290,16 @@ func resolveV4EndpointPath(path string) (string, error) {
 // PrepareE2EEChatRequestWithVersion prepares a Chat Completions request using
 // the selected E2EE protocol version (E2EEVersion3 or E2EEVersion4).
 // An optional keyMode may be "ephemeral", which requires v4.
-func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, version E2EEVersion, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+func PrepareE2EEChatRequestWithVersion[K E2EEKeySource](req *http.Request, key K, version E2EEVersion, keyMode ...string) (*PreparedE2EEChatRequest, error) {
 	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && (keyMode[0] != "ephemeral" || (version != 0 && version != E2EEVersion4))) {
 		return nil, failure("api.invalid_input", nil)
 	}
 	if version == E2EEVersion3 {
-		return prepareE2EEV3ChatRequest(req, key)
+		signing, encryption := key.modelKeys()
+		if signing.SigningAlgo.isMLDSA() || encryption != "" {
+			return nil, failure("api.invalid_input", nil)
+		}
+		return prepareE2EEV3ChatRequest(req, signing)
 	}
 	if version == 0 || version == E2EEVersion4 {
 		return PrepareE2EEV4Request(req, key, "/v1/chat/completions", keyMode...)
@@ -305,8 +309,8 @@ func PrepareE2EEChatRequestWithVersion(req *http.Request, key E2EEModelKey, vers
 
 // PrepareE2EEV4Request wraps and encrypts any supported E2EE v4 JSON request.
 // When endpointPath is empty, it is inferred from req.URL.Path.
-// An optional keyMode may be "ephemeral" for Gateway Chat Completions.
-func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath string, keyMode ...string) (*PreparedE2EEChatRequest, error) {
+// ML-DSA requires E2EEModelKeys and selects ephemeral mode automatically.
+func PrepareE2EEV4Request[K E2EEKeySource](req *http.Request, source K, endpointPath string, keyMode ...string) (*PreparedE2EEChatRequest, error) {
 	if len(keyMode) > 1 || (len(keyMode) == 1 && keyMode[0] != "" && keyMode[0] != "ephemeral") {
 		return nil, failure("api.invalid_input", nil)
 	}
@@ -321,6 +325,13 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 	}
 	if err != nil {
 		return nil, err
+	}
+	key, encryption := source.modelKeys()
+	if key.SigningAlgo.isMLDSA() {
+		return prepareXWingRequest(req, endpointPath, key, encryption)
+	}
+	if encryption != "" {
+		return nil, failure("api.invalid_input", nil)
 	}
 	if len(keyMode) == 1 && keyMode[0] == "ephemeral" {
 		if endpointPath != "/v1/chat/completions" {
@@ -389,18 +400,7 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 	if e != nil {
 		return nil, e
 	}
-	r := req.Clone(req.Context())
-	r.Header = make(http.Header)
-	for k, v := range req.Header {
-		r.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), v...)
-	}
-	r.Body = io.NopCloser(bytes.NewReader(encoded))
-	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(encoded)), nil }
-	r.ContentLength = int64(len(encoded))
-	r.TransferEncoding = nil
-	r.Trailer = nil
-	removeBodyHeaders(r.Header)
-	removeE2EEHeaders(r.Header)
+	r := encryptedV4Request(req, encoded)
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("X-Signing-Algo", string(key.SigningAlgo))
 	r.Header.Set("X-Client-Pub-Key", clientKey.public)
@@ -418,6 +418,61 @@ func PrepareE2EEV4Request(req *http.Request, key E2EEModelKey, endpointPath stri
 		v4Shared:      sharedSecret,
 		v4Endpoint:    endpointPath,
 		v4OuterStream: outerStream,
+	}, nil
+}
+
+func encryptedV4Request(req *http.Request, encoded []byte) *http.Request {
+	r := req.Clone(req.Context())
+	r.Header = make(http.Header)
+	for k, v := range req.Header {
+		r.Header[http.CanonicalHeaderKey(k)] = append([]string(nil), v...)
+	}
+	r.Body = io.NopCloser(bytes.NewReader(encoded))
+	r.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(encoded)), nil }
+	r.ContentLength = int64(len(encoded))
+	r.TransferEncoding = nil
+	r.Trailer = nil
+	removeBodyHeaders(r.Header)
+	removeE2EEHeaders(r.Header)
+	return r
+}
+
+func prepareXWingRequest(req *http.Request, path string, key E2EEModelKey, encryptionKey string) (*PreparedE2EEChatRequest, error) {
+	encryption, err := hex.DecodeString(encryptionKey)
+	if err != nil {
+		return nil, failure("api.invalid_input", nil)
+	}
+	signing, err := hex.DecodeString(key.PublicKey)
+	if err != nil {
+		return nil, failure("api.invalid_input", nil)
+	}
+
+	raw, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	x, err := newPQExchange(path, raw)
+	if err != nil {
+		return nil, failure("api.invalid_input", nil)
+	}
+	_, x.pin, err = modelBinding(string(key.SigningAlgo), x.model, encryption, signing)
+	if err != nil {
+		return nil, failure("api.invalid_input", nil)
+	}
+
+	encoded, err := x.seal(raw, encryption)
+	if err != nil {
+		return nil, err
+	}
+	r := encryptedV4Request(req, encoded)
+	setPQHeaders(r.Header, string(key.SigningAlgo), hex.EncodeToString(x.pin))
+	return &PreparedE2EEChatRequest{
+		Request:       r,
+		version:       E2EEVersion4,
+		pq:            x,
+		v4Nonce:       x.id,
+		v4Endpoint:    path,
+		v4OuterStream: x.stream,
 	}, nil
 }
 

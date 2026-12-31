@@ -1,0 +1,121 @@
+name: SDK coverage
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-coverage-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coverage:
+    name: ${{ matrix.language }} coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { language: JavaScript, sdk: js }
+          - { language: Python, sdk: py }
+          - { language: Go, sdk: go }
+          - { language: Rust, sdk: rs }
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+        if: matrix.sdk == 'js'
+        with:
+          package_json_file: js/package.json
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.sdk == 'js'
+        with:
+          node-version-file: js/.nvmrc
+      - name: Run Jest with coverage
+        if: matrix.sdk == 'js'
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test --coverage --collectCoverageFrom='src/**/*.ts' --collectCoverageFrom='!src/**/*.d.ts' \
+            --coverageReporters=html --coverageReporters=json-summary --coverageReporters=text-summary
+          jq -r '.total | "Lines **\(.lines.pct)%** · Branches **\(.branches.pct)%**"' \
+            coverage/coverage-summary.json > "$RUNNER_TEMP/coverage.md"
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        if: matrix.sdk == 'py'
+        with:
+          python-version-file: py/.python-version
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        if: matrix.sdk == 'py'
+      - name: Run pytest with coverage
+        if: matrix.sdk == 'py'
+        run: |
+          uv run --locked --extra pq --with pytest-cov==7.1.0 pytest -q \
+            --cov=src/nearai_inference_sdk --cov-branch \
+            --cov-report=html:coverage --cov-report=json:coverage/coverage-summary.json
+          jq -r '
+            def pct: . * 100 | round / 100;
+            .totals | "Lines **\(.percent_statements_covered | pct)%** · Branches **\(.percent_branches_covered | pct)%**"
+          ' coverage/coverage-summary.json > "$RUNNER_TEMP/coverage.md"
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        if: matrix.sdk == 'go'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Run Go tests with cross-package coverage
+        if: matrix.sdk == 'go'
+        run: |
+          mkdir -p coverage
+          go test -race -coverpkg=./... -coverprofile=coverage.out ./...
+          go tool cover -html=coverage.out -o coverage/index.html
+          go tool cover -func=coverage.out \
+            | awk '/^total:/ {print "Statements **" $NF "**"}' > "$RUNNER_TEMP/coverage.md"
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        if: matrix.sdk == 'rs'
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2.91.13
+        if: matrix.sdk == 'rs'
+        with:
+          tool: cargo-tarpaulin@0.39.0
+          fallback: none
+      - name: Run Rust tests with LLVM coverage
+        if: matrix.sdk == 'rs'
+        run: |
+          cargo tarpaulin --locked --engine llvm --timeout 180 --include-files 'src/*' \
+            --out Html Json --output-dir coverage
+          jq -r '"Lines **\(.coverage * 100 | round / 100)%**"' \
+            coverage/tarpaulin-report.json > "$RUNNER_TEMP/coverage.md"
+
+      - name: Upload HTML coverage report
+        id: report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.sdk }}
+          path: ${{ matrix.sdk }}/coverage/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Summarize coverage
+        env:
+          LANGUAGE_NAME: ${{ matrix.language }}
+          REPORT_URL: ${{ steps.report.outputs.artifact-url }}
+        run: |
+          {
+            echo "### $LANGUAGE_NAME coverage"
+            cat "$RUNNER_TEMP/coverage.md"
+            echo
+            echo "[Download HTML report]($REPORT_URL)"
+          } >> "$GITHUB_STEP_SUMMARY"

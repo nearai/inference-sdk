@@ -1,9 +1,15 @@
+import { sha512 } from '@noble/hashes/sha512';
+import { E2EE_V4_SUPPORTED_ENDPOINTS } from './e2ee-v4';
+import { modelReceiptText, verifyPQReceipt } from './pq-e2ee-v4';
 import { Buffer } from 'buffer';
 import { ethers } from 'ethers';
 import nacl from 'tweetnacl';
 import * as v from 'valibot';
 import { CompletionRequestModelSchema } from '../schemas';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type {
+  ClassicalSigningAlgo,
+  SigningIdentity,
+} from '../types/attestation-common';
 import type { CompletionSignature } from '../types/chat';
 import type {
   VerifyGatewayResponseParams,
@@ -11,18 +17,77 @@ import type {
 } from '../types/verification';
 import { hexToBuffer } from '../utils/common';
 import { VerificationError } from '../utils/errors';
+import { verifyGatewayReceipt } from './pq-gateway';
 
 /**
  * Verify a model-serving signature over the exact completion bytes against the
  * signer in a caller-supplied model-attestation result.
  */
 export function verifyModelResponse({
+  endpointPath,
+  requestNonce,
   requestBody,
   responseBody,
   signature,
   attestation,
 }: VerifyModelResponseParams): void {
   assertSignatureKind(signature, 'provider_tee');
+  const { signingAlgo: algorithm, signingAddress: address } =
+    attestation.signer;
+  if (algorithm === 'ml-dsa-65' || algorithm === 'ml-dsa-87') {
+    verifySignatureMatchesAttestation(signature, attestation);
+    const { modelKeyId, signingPublicKey } = attestation;
+    const invalid = () =>
+      new VerificationError({
+        code: 'signature.payload_mismatch',
+        details: { source: 'signed_payload', reason: 'text_mismatch' },
+      });
+    if (
+      !endpointPath ||
+      !E2EE_V4_SUPPORTED_ENDPOINTS.includes(endpointPath) ||
+      requestNonce?.length !== 16 ||
+      !modelKeyId ||
+      !signingPublicKey
+    )
+      throw invalid();
+    let envelope: Record<string, unknown>;
+    try {
+      envelope = JSON.parse(
+        new TextDecoder('utf-8', { fatal: true }).decode(requestBody),
+      );
+    } catch {
+      throw invalid();
+    }
+    if (
+      typeof envelope?.encrypted_request !== 'string' ||
+      typeof envelope.model !== 'string' ||
+      envelope.model !== attestation.report.modelName ||
+      (envelope.stream !== undefined && typeof envelope.stream !== 'boolean')
+    )
+      throw invalid();
+    const text = modelReceiptText(
+      algorithm,
+      address,
+      modelKeyId,
+      requestNonce,
+      endpointPath,
+      envelope.model,
+      envelope.stream ?? false,
+      requestBody,
+      sha512(responseBody),
+    );
+    verifyPQReceipt(
+      { algorithm, address, publicKey: signingPublicKey, text },
+      {
+        signature_kind: signature.kind,
+        signing_algo: algorithm,
+        signing_address: address,
+        text: signature.signedText,
+        signature: signature.signature,
+      },
+    );
+    return;
+  }
   const canonicalModelId = getCanonicalModelIdFromRequest(requestBody);
   const expectedText = modelSignatureText({
     canonicalModelId,
@@ -37,12 +102,27 @@ export function verifyModelResponse({
  * Verify the exact request and response bytes against the attested Gateway signer.
  */
 export function verifyGatewayResponse({
+  responseId,
   requestBody,
   responseBody,
   signature,
   attestation,
 }: VerifyGatewayResponseParams): void {
   assertSignatureKind(signature, 'gateway');
+  if (
+    attestation.signer.signingAlgo === 'ml-dsa-65' ||
+    attestation.signer.signingAlgo === 'ml-dsa-87'
+  ) {
+    verifySignatureMatchesAttestation(signature, attestation);
+    verifyGatewayReceipt({
+      requestBody,
+      responseBody,
+      responseId,
+      signature,
+      attestation,
+    });
+    return;
+  }
   const expectedText = gatewaySignatureText(requestBody, responseBody);
   verifySignatureTextAndBytes(signature, expectedText);
   verifySignatureMatchesAttestation(signature, attestation);
@@ -172,6 +252,9 @@ function verifySignatureBytes(signature: CompletionSignature): void {
     return;
   }
 
+  if (signature.signer.signingAlgo !== 'ed25519') {
+    throw new VerificationError({ code: 'signature.signer_mismatch' });
+  }
   const publicKey = parseSignatureHex(
     signature.signer.signingAddress,
     'signer.signingAddress',
@@ -270,7 +353,7 @@ function invalidSignatureLength({
 }
 
 function invalidSignature(
-  signingAlgo: SigningAlgo,
+  signingAlgo: ClassicalSigningAlgo,
   cause: unknown,
 ): VerificationError {
   return new VerificationError(

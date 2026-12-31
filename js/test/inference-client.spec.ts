@@ -1,6 +1,6 @@
-import streamCases from '../../test-fixtures/stream-receipts.json';
 import { Buffer } from 'node:buffer';
 import nacl from 'tweetnacl';
+import streamCases from '../../test-fixtures/stream-receipts.json';
 import {
   type AttestationVerificationResult,
   InferenceClient,
@@ -2990,8 +2990,26 @@ describe('inference client', () => {
           runtime === 'Node'
             ? new TestNodeInferenceClient(options, providerFetch)
             : new InferenceClient(options);
+        const pqOptions = {
+          ...options,
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+        } as const;
+        const pq =
+          runtime === 'Node'
+            ? new TestNodeInferenceClient(pqOptions, providerFetch)
+            : new InferenceClient(pqOptions);
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          await expect(client.verify(model)).rejects.toBe(failure);
+          const request =
+            attempt === 0
+              ? client.verify(model)
+              : pq.fetch(baseUrl + 'embeddings', {
+                  method: 'POST',
+                  body: JSON.stringify({ model }),
+                });
+          await expect(request).rejects.toBe(failure);
           expect(gateway.state.metadataModels).toEqual([]);
           expect(gateway.state.modelAttestationRequests).toBe(0);
           expect(gateway.state.completionRequests).toBe(0);
@@ -3009,7 +3027,181 @@ describe('inference client', () => {
     },
   );
 
+  test.each(['ml-dsa-65', 'ml-dsa-87'] as const)(
+    'rejects a different Gateway signer before requesting %s model evidence',
+    async (signingAlgo) => {
+      const gateway = createTestGateway();
+      const root = new URL('/tenant/v1/', baseUrl);
+      const calls: URL[] = [];
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          calls.push(new URL(url));
+          url.pathname = url.pathname.replace('/tenant/', '/');
+          url.searchParams.set('signing_algo', 'ed25519');
+          return gateway.fetch(new Request(url, request));
+        });
+
+      const client = new InferenceClient({
+        ...inferenceClientOptions(gateway),
+        baseUrl: root.href,
+        e2ee: true,
+        e2eeVersion: 4,
+        ohttp: false,
+        signingAlgo,
+      });
+      const init = { method: 'POST', body: JSON.stringify({ model }) };
+      for (const path of [
+        '/v1/chat/completions',
+        'chat/completions?extra=1',
+        'other/chat/completions',
+      ]) {
+        await expect(
+          client.fetch(new URL(path, root), init),
+        ).rejects.toMatchObject({
+          failure: { code: 'api.invalid_input' },
+        });
+      }
+      expect(calls).toHaveLength(0);
+      await expect(
+        client.fetch(new URL('chat/completions', root), init),
+      ).rejects.toMatchObject({
+        failure: { code: 'signature.signer_mismatch' },
+      });
+      expect(calls).toHaveLength(1);
+      await expect(client.verify(model)).rejects.toMatchObject({
+        failure: { code: 'signature.signer_mismatch' },
+      });
+      expect(calls).toHaveLength(2);
+      expect(calls[0].pathname).toBe('/tenant/v1/attestation/report');
+      expect(calls[0].searchParams.get('signing_algo')).toBe(signingAlgo);
+      expect(calls[0].searchParams.has('model')).toBe(false);
+    },
+  );
+
+  test('aborting a PQ caller does not wait for Gateway attestation', async () => {
+    const gateway = createTestGateway();
+    let ready!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    jest.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      ready();
+      await pending;
+      return new Response(null, { status: 503 });
+    });
+    const client = new InferenceClient({
+      ...inferenceClientOptions(gateway),
+      e2ee: true,
+      e2eeVersion: 4,
+      ohttp: false,
+      signingAlgo: 'ml-dsa-65',
+    });
+    const controller = new AbortController();
+    const response = client.fetch(`${baseUrl}chat/completions`, {
+      ...chatRequest({ messages: [] }),
+      signal: controller.signal,
+    });
+    await started;
+    controller.abort();
+    try {
+      await expect(response).rejects.toMatchObject({ name: 'AbortError' });
+    } finally {
+      release();
+    }
+  });
+
   describe('Node inference client', () => {
+    test('shares the pinned PQ Gateway and refreshes it on expiry, request or pin failure', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      let mismatch = false;
+      const client = new TestNodeInferenceClient(
+        {
+          ...inferenceClientOptions(gateway),
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+          attestationCacheTimeToLiveMs: 10000,
+        },
+        async () => {
+          if (mismatch)
+            throw new VerificationError({
+              code: 'binding.spki_fingerprint_mismatch',
+            });
+          return new Response(null, { status: 503 });
+        },
+      );
+
+      // Only the Gateway succeeds. Unavailable model evidence must still be fetched.
+      const verify = (forceRefresh = false) =>
+        expect(client.verify(model, { forceRefresh })).rejects.toMatchObject({
+          failure: { code: 'api.http_status' },
+        });
+      await Promise.all([verify(), verify()]);
+      await verify();
+      expect(gateway.state.gatewayAttestationRequests).toBe(1);
+      await verify(true);
+      expect(gateway.state.gatewayAttestationRequests).toBe(2);
+
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 20000);
+      try {
+        await verify();
+        expect(gateway.state.gatewayAttestationRequests).toBe(3);
+      } finally {
+        clock.mockRestore();
+      }
+
+      mismatch = true;
+      await expect(client.verify(model)).rejects.toThrow();
+      mismatch = false;
+      await verify();
+      expect(gateway.state.gatewayAttestationRequests).toBe(4);
+    });
+
+    test('pins the PQ Gateway without binding its TLS peer to the model', async () => {
+      const gateway = createTestGateway();
+      mockNodeGatewayAttestation({ gateway });
+      const requests: URL[] = [];
+      const client = new TestNodeInferenceClient(
+        {
+          ...inferenceClientOptions(gateway),
+          e2ee: true,
+          e2eeVersion: 4,
+          ohttp: false,
+          signingAlgo: 'ml-dsa-65',
+        },
+        async (input, init) => {
+          requests.push(new URL(new Request(input, init).url));
+          return new Response(null, { status: 503 });
+        },
+      );
+
+      await expect(
+        client.fetch(baseUrl + 'embeddings', {
+          method: 'POST',
+          body: JSON.stringify({ model }),
+        }),
+      ).rejects.toMatchObject({
+        failure: { code: 'api.http_status', details: { status: 503 } },
+      });
+      expect(client.pinnedSpkiFingerprints).toContain(tlsFingerprint);
+      expect(requests).toHaveLength(1);
+      expect(requests[0].pathname).toBe('/v1/attestation/report');
+      expect(requests[0].searchParams.get('signing_algo')).toBe('ml-dsa-65');
+      expect(requests[0].searchParams.get('key_mode')).toBe('ephemeral');
+      expect(requests[0].searchParams.has('include_tls_fingerprint')).toBe(
+        false,
+      );
+    });
+
     test('uses E2EE v4 on the first Chat when no version is specified', async () => {
       const gateway = createTestGateway();
       mockNodeGatewayAttestation({ gateway });

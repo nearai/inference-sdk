@@ -16,4 +16,5 @@ class GatewayAttestation(AttestationEvidence):
     #: requested it.
     spki_fingerprint: str | None = None
     reported_quote_data: str
+    signing_public_key: str | None = None
     ohttp_attestation: OhttpAttestation | None = None

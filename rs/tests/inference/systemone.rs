@@ -387,3 +387,19 @@ async fn systemone_rejects_wire_tampering_and_wrong_signers() {
         assert!(client.verify_response(&result.decision_id).await.is_err());
     }
 }
+
+#[tokio::test]
+async fn systemone_rejects_ml_dsa_before_inference() {
+    for algorithm in [SigningAlgo::MlDsa65, SigningAlgo::MlDsa87] {
+        let (_server, fixture, mut options) = setup(Fixture::default()).await;
+        options.signing_algo = algorithm;
+        options.e2ee_version = E2eeVersion::V4;
+        options.e2ee = false;
+        let client = InferenceClient::with_options(options).unwrap();
+
+        let error = client.system_one(&systemone_request()).await.unwrap_err();
+
+        assert_eq!(error.code(), "api.invalid_input");
+        assert_eq!(fixture.systemone.load(Ordering::SeqCst), 0);
+    }
+}

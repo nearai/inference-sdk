@@ -2,7 +2,7 @@
 
 `InferenceClient` verifies Gateway and model deployments before sending inference requests.
 
-[Chat Completions](#chat-completions) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
+[Chat Completions](#chat-completions) · [Embeddings](#embeddings) · [Image generation](#image-generation) · [Responses](#responses) · [Messages](#messages) · [System One](#system-one)
 
 ## Client setup
 
@@ -32,6 +32,49 @@ await client.verifyResponse(completion.id);
 Chat supports OpenAI messages, streaming, and optional E2EE to a
 verified model key. With `stream: true`, take the ID from a completion chunk.
 [Chat example](../../examples/example-js/gateway/chat-completions.ts)
+
+## Embeddings
+
+`POST /v1/embeddings`
+
+With Ed25519 or ECDSA, the model signs embedding receipts with or without
+E2EE. With ML-DSA, the Gateway signs plaintext responses and the model
+signs E2EE v4 responses.
+
+```ts
+const client = new InferenceClient({ apiKey, e2ee: true, signingAlgo: 'ml-dsa-65' });
+const result = await client.embeddings.create({ model, input: ['hello', 'world'] });
+if (result.id) await client.verifyResponse(result.id);
+const vector = result.data[0].embedding;
+```
+
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
+[Embeddings example](../../examples/example-js/gateway/embeddings.ts)
+
+## Image generation
+
+`POST /v1/images/generations` · `ImageGenerateParams` → `ImagesResponse`
+
+Use E2EE v4 to verify a model receipt. For plaintext requests, the Gateway
+can fill in omitted fields before the model signs the request. When the
+signed bytes differ, verification fails with `signature.payload_mismatch`.
+
+```ts
+const client = new InferenceClient({ apiKey, e2ee: true });
+const result = await client.images.generate({
+  model: 'black-forest-labs/FLUX.2-klein-4B',
+  prompt: 'A small sailboat on a calm lake',
+});
+if (result.id) await client.verifyResponse(result.id);
+```
+
+Each image contains a URL or base64 data. Generation does not stream.
+For plaintext ML-DSA, the SDK takes `result.id` from the `Inference-Id`
+header. Encrypted requests use the ID from the decrypted response.
+
+[Image generation example](../../examples/example-js/gateway/image-generation.ts)
 
 ## Responses
 
@@ -84,19 +127,19 @@ reads only `maxRetries` from the TypeSafe retry policy.
 
 | Option | Use |
 | --- | --- |
-| `maxRetries` | Extra inference attempts (default `0`). Chat, Responses, and Messages accept `{ maxRetries: n }` as the second argument to `create`. |
+| `maxRetries` | Extra inference attempts (default `0`). Pass `{ maxRetries: n }` as the second argument to `create` or `generate`. |
 | `apiKey`, `headers` | Bearer credential and additional request headers. |
 | `baseUrl` | API root. Defaults to `https://cloud-api.near.ai/v1`. |
-| `signingAlgo` | `ed25519` by default, or `ecdsa`. |
-| `e2ee`, `e2eeVersion` | Chat E2EE is off by default. When enabled, v4 encrypts the full payload. Set `e2eeVersion: 3` to use v3 field encryption. |
+| `signingAlgo` | Defaults to `ed25519`. Also accepts `ecdsa`, `ml-dsa-65` and `ml-dsa-87`. With ML-DSA and E2EE v4, the client verifies the Gateway and model separately using the selected algorithm. The model signs the response. With plaintext ML-DSA requests, the Gateway signs the response. |
+| `e2ee`, `e2eeVersion` | Off by default. When enabled, v4 encrypts the full Chat, Embeddings, or image generation payload. Only Chat supports v3 field encryption. |
 | `ohttp` | Encrypt supported HTTP exchanges to the Gateway. Defaults to `false` and requires Ed25519. |
 | `attestationCacheTimeToLiveMs` | How long verified deployments can be reused. Defaults to one hour. Set to `0` to verify each request. |
 | `responseCacheTimeToLiveMs` | How long a completed response can be verified. Defaults to one hour. Set to `0` to disable retention. |
 | `gatewayVerification`, `modelVerification` | Set attestation policies and quote, deployment, or GPU verifiers. |
 | `deploymentPolicy` | Check the requested model and its measured deployment. Throw to reject it. |
 
-`timeout` applies per attempt. Chat, Responses, and Messages retry timeouts only before
-response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
+`timeout` applies per attempt. Chat, Embeddings, image generation, Responses, and Messages retry
+timeouts only before response headers arrive. An `AbortSignal` cancels an active attempt or pending retry.
 
 For a proxy that terminates TLS, or an HTTP endpoint, set
 `gatewayVerification.includeSpkiFingerprint` to `false` in Node.
@@ -168,20 +211,21 @@ Use `await parseModelCollateralParams(report)` to get separate lookup parameters
 - **NVIDIA** — Keep each NRAS request body with its signed verdict because reports can share a nonce. Supply independently trusted public keys. The SDK checks the signature, issuer, validity period, nonce and verdict. Successful verification returns `verified` and satisfies `gpuEvidence: 'required'`.
 - **Compose Manager** — The report already contains the manager’s quote and action log. Use `composeManagerAttestation.intelQuote` to select its TDX collateral. Omitting `composeManager` skips this check even when the report includes the evidence. If you require it, check `verified.deployment.composeManager`.
 
-## Experimental Direct client
-
-Use `DirectInferenceClient` with the model endpoint in `baseUrl` to send Chat Completions directly.
-Call `verifyResponse(id)` with the completion ID to verify a response.
-The preflight result includes `servingAttestation` and `attestations`. The receipt’s `attestations` contains the reports matching its signer.
-For standalone verification, use `DirectAttestationClient`, `verifyDirectModelAttestations`, and `verifyDirectModelResponse`.
-[Direct usage and examples](./verification-guide.md#use-a-direct-model-endpoint)
-
 ## Encryption and transport
 
 - `prepareE2eeChatRequest({ request, modelKey })` returns an encrypted `request` and its `decryptResponse` function.
 - `prepareE2eeV4Request` encrypts the full JSON payload for Chat, text completions, embeddings, rerank, score, and image generation.
 - `verifyOhttpKeyConfig` authenticates the Gateway key configuration. Pass the resulting bytes to `createOhttpFetch` to create an OHTTP transport.
 - `createPinnedTlsFetch` from the Node entry point creates an HTTPS transport pinned to one or more verified SPKI fingerprints.
+
+Both preparation helpers support Ed25519, ECDSA, ML-DSA-65 and ML-DSA-87
+with v4. For ML-DSA, supply the verified signing key as `modelKey.publicKey`
+and the X-Wing key as `modelKey.encryptionPublicKey`. The SDK selects ephemeral
+keys automatically. V3 supports only Ed25519 and ECDSA.
+
+For ML-DSA receipts, pass the prepared `endpointPath` and `requestNonce` to
+`verifyModelResponse` along with the encrypted bodies, signature and verified
+model attestation.
 
 ## Errors
 

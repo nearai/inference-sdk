@@ -172,6 +172,8 @@ describe('response signature verification', () => {
         kind,
         signer: { signingAlgo },
       } = vector;
+      if (signingAlgo !== 'ecdsa' && signingAlgo !== 'ed25519')
+        throw new Error('Expected a classical signing vector');
       const originalRecoveryByte = Buffer.from(vector.signature, 'hex')[64];
       const recoveryCases =
         signingAlgo === 'ecdsa'

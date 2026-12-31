@@ -247,17 +247,6 @@ func TestMessagesRejectUnsupportedBeforeIO(t *testing.T) {
 		_, e = c.RoundTrip(req)
 		requireCode(t, e, "api.invalid_input")
 	}
-	direct, e := NewDirectInferenceClient(DirectInferenceOptions{ClientOptions: c.options.ClientOptions})
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer direct.Close()
-	req, err := http.NewRequest("POST", direct.BaseURL()+"messages", strings.NewReader("{}"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, e = direct.RoundTrip(req)
-	requireCode(t, e, "api.invalid_input")
 	if f.cloud.attestations.Load() != 0 {
 		t.Fatal("unsupported endpoint triggered I/O")
 	}

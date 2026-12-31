@@ -1,3 +1,4 @@
+use super::LiveModel;
 use futures_util::TryStreamExt;
 use nearai_inference_sdk::{
     CompletionSignatureKind, InferenceClient, InferenceClientOptions, SigningAlgo,
@@ -6,9 +7,10 @@ use serde_json::json;
 use std::{error::Error, time::Duration};
 
 pub(super) async fn verify_responses(
-    model: &str,
+    model: &LiveModel,
     signing_algo: SigningAlgo,
     ohttp: bool,
+    kds_url: &str,
 ) -> Result<(), Box<dyn Error>> {
     let client = InferenceClient::with_options(InferenceClientOptions {
         api_key: Some(super::required_env("NEARAI_API_KEY")?),
@@ -16,12 +18,13 @@ pub(super) async fn verify_responses(
         ohttp,
         signing_algo,
         max_retries: 2,
+        model_verification: model.model_verification(kds_url),
         ..Default::default()
     })?;
 
     for stream in [false, true] {
         let request = json!({
-            "model": model,
+            "model": model.id,
             "input": "Reply with the word OK.",
             "store": false,
             "max_output_tokens": 1024,
@@ -78,7 +81,8 @@ pub(super) async fn verify_responses(
         assert_eq!(receipt.signature.signer.signing_algo, signing_algo);
         assert_eq!(receipt.signature_kind(), CompletionSignatureKind::Gateway);
         println!(
-            "Responses model={model}, stream={stream}, ohttp={ohttp}: verified Gateway receipt"
+            "Responses model={}, stream={stream}, ohttp={ohttp}: verified Gateway receipt",
+            model.id
         );
     }
 

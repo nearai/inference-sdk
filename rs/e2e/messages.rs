@@ -20,7 +20,8 @@ pub(super) async fn verify_messages(
     })?;
     for stream in [false, true] {
         let request = json!({
-            "model": model, "max_tokens": 128,
+            "model": model,
+            "max_tokens": 256,
             "messages": [{"role": "user", "content": "Reply with the word OK."}],
         });
         let (id, text) = if stream {

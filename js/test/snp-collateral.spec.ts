@@ -7,7 +7,6 @@ import {
   type SnpReportVerificationResult,
   createDefaultAmdCpuVerifier,
   parseModelCpuCollateralParams,
-  verifyDirectModelAttestation,
   verifyModelAttestation,
 } from '../src';
 import { localAmdCpuVerifier } from '../src/utils/amd';
@@ -418,7 +417,7 @@ test('a custom AMD callback authenticates both certificate forms before deployme
   expect(authenticated).toHaveLength(2);
 });
 
-test('a custom AMD verifier receives the evidence on every call, independently of Intel', async () => {
+test('a custom AMD verifier receives model evidence independently of Intel', async () => {
   const get = jest.spyOn(kds, 'fetchSnpCollateral');
   const amd = jest.fn((evidence: SnpReportEvidence) => {
     expect(evidence).toEqual({
@@ -459,11 +458,7 @@ test('a custom AMD verifier receives the evidence on every call, independently o
     '42'.repeat(48),
   );
   expect(result.deployment.composeManager).toBeDefined();
-  await verifyDirectModelAttestation({
-    ...options,
-    attestation: { ...customModel, modelName: 'model' },
-  });
-  expect(amd).toHaveBeenCalledTimes(2);
+  expect(amd).toHaveBeenCalledTimes(1);
   expect(intel).toHaveBeenCalledTimes(1);
   expect(intel).toHaveBeenCalledWith('bb');
   expect(get).not.toHaveBeenCalled();

@@ -8,15 +8,60 @@ use ed25519_dalek::Verifier;
 use serde_json::Value;
 use sha3::Digest;
 
+/// The caller retains the endpoint and nonce when sealing an encrypted request.
+pub struct ModelReceipt<'a> {
+    signature: &'a CompletionSignature,
+    context: Option<(&'a str, &'a [u8; 16])>,
+}
+
+impl<'a> From<&'a CompletionSignature> for ModelReceipt<'a> {
+    fn from(signature: &'a CompletionSignature) -> Self {
+        Self {
+            signature,
+            context: None,
+        }
+    }
+}
+
+impl<'a> From<(&'a CompletionSignature, &'a str, &'a [u8; 16])> for ModelReceipt<'a> {
+    fn from((signature, path, nonce): (&'a CompletionSignature, &'a str, &'a [u8; 16])) -> Self {
+        Self {
+            signature,
+            context: Some((path, nonce)),
+        }
+    }
+}
+
+/// Pass `(&signature, endpoint_path, &request_nonce)` for encrypted ML-DSA receipts.
 /// Verify a model-serving signature over exact completion bytes against the
 /// signer established by verified model evidence.
-pub fn verify_model_response(
+pub fn verify_model_response<'a>(
     request_body: &[u8],
     response_body: &[u8],
-    signature: &CompletionSignature,
+    receipt: impl Into<ModelReceipt<'a>>,
     attestation: &VerifiedModelAttestation,
 ) -> Result<(), VerificationError> {
+    let ModelReceipt { signature, context } = receipt.into();
     require_signature_kind(signature, CompletionSignatureKind::ProviderTee)?;
+
+    if let Some(profile) = attestation.evidence.signer.signing_algo.pq_profile() {
+        verify_signature_matches_attestation(signature, &attestation.evidence.signer)?;
+        let (path, nonce) = context.ok_or_else(|| VerificationError::InvalidInput {
+            field: "request_nonce".into(),
+            reason: "ML-DSA requires the original endpoint and request nonce".into(),
+        })?;
+
+        return crate::pq::e2ee_v4::verify_model_receipt(
+            profile,
+            attestation,
+            signature,
+            path,
+            nonce,
+            request_body,
+            response_body,
+        );
+    }
+
     let model = canonical_model_id(request_body)?;
     let expected = format!(
         "{model}:{}:{}",
@@ -27,14 +72,56 @@ pub fn verify_model_response(
     verify_signature_matches_attestation(signature, &attestation.evidence.signer)
 }
 
-/// Verify the exact request and response bytes against the attested Gateway signer.
-pub fn verify_gateway_response(
+/// The original response ID is required when verifying ML-DSA Gateway receipts.
+pub struct GatewayReceipt<'a> {
+    signature: &'a CompletionSignature,
+    id: Option<&'a str>,
+}
+
+impl<'a> From<&'a CompletionSignature> for GatewayReceipt<'a> {
+    fn from(signature: &'a CompletionSignature) -> Self {
+        Self {
+            signature,
+            id: None,
+        }
+    }
+}
+
+impl<'a> From<(&'a CompletionSignature, &'a str)> for GatewayReceipt<'a> {
+    fn from((signature, id): (&'a CompletionSignature, &'a str)) -> Self {
+        Self {
+            signature,
+            id: Some(id),
+        }
+    }
+}
+
+/// Verify exact response bytes. Pass `(&signature, response_id)` for ML-DSA.
+pub fn verify_gateway_response<'a>(
     request_body: &[u8],
     response_body: &[u8],
-    signature: &CompletionSignature,
+    receipt: impl Into<GatewayReceipt<'a>>,
     attestation: &VerifiedGatewayAttestation,
 ) -> Result<(), VerificationError> {
+    let GatewayReceipt { signature, id } = receipt.into();
     require_signature_kind(signature, CompletionSignatureKind::Gateway)?;
+    if let Some(profile) = attestation.evidence.signer.signing_algo.pq_profile() {
+        verify_signature_matches_attestation(signature, &attestation.evidence.signer)?;
+        let id = id.filter(|id| !id.trim().is_empty()).ok_or_else(|| {
+            VerificationError::InvalidInput {
+                field: "response_id".into(),
+                reason: "ML-DSA requires the original response ID".into(),
+            }
+        })?;
+        return crate::pq::gateway::verify_receipt(
+            profile,
+            &attestation.report,
+            id,
+            request_body,
+            response_body,
+            signature,
+        );
+    }
     let expected = format!(
         "{}:{}",
         hex::encode(sha256(request_body)),
@@ -104,6 +191,9 @@ fn verify_signature_matches_attestation(
 
 fn verify_signature_bytes(signature: &CompletionSignature) -> Result<(), VerificationError> {
     match signature.signer.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => {
+            Err(VerificationError::SignatureSignerMismatch)
+        }
         SigningAlgo::Ecdsa => verify_ecdsa_signature(signature),
         SigningAlgo::Ed25519 => verify_ed25519_signature(signature),
     }

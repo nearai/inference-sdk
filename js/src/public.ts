@@ -28,35 +28,6 @@ export {
 } from './core/model-hardware';
 export { InferenceClient } from './core/inference-client';
 export {
-  DirectInferenceClient,
-  verifyDirectModelResponse,
-} from './core/direct-inference-client';
-export {
-  verifyDirectModelAttestation,
-  verifyDirectModelAttestations,
-} from './core/attestation-direct';
-export type {
-  DirectAttestationClientOptions,
-  DirectClientBinding,
-  DirectModelAttestation,
-  DirectModelAttestations,
-  FetchedDirectModelAttestations,
-} from './types/direct-api';
-export type {
-  VerifiedDirectModelAttestation,
-  VerifiedDirectModelAttestations,
-  DirectTlsBinding,
-  VerifyDirectModelAttestationParams,
-  VerifyDirectModelAttestationsParams,
-} from './types/direct-verification';
-export type {
-  DirectInferenceClientOptions,
-  DirectModelVerificationOptions,
-  VerifiedDirectCompletionResult,
-  DirectAttestationVerificationResult,
-  VerifyDirectModelResponseParams,
-} from './types/direct-inference-client';
-export {
   prepareE2eeChatRequest,
   prepareE2eeV4Request,
 } from './core/e2ee-request';
@@ -89,6 +60,8 @@ export type {
   ChatCompletion,
   ChatCompletionChunk,
   ChatCompletionsCreateParams,
+  ImageGenerateParams,
+  ImagesResponse,
   Message,
   MessagesCreateParams,
   RawMessageStreamEvent,
@@ -100,6 +73,10 @@ export type {
   ModelVerificationOptions,
   InferenceChat,
   InferenceChatCompletions,
+  EmbeddingCreateParams,
+  CreateEmbeddingResponse,
+  InferenceEmbeddings,
+  InferenceImages,
   InferenceResponses,
   InferenceMessages,
   InferenceClientOptions,

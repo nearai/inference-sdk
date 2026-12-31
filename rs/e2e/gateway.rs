@@ -1,27 +1,45 @@
 // mod golden_measurements;
+mod embeddings;
+mod images;
 mod integrated;
 mod messages;
 mod responses;
 mod systemone;
 
-use nearai_inference_sdk::SigningIdentity;
+use nearai_inference_sdk::{
+    CompletionSignatureKind, DefaultAmdCpuVerifier, ModelVerificationOptions, SigningAlgo,
+    SigningIdentity,
+};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{env, error::Error, io};
+use std::{env, error::Error, io, sync::Arc};
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct ReceiptMode {
     id: String,
-    signing_algo: nearai_inference_sdk::SigningAlgo,
+    signing_algo: SigningAlgo,
     ohttp: bool,
+    #[serde(default)]
+    amd: bool,
 }
-#[derive(Deserialize)]
+
+#[derive(Clone, Deserialize)]
 struct ChatMode {
     #[serde(flatten)]
     receipt: ReceiptMode,
     e2ee: bool,
     version: Option<u8>,
+    model_key_mode: Option<String>,
     verify_first: bool,
+}
+
+impl ChatMode {
+    fn is_pq(&self) -> bool {
+        matches!(
+            self.receipt.signing_algo,
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87
+        )
+    }
 }
 
 /*
@@ -32,13 +50,25 @@ struct GoldenMeasurementsCase {
 }
 */
 
+#[derive(Clone, Deserialize)]
+struct EmbeddingMode {
+    id: String,
+    signing_algo: SigningAlgo,
+    e2ee: bool,
+    signature_kind: CompletionSignatureKind,
+}
+
 #[derive(Deserialize)]
 struct LiveCases {
     // golden_measurements: GoldenMeasurementsCase,
     chat: Vec<ChatMode>,
+    amd_kds_url: String,
     receipts: Vec<ReceiptMode>,
-    systemone: Vec<nearai_inference_sdk::SigningAlgo>,
+    embeddings: Vec<EmbeddingMode>,
+    pq_messages: Vec<ReceiptMode>,
+    systemone: Vec<SigningAlgo>,
 }
+
 fn cases() -> LiveCases {
     serde_json::from_str(include_str!("../../e2e/live-cases.json")).unwrap()
 }
@@ -48,6 +78,30 @@ struct LiveModel {
     id: String,
     provider: String,
     endpoint: String,
+    #[serde(default)]
+    ephemeral: bool,
+    #[serde(default)]
+    pq: bool,
+    #[serde(default)]
+    amd: bool,
+}
+
+impl LiveModel {
+    fn test_name(&self) -> String {
+        if self.amd {
+            format!("amd/{}", self.id)
+        } else {
+            self.id.clone()
+        }
+    }
+
+    fn model_verification(&self, kds_url: &str) -> ModelVerificationOptions {
+        let mut options = ModelVerificationOptions::default();
+        if self.amd {
+            options.cpu.amd = Some(Arc::new(DefaultAmdCpuVerifier::new(kds_url)));
+        }
+        options
+    }
 }
 
 fn same_signer(left: &SigningIdentity, right: &SigningIdentity) -> bool {
@@ -195,7 +249,12 @@ fn main() -> io::Result<()> {
             for model in manifest {
                 for endpoint in model["endpoints"].as_array().unwrap() {
                     models.push(serde_json::json!({
-                        "id": model["id"], "provider": model["provider"], "endpoint": endpoint
+                        "id": model["id"],
+                        "provider": model["provider"],
+                        "endpoint": endpoint,
+                        "ephemeral": model["ephemeral"].as_bool().unwrap_or(false),
+                        "pq": model["pq"].as_bool().unwrap_or(false),
+                        "amd": model["amd"].as_bool().unwrap_or(false),
                     }));
                 }
             }
@@ -217,6 +276,24 @@ fn main() -> io::Result<()> {
     }
     */
 
+    for model in select_models(&catalog, "embeddings")? {
+        for mode in &cases.embeddings {
+            let id = model.id.clone();
+            let mode = mode.clone();
+            trials.push(live_test(
+                format!("embeddings/{}/{id}", mode.id),
+                move || async move { embeddings::verify(&id, &mode).await },
+            ));
+        }
+    }
+
+    for model in select_models(&catalog, "images")? {
+        trials.push(live_test(
+            format!("images/{}", model.id),
+            move || async move { images::verify(&model.id).await },
+        ));
+    }
+
     for mode in cases.chat {
         let version = match mode.version {
             Some(3) => E2eeVersion::V3,
@@ -230,7 +307,10 @@ fn main() -> io::Result<()> {
         };
         let selected: Vec<_> = chat
             .iter()
+            .filter(|m| !m.amd || mode.receipt.amd)
             .filter(|m| !(mode.e2ee || mode.receipt.ohttp) || m.provider == "near")
+            .filter(|m| mode.model_key_mode.is_none() || m.ephemeral)
+            .filter(|m| !mode.is_pq() || (m.provider == "near" && m.pq))
             .collect();
         if selected.is_empty() {
             return Err(io::Error::other(format!(
@@ -240,35 +320,39 @@ fn main() -> io::Result<()> {
         }
         for (index, model) in selected.into_iter().enumerate() {
             let model = model.clone();
+            let mode = mode.clone();
+            let kds_url = cases.amd_kds_url.clone();
+
             trials.push(live_test(
-                format!("chat/{}/{}", mode.receipt.id, model.id),
+                format!("chat/{}/{}", mode.receipt.id, model.test_name()),
                 move || async move {
-                    integrated::verify_chat(
-                        &model,
-                        mode.e2ee,
-                        mode.receipt.signing_algo,
-                        mode.receipt.ohttp,
-                        version,
-                        mode.verify_first,
-                        index == 0,
-                    )
-                    .await
+                    integrated::verify_chat(&model, &mode, version, index == 0, &kds_url).await
                 },
             ));
         }
     }
     for endpoint in ["responses", "messages"] {
         for model in select_models(&catalog, endpoint)? {
-            for mode in &cases.receipts {
+            let modes = if endpoint == "messages" && model.provider == "near" {
+                &cases.pq_messages
+            } else {
+                &cases.receipts
+            };
+
+            for mode in modes {
+                if model.amd && !mode.amd {
+                    continue;
+                }
                 let (algo, ohttp) = (mode.signing_algo, mode.ohttp);
-                let id = model.id.clone();
+                let model = model.clone();
+                let kds_url = cases.amd_kds_url.clone();
                 trials.push(live_test(
-                    format!("{endpoint}/{}/{id}", mode.id),
+                    format!("{endpoint}/{}/{}", mode.id, model.test_name()),
                     move || async move {
                         if endpoint == "messages" {
-                            messages::verify_messages(&id, algo, ohttp).await
+                            messages::verify_messages(&model.id, algo, ohttp).await
                         } else {
-                            responses::verify_responses(&id, algo, ohttp).await
+                            responses::verify_responses(&model, algo, ohttp, &kds_url).await
                         }
                     },
                 ));

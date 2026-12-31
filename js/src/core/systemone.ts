@@ -5,7 +5,6 @@ import {
   hasSystemOneDecisionFields,
   SystemOneResponseSchema,
 } from '../schemas';
-import type { VerifiedCompletionResult } from '../types/inference-client';
 import { ApiError } from '../utils/errors';
 import { NO_ALIASING_HEADER } from './cloud-api';
 import { removeE2eeHeaders } from './e2ee-request';
@@ -23,9 +22,7 @@ type SendSystemOneParams = {
   readonly encryptionEnabled: boolean;
   readonly validateDecision?: boolean;
   readonly headers: Headers;
-  readonly getSession: (
-    model: string,
-  ) => Promise<InferenceSession<VerifiedCompletionResult>>;
+  readonly getSession: (model: string) => Promise<InferenceSession>;
 };
 
 export function parseSystemOneResponse<T>(
@@ -52,7 +49,7 @@ export async function captureSystemOne({
   getSession,
 }: SendSystemOneParams): Promise<{
   response: Response;
-  record: VerifyCapturedResponseParams<VerifiedCompletionResult>;
+  record: VerifyCapturedResponseParams;
 }> {
   if (encryptionEnabled)
     throw invalidInput('System One requires e2ee: false and ohttp: false');

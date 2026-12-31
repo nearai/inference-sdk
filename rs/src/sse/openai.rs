@@ -36,9 +36,9 @@ impl OpenAiSseStream {
         record: Vec<u8>,
         ctx: Option<&ResponseContext>,
     ) -> Result<Option<T>, InferenceError> {
-        let is_v4 = ctx.is_some_and(|c| c.v4.is_some());
+        let v4 = ctx.and_then(ResponseContext::v4);
         if self.done {
-            if is_v4 {
+            if v4.is_some() {
                 if !record.iter().all(u8::is_ascii_whitespace) {
                     return Err(crate::errors::protocol(
                         "e2ee.decryption_failed",
@@ -54,7 +54,7 @@ impl OpenAiSseStream {
         let event = frame.event;
         let joined = &frame.data;
         if event == Some("error") {
-            if is_v4 {
+            if v4.is_some() {
                 return Err(crate::errors::protocol(
                     "e2ee.decryption_failed",
                     "unauthenticated SSE error event",
@@ -65,8 +65,7 @@ impl OpenAiSseStream {
                 return Err(invalid_response().into());
             }
         }
-        if is_v4 {
-            let v4_ctx = ctx.and_then(|c| c.v4.as_ref()).unwrap();
+        if let Some(v4_ctx) = v4 {
             if frame.data_lines == 0 {
                 // Drop unauthenticated keep-alive comments without forwarding them.
                 return Ok(None);
@@ -118,9 +117,9 @@ impl OpenAiSseStream {
                 return Err(invalid_response().into());
             }
             self.observe(&body)?;
-            if let Some(ctx) = ctx {
+            if let Some(ResponseContext::V3(key)) = ctx {
                 if body.get("choices").is_some() {
-                    decrypt_response(&mut body, &ctx.key, true)?;
+                    decrypt_response(&mut body, key, true)?;
                     return Ok(Some(T::event(body, |body| {
                         replace_data(frame.lines, frame.data_lines, body)
                     })));

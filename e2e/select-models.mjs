@@ -33,10 +33,15 @@ async function main() {
     assert.ok(page.models.length > 0, 'Model catalog pagination made no progress');
   }
 
-  const endpoints = ['chat', 'responses', 'messages', ...(needsSystemOne ? ['systemone'] : [])];
+  const endpoints = ['chat', 'responses', 'messages', 'embeddings', 'images', ...(needsSystemOne ? ['systemone'] : [])];
   const selected = endpoints.flatMap(endpoint =>
     fixedModels.filter(model => model.endpoints.includes(endpoint))
-      .map(({ id, provider }) => ({ id, provider, endpoint })),
+      .map(({ id, provider, ephemeral, pq, amd }) => ({
+        id, provider, endpoint,
+        ...(endpoint === 'chat' && ephemeral === true ? { ephemeral: true } : {}),
+        ...(endpoint === 'chat' && provider === 'near' && pq === true ? { pq: true } : {}),
+        ...(provider === 'near' && amd === true ? { amd: true } : {}),
+      })),
   );
   const catalog = new Map(models.map(model => [model.modelId, model]));
   for (const { id, provider, endpoint } of selected) {
@@ -56,6 +61,22 @@ async function main() {
       );
     }
 
+    if (endpoint === 'embeddings') {
+      assert.ok(
+        metadata.architecture?.outputModalities?.includes('embedding'),
+        `Expected embedding output for E2E model: ${id}`,
+      );
+      continue;
+    }
+
+    if (endpoint === 'images') {
+      assert.ok(
+        metadata.architecture?.outputModalities?.includes('image'),
+        `Expected image output for E2E model: ${id}`,
+      );
+      continue;
+    }
+
     if (endpoint === 'systemone') {
       // Hosted Jev cases verify Gateway receipts.
       assert.ok(
@@ -66,21 +87,22 @@ async function main() {
       continue;
     }
 
-    const architecture = metadata.architecture;
-    const parameters = metadata.supportedSamplingParameters ?? [];
-    // Older Chat entries may omit architecture but still list token parameters.
+    const { architecture, supportedSamplingParameters: parameters } = metadata;
+    const supportsText = architecture?.inputModalities?.includes('text') &&
+      architecture.outputModalities?.includes('text');
+    const hasTokenLimit = Array.isArray(parameters) &&
+      (parameters.includes('max_tokens') || parameters.includes('max_completion_tokens'));
+    // Some NEAR models omit sampling parameters. Older entries may omit architecture.
     assert.ok(
-      (!architecture ||
-        (architecture.inputModalities.includes('text') &&
-          architecture.outputModalities.includes('text'))) &&
-      (parameters.includes('max_tokens') ||
-        parameters.includes('max_completion_tokens')),
+      parameters === undefined
+        ? provider === 'near' && supportsText
+        : hasTokenLimit && (!architecture || supportsText),
       `Expected a text generation model: ${id}`,
     );
     if (endpoint === 'responses' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'openai', `Expected an OpenAI Responses model: ${id}`);
     }
-    if (endpoint === 'messages') {
+    if (endpoint === 'messages' && provider === 'external') {
       assert.equal(metadata.ownedBy, 'anthropic', `Expected an Anthropic Messages model: ${id}`);
     }
   }

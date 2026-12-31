@@ -18,6 +18,7 @@ class ModelAttestation(AttestationEvidence):
     reported_quote_data: str | None = None
     nvidia_payload: str | None = None
     signing_public_key: str | None = None
+    encryption_public_key: str | None = None
     compose_manager_attestation: ComposeManagerAttestation | None = None
 
     @classmethod

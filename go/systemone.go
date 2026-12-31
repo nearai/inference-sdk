@@ -44,7 +44,7 @@ func decodeDecisionResponse(wire []byte, questions map[string]any) (SystemOneDec
 func sendSystemOne[T any](c *InferenceClient, ctx context.Context, request any, headers http.Header, validateQuestions bool, decode func([]byte, map[string]any) (T, error)) (T, string, error) {
 	var zero T
 	generation := c.responseCacheGeneration()
-	if c.api.direct || c.options.E2EE || c.options.OHTTP {
+	if c.options.E2EE || c.options.OHTTP || c.options.SigningAlgo.isMLDSA() {
 		return zero, "", detail("api.invalid_input", "resource", "systemone")
 	}
 	body, err := json.Marshal(request)

@@ -4,7 +4,7 @@ import {
   decodeModelAttestationReport,
   decodeModelMetadata,
 } from '../boundaries/cloud-api';
-import type { SigningAlgo, SigningIdentity } from '../types/attestation-common';
+import type { SigningIdentity } from '../types/attestation-common';
 import type {
   CompletionSignature,
   CompletionSignatureReference,
@@ -49,7 +49,7 @@ type GetGatewayAttestationJsonParams = {
   readonly capturePeerSpkiFingerprint: boolean;
 };
 type FetchGatewayAttestationRequestParams = {
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly includeSpkiFingerprint: boolean;
 };
 type GatewayAttestationJson = {
@@ -79,7 +79,7 @@ type ReadCloudApiJsonParams = {
 };
 type ValidateApiSigningAddressParams = {
   readonly signingAddress: string;
-  readonly signingAlgo?: SigningAlgo;
+  readonly signingAlgo?: SigningIdentity['signingAlgo'];
   readonly field: string;
 };
 
@@ -208,6 +208,8 @@ export class CloudApiClient {
         },
       });
     }
+    if (signingAlgo === 'ml-dsa-65' || signingAlgo === 'ml-dsa-87')
+      keyMode = 'ephemeral';
     if (keyMode === 'ephemeral') signingAlgo ??= 'ed25519';
 
     if (signingAddress !== undefined) {
@@ -418,22 +420,15 @@ export class CloudApiClient {
     extraHeaders = {},
     authenticate = true,
   }: CreateCloudApiRequestParams): Request {
-    return createEvidenceRequest(url, {
-      configuration: this.requestConfiguration,
-      requestHeaders: extraHeaders,
-      authenticate,
+    return new Request(url, {
+      headers: mergeCloudApiRequestHeaders({
+        configuration: this.requestConfiguration,
+        requestHeaders: extraHeaders,
+        authenticate,
+      }),
+      redirect: 'error',
     });
   }
-}
-
-export function createEvidenceRequest(
-  url: URL,
-  options: MergeCloudApiRequestHeadersParams,
-): Request {
-  return new Request(url, {
-    headers: mergeCloudApiRequestHeaders(options),
-    redirect: 'error',
-  });
 }
 
 function invalidHeaderInput(
@@ -478,7 +473,7 @@ export function supportsNearModelAttestation(metadata: ModelMetadata): boolean {
   return metadata.providerType === 'vllm' && metadata.attestationSupported;
 }
 
-export async function readCloudApiJson({
+async function readCloudApiJson({
   response,
   resource,
 }: ReadCloudApiJsonParams): Promise<unknown> {
@@ -585,7 +580,7 @@ function requireProviderSignature(
   return signature.signer;
 }
 
-export function validateApiSigningAddress({
+function validateApiSigningAddress({
   signingAddress,
   signingAlgo,
   field,
@@ -607,7 +602,9 @@ export function validateApiSigningAddress({
     );
   }
   const allowedLengths =
-    signingAlgo === undefined ? [20, 32] : [signingAlgo === 'ecdsa' ? 20 : 32];
+    signingAlgo === undefined
+      ? [20, 32]
+      : [signingAlgo === 'ecdsa' ? 20 : signingAlgo === 'ed25519' ? 32 : 64];
   if (!allowedLengths.includes(address.length)) {
     const expected =
       allowedLengths.length === 1
@@ -678,7 +675,7 @@ type RequireMatchingApiNonceParams = {
 };
 
 /** Reject a response that does not echo the nonce sent in its request. */
-export function requireMatchingApiNonce({
+function requireMatchingApiNonce({
   reportedNonce,
   requestedNonce,
   resource,

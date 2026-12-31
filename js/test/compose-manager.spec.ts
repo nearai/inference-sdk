@@ -1,14 +1,8 @@
 import { Buffer } from 'node:buffer';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import {
-  type ComposeManagerAttestation,
-  type MeasuredDeployment,
-  verifyDirectModelAttestations,
-  verifyModelAttestation,
-} from '../src';
+import { type ComposeManagerAttestation, verifyModelAttestation } from '../src';
 import { decodeModelAttestationReport } from '../src/boundaries/cloud-api';
-import { decodeDirectModelAttestations } from '../src/boundaries/direct-api';
 import type { VerifiedTdxQuote } from '../src/types/verification';
 import {
   appCompose,
@@ -78,9 +72,13 @@ describe('Compose Manager attestation', () => {
           intel: async (quote) =>
             quote === 'bb' ? managerQuote(report) : createModelQuote(),
         },
+        deployment: (deployment) => {
+          expect(deployment.composeManager?.actions).toEqual(report.actions);
+        },
       },
     });
 
+    expect(verified.deploymentProvenance).toBe('verified');
     expect(verified.deployment.composeManager?.actions).toEqual(report.actions);
   });
 
@@ -193,113 +191,6 @@ describe('Compose Manager attestation', () => {
       );
     },
   );
-
-  test.each(['missing', 'different'])(
-    'rejects %s manager evidence in the serving entry',
-    async (kind) => {
-      const report = managerReport();
-      const serving = {
-        ...createModelAttestation({
-          composeManagerAttestation: { ...report, intelQuote: 'invalid' },
-        }),
-        modelName: 'glm-5.2',
-      };
-
-      await expect(
-        verifyDirectModelAttestations({
-          servingAttestation: serving,
-          attestations: [
-            {
-              ...serving,
-              composeManagerAttestation:
-                kind === 'missing' ? undefined : report,
-            },
-          ],
-          clientBinding: { nonce },
-          verifiers: {
-            cpu: {
-              intel: (quote) =>
-                quote === 'bb' ? managerQuote(report) : createModelQuote(),
-            },
-          },
-        }),
-      ).rejects.toMatchObject({
-        failure: {
-          code: 'input.invalid',
-          details: {
-            field: 'servingAttestation',
-            reason: 'not_in_attestation_set',
-          },
-        },
-      });
-    },
-  );
-
-  test('passes authenticated manager evidence to the direct deployment verifier', async () => {
-    const report = managerReport();
-    const serving = {
-      ...createModelAttestation({ composeManagerAttestation: report }),
-      modelName: 'glm-5.2',
-    };
-    const sibling = {
-      ...createModelAttestation({ intelQuote: 'cc' }),
-      modelName: 'glm-5.2',
-    };
-    const params = {
-      servingAttestation: serving,
-      clientBinding: { nonce },
-      verifiers: {
-        cpu: {
-          intel: (quote: string) =>
-            quote === 'bb' ? managerQuote(report) : createModelQuote(),
-        },
-        deployment: (deployment: MeasuredDeployment) => {
-          if (!deployment.composeManager)
-            throw new Error('Missing Compose Manager evidence');
-          expect(deployment.composeManager.actions).toEqual(report.actions);
-        },
-      },
-    };
-    const verified = await verifyDirectModelAttestations({
-      ...params,
-      attestations: [serving],
-    });
-    expect(verified.servingAttestation.deploymentProvenance).toBe('verified');
-    await expect(
-      verifyDirectModelAttestations({
-        ...params,
-        servingAttestation: sibling,
-        attestations: [sibling],
-      }),
-    ).rejects.toMatchObject({
-      failure: { code: 'provenance.verification_failed' },
-    });
-  });
-
-  test('discards nested-only manager evidence before selecting the serving report', () => {
-    const report = {
-      model_name: 'test',
-      request_nonce: '11'.repeat(32),
-      signing_algo: 'ed25519',
-      signing_address: '22'.repeat(32),
-      signing_public_key: '44'.repeat(32),
-      intel_quote: 'aa',
-      event_log: [],
-      info: { tcb_info: { app_compose: '{}' } },
-    };
-    const manager = {
-      actions: [],
-      actions_hash: '00'.repeat(32),
-      nonce: report.request_nonce,
-      quote: 'bb',
-      event_log: [],
-    };
-    const result = decodeDirectModelAttestations({
-      ...report,
-      all_attestations: [{ ...report, compose_manager_attestation: manager }],
-    });
-    expect(result.servingAttestation.composeManagerAttestation).toBeUndefined();
-  });
 
   test('rejects malformed manager evidence at the API boundary', () => {
     const decode = () =>

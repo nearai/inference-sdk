@@ -1,13 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { InferenceClient } from '../dist/node.js';
-import { cases, requiredEnv, retryReceipt, selectedModels } from './helpers.ts';
+import {
+  cases,
+  modelTestName,
+  modelVerification,
+  requiredEnv,
+  retryReceipt,
+  selectedModels,
+} from './helpers.ts';
 
 const models = selectedModels('responses');
 
-for (const { id: model } of models) {
-  for (const { id, signing_algo: signingAlgo, ohttp } of cases.receipts) {
-    test(`responses/${id}/${model}`, {
+for (const { id: model, amd } of models) {
+  for (const mode of cases.receipts) {
+    if (amd && !mode.amd) continue;
+    const { id, signing_algo: signingAlgo, ohttp } = mode;
+    test(`responses/${id}/${modelTestName(model, amd)}`, {
       timeout: 180_000,
     }, async (t) => {
       const apiKey = requiredEnv('NEARAI_API_KEY');
@@ -16,6 +25,7 @@ for (const { id: model } of models) {
         maxRetries: 2,
         apiKey,
         baseUrl,
+        modelVerification: modelVerification(amd),
         ...(ohttp
           ? { ohttp: true as const, signingAlgo: 'ed25519' as const }
           : { signingAlgo }),

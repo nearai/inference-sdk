@@ -1,5 +1,4 @@
 import { LegacySystemOneResponseSchema } from '../schemas';
-import type { VerifiedCompletionResult } from '../types/inference-client';
 import type {
   SystemOneQuestions,
   SystemOneRequest,
@@ -27,12 +26,8 @@ type CreateSystemOneParams<
   readonly maxRetries: number;
   readonly encryptionEnabled: boolean;
   readonly headers: Headers;
-  readonly getSession: (
-    model: string,
-  ) => Promise<InferenceSession<VerifiedCompletionResult>>;
-  readonly registerResponse: (
-    params: VerifyCapturedResponseParams<VerifiedCompletionResult>,
-  ) => void;
+  readonly getSession: (model: string) => Promise<InferenceSession>;
+  readonly registerResponse: (params: VerifyCapturedResponseParams) => void;
 };
 
 /** Retain exact bytes for the client's ordinary verifyResponse API. */

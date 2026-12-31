@@ -1,7 +1,9 @@
 # NEAR AI Inference SDK for Rust
 
-`nearai_inference_sdk` provides Chat Completions, Responses, Messages, and System One
-with deployment attestation, response signature verification, and optional encryption.
+`nearai_inference_sdk` provides Chat Completions,
+[embeddings](./docs/api-reference.md#embeddings), [image generation](./docs/api-reference.md#image-generation), Responses, Messages,
+and System One with deployment attestation, response signature verification,
+and optional encryption.
 
 ## Install
 
@@ -56,9 +58,9 @@ The [runnable project](../examples/example-rs) includes the Tokio setup.
 | Feature | Default |
 | --- | --- |
 | Gateway and supported model attestation | Enabled |
-| Signing algorithm | Ed25519; ECDSA also supported |
-| E2EE for supported Chat models | Disabled; enable with `e2ee: true` |
-| OHTTP for Chat, Responses, and Messages | Disabled; enable with `ohttp: true`; requires Ed25519 |
+| Signing algorithm | Ed25519 by default. ECDSA, ML-DSA-65 and ML-DSA-87 are also supported. |
+| E2EE for supported Chat, Embeddings, and image generation models | Disabled. Enable with `e2ee: true`. |
+| OHTTP for Chat, Embeddings, image generation, Responses, and Messages | Disabled. Enable with `ohttp: true` and Ed25519. |
 
 Call `client.verify(model).await?` to verify a deployment before sending a prompt.
 Use a deployment policy to restrict which deployments you accept.
@@ -68,8 +70,10 @@ attestation policies and deployment checks.
 
 ## Documentation
 
+- [Post-quantum inference](../docs/post-quantum.md) covers encrypted requests, streaming, and receipt recovery.
+
 - [Verification guide](./docs/verification-guide.md): streaming, official SDK integration,
   encryption, deployment policies, and standalone verification.
 - [API reference](./docs/api-reference.md): options, methods, and result fields.
-- [Runnable examples](../examples/README.md#rust-setup): Gateway and experimental Direct workflows.
+- [Runnable examples](../examples/README.md#rust-setup) for Gateway inference and standalone verification.
 - [Live E2E tests](../e2e/README.md).

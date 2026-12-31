@@ -27,6 +27,8 @@ class E2eeModelKey:
 
     signing_algo: SigningAlgo
     public_key: str
+    # Required for ML-DSA. Both keys must come from the same verified report.
+    encryption_public_key: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -35,3 +37,5 @@ class PreparedE2eeChatRequest:
 
     request: httpx.Request
     decrypt_response: Callable[[httpx.Response], Awaitable[httpx.Response]]
+    endpoint_path: E2eeV4EndpointPath | None = None
+    request_nonce: bytes | None = None

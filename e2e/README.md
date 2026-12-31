@@ -35,7 +35,7 @@ pnpm test:e2e
 ```sh
 # Python 3.12
 cd py
-uv sync --locked
+uv sync --locked --extra pq
 uv run --no-sync pytest e2e -v --tb=short
 ```
 
@@ -52,7 +52,8 @@ go -C go test -tags=e2e ./e2e -v -timeout 15m
 ```
 
 Run precompiled Go test binaries from the repository root.
-Live tests allow two retries per inference request.
+Embeddings and image generation run without inference retries. Other tests
+allow up to two retries per inference request.
 
 ## CI configuration
 
@@ -60,6 +61,10 @@ Set both Actions secrets, `NEARAI_STG_API_KEY` and `NEARAI_PRD_API_KEY`.
 The [workflow](../.github/workflows/e2e.yml) tests all four SDKs in both environments
 on pushes to `main`, daily at 03:00 UTC and on manual dispatch from `main`.
 Failing live tests block releases.
+
+General jobs run in parallel. AMD jobs share one queue across SDKs, environments
+and workflow runs to limit concurrent requests for AMD certificates.
+The local commands above run both suites.
 
 ### Slack failure notifications
 
@@ -72,13 +77,49 @@ A failed configuration or SDK job sends the failed job names and a workflow run 
 ## Change a test model
 
 To replace a model, change its `id` in [models.json](models.json) and keep its
-provider and endpoints. The first NEAR Chat model is the default for shared
-encryption and client tests. Live runs skip Chutes and Tinfoil. Validate the new ID in both environments.
+provider and endpoints. Keep a non-AMD model first for the shared Chat and
+browser entry tests. Live runs skip Chutes and Tinfoil.
+
+Models marked `"amd": true` run only the Chat and Responses modes with the
+same flag in [live-cases.json](live-cases.json). Each SDK tests E2EE v4
+Chat and Gateway-signed Responses with Ed25519, both as JSON and streams.
+Both use `amd_kds_url` for AMD collateral. Chat also checks the SEV-SNP launch
+measurement on every model report.
+
+Validate the new ID in both environments.
 
 ```sh
 node --test e2e/select-models.test.mjs
 NEARAI_BASE_URL=https://cloud-stg-api.near.ai/v1 node e2e/select-models.mjs
 NEARAI_BASE_URL=https://cloud-api.near.ai/v1 node e2e/select-models.mjs
 ```
+
+Set `ephemeral` to `true` on a NEAR Chat model in [models.json](models.json) to
+also test ephemeral keys. The E2EE v4 cases cover Ed25519, ECDSA and Ed25519
+over OHTTP. For both JSON and streaming responses, each SDK checks that the
+model signer matches a verified ephemeral key for the requested model.
+
+Set `pq` to `true` on a NEAR Chat model that supports both [post-quantum profiles](../docs/post-quantum.md).
+Each SDK tests ML-DSA-65 and ML-DSA-87 with JSON and streaming responses.
+Plaintext Chat requires a Gateway receipt and no model evidence. E2EE v4
+Chat requires an attested X-Wing key and a receipt signed by the selected model.
+These cases run without OHTTP. To run just these cases after selecting
+models and preparing the SDKs above, use the following commands from the
+repository root.
+
+```sh
+node --test --test-name-pattern='^chat/pq_' js/e2e/gateway.test.ts
+(cd py && uv run --no-sync pytest e2e/test_gateway.py -k pq_)
+CGO_ENABLED=0 go -C go test -tags=e2e ./e2e -run '^TestChat$/^pq_' -count=1
+(cd rs && cargo test --locked --test e2e -- --ignored --test-threads=1 chat/pq_)
+```
+
+Messages tests use ML-DSA-65 and ML-DSA-87 for NEAR models and retain the
+classical signing modes for external models. Both JSON and streaming cases
+require visible text, an `end_turn` finish and a matching Gateway receipt.
+
+Embeddings tests send two inputs and verify the receipt for the whole batch.
+They cover plaintext and E2EE v4 with Ed25519, ECDSA and ML-DSA-65. Only
+plaintext ML-DSA expects a Gateway receipt. The other cases expect a model receipt.
 
 See [live-cases.json](live-cases.json) for each endpoint’s signing and encryption modes.

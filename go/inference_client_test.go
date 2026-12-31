@@ -69,16 +69,57 @@ func TestFirstEncryptedChatDefaultsToV4(t *testing.T) {
 func TestRejectedGatewayDoesNotFetchModelReports(t *testing.T) {
 	fixture := newFakeCloud(t)
 	fixture.tee = true
+	key := make([]byte, 1952)
+	fixture.a.Signer = SigningIdentity{MLDSA65, pqDigest(key)}
+	fixture.a.SigningPublicKey = hex.EncodeToString(key)
+
 	client, _ := fakeClient(t, fixture, func(options *InferenceOptions) {
+		options.E2EE, options.E2EEVersion, options.SigningAlgo = true, E2EEVersion4, MLDSA65
 		options.GatewayVerification.CPU.Intel = func(context.Context, string) (QuoteVerificationResult, error) {
 			return QuoteVerificationResult{}, failure("policy.debug_enabled", nil)
 		}
 	})
-	if _, err := client.Verify(context.Background(), "canonical/model"); err == nil {
-		t.Fatal("expected Gateway verification rejection")
-	}
-	if fixture.attestations.Load() != 1 || fixture.chats.Load() != 0 {
+
+	_, err := client.Verify(t.Context(), "canonical/model")
+	requireCode(t, err, "policy.debug_enabled")
+
+	raw, _ := json.Marshal(map[string]string{"model": "canonical/model"})
+	_, err = client.HTTPClient().Post(client.BaseURL()+"embeddings", "application/json", bytes.NewReader(raw))
+	requireCode(t, err, "policy.debug_enabled")
+
+	if fixture.attestations.Load() != 2 || fixture.chats.Load() != 0 {
 		t.Fatal("rejected Gateway was used for further requests")
+	}
+}
+
+func TestEncryptedMLDSARejectsClassicalGatewayBeforeModelRequests(t *testing.T) {
+	for _, algo := range []SigningAlgo{MLDSA65, MLDSA87} {
+		t.Run(string(algo), func(t *testing.T) {
+			fixture := newFakeCloud(t)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				query := r.URL.Query()
+				if query.Get("signing_algo") != string(algo) || query.Has("model") {
+					t.Errorf("expected %s Gateway attestation", algo)
+				}
+				fixture.ServeHTTP(w, r)
+			})
+			client, _ := fakeClient(t, handler, func(options *InferenceOptions) {
+				options.E2EE = true
+				options.E2EEVersion = E2EEVersion4
+				options.SigningAlgo = algo
+			})
+
+			_, err := client.Verify(t.Context(), "canonical/model")
+			requireCode(t, err, "signature.signer_mismatch")
+
+			raw, _ := json.Marshal(map[string]string{"model": "canonical/model"})
+			_, err = client.HTTPClient().Post(client.BaseURL()+"embeddings", "application/json", bytes.NewReader(raw))
+			requireCode(t, err, "signature.signer_mismatch")
+
+			if fixture.attestations.Load() != 2 || fixture.chats.Load() != 0 {
+				t.Fatal("rejected Gateway was used for further requests")
+			}
+		})
 	}
 }
 
@@ -1149,5 +1190,18 @@ func TestV4InvalidUTF8AfterAuthenticatedID(t *testing.T) {
 	requireCode(t, err, "api.invalid_response")
 	if f.signatureCalls.Load() != 0 {
 		t.Fatal("invalid stream fetched a signature")
+	}
+}
+
+func TestMLDSAGatewayOptions(t *testing.T) {
+	for _, algo := range []SigningAlgo{MLDSA65, MLDSA87} {
+		for _, o := range []InferenceOptions{
+			{SigningAlgo: algo, OHTTP: true},
+			{SigningAlgo: algo, E2EE: true, E2EEVersion: E2EEVersion3},
+			{SigningAlgo: algo, E2EE: true, OHTTP: true},
+		} {
+			_, err := NewInferenceClient(o)
+			requireCode(t, err, "api.invalid_input")
+		}
 	}
 }

@@ -152,8 +152,9 @@ func complete(ctx context.Context, client *nearai.InferenceClient, apiKey, model
 
 Use the configured `BaseURL` and HTTP client together. Disable OpenAI automatic
 retries to avoid replaying inference requests. This adapter supports Chat
-Completions and Gateway [Responses creation](#responses-api); use
-`AttestationClient` for evidence and metadata.
+Completions, Gateway [Embeddings](./api-reference.md#embeddings), [image generation](./api-reference.md#image-generation),
+and Gateway [Responses creation](#responses-api).
+Use `AttestationClient` for evidence and metadata.
 
 ## Streaming
 
@@ -331,10 +332,10 @@ verifiers := nearai.VerificationOptions{
 }
 ```
 
-Set `ModelVerification` on either client or pass `verifiers` directly to
-`VerifyModelAttestation` or `VerifyDirectModelAttestation`. The model's
-`CPU.Intel` also verifies Compose Manager quotes. To configure the Gateway's
-own quote verification, set `GatewayVerification.CPU.Intel` separately.
+Set `InferenceOptions.ModelVerification` or pass `verifiers` to
+`VerifyModelAttestation`. The model's `CPU.Intel` also verifies Compose Manager
+quotes. To configure the Gateway's own quote verification, set
+`GatewayVerification.CPU.Intel` separately.
 
 ### AMD model reports
 
@@ -357,8 +358,10 @@ the wait fits within the original 15-second timeout.
 
 ## Encryption and TLS binding
 
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `E2EEVersion: nearai.E2EEVersion3` to use v3 field encryption.
+Chat, Embeddings, and image generation use E2EE v4 to encrypt the full request and response
+payloads. The model name and Chat stream flag remain visible for routing.
+Leave `ModelKeyMode` unset for Embeddings and image generation. ML-DSA selects ephemeral keys
+automatically. Only Chat supports v3 field encryption with `E2EEVersion: nearai.E2EEVersion3`.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 Enable `OHTTP: true` to encrypt encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on
@@ -388,6 +391,9 @@ For applications that own HTTP requests, use the standalone APIs in this order:
    Retain the exact encrypted request and response bytes before decrypting.
 6. Fetch the completion signature and verify its kind with `VerifyModelResponse`
    or `VerifyGatewayResponse` against the corresponding authenticated evidence.
+
+For ML-DSA, keep the endpoint and request nonce alongside the encrypted bytes.
+See [standalone ML-DSA receipts](./api-reference.md#standalone-ml-dsa-receipts).
 
 For example, this Gateway preflight rebuilds the evidence client after pinning.
 Add `"errors"` and `"net/http"` to your imports:
@@ -455,11 +461,8 @@ func manualPreflight(ctx context.Context, opts nearai.ClientOptions, model strin
 }
 ```
 
-This preflight demonstrates transport setup; the bare examples include Chat,
-encryption, response signatures, and application deployment policies.
-
 Keep the exact encrypted request and response bytes for signature verification.
-See the [bare examples](../../examples/example-go/README.md) for the complete flow.
+See the [standalone Chat example](../../examples/example-go/internal/demo/demo.go) for the complete flow.
 
 `provider_tee` receipts verify a model signature; `gateway` receipts verify a
 Gateway signature over the request and response bytes.
@@ -471,15 +474,6 @@ Reuse the client across requests and close it when finished. Close each response
 Set `AttestationTTL` to control deployment verification reuse; a pointer to zero
 verifies every request. Verify responses before `ResponseTTL` expires.
 Both default to one hour.
-
-## Experimental direct endpoints
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-go/direct/chat-completions/main.go) · [Standalone verification example](../../examples/example-go/direct/chat-completions-bare/main.go)
 
 ## Signature lookup access and retries
 

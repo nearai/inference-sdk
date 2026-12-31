@@ -555,6 +555,23 @@ func TestGoldenComposeActionOrderUsesNanoseconds(t *testing.T) {
 	}
 }
 
+func TestGoldenOnlyActiveComposeFilesCount(t *testing.T) {
+	first, second := goldenManagedFiles(t)
+	up := goldenComposeUp("prod/0.yaml", first)
+	down := ComposeManagerAction{"action": "compose_down", "file": up["file"], "timestamp": "2025-01-31T00:00:01Z"}
+	gateway := goldenGatewayReport(t, "ab")
+	active := goldenManagedActions(t, up, down, goldenComposeUp("prod/1.yaml", second))
+	result, err := verifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{active}, goldenCatalog(t, second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireGoldenFiles(t, result.Models[0], second)
+
+	stopped := goldenManagedActions(t, up, down)
+	_, err = verifyGoldenMeasurements(t.Context(), gateway, []VerifiedAttestation{stopped}, goldenCatalog(t, first))
+	requireGoldenReason(t, err, "compose_file")
+}
+
 func TestGoldenManagedComposeRejectsUnpinnedImage(t *testing.T) {
 	mixed := goldenFixture(t, "mixed-images.yaml")
 	managed := goldenManagedActions(t, goldenComposeUp("prod/mixed.yaml", mixed))

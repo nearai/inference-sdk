@@ -29,15 +29,62 @@ pub struct E2eeModelKey {
     pub signing_algo: SigningAlgo,
     pub public_key: String,
 }
+
+/// A single model key or a signing key paired with its verified encryption key.
+/// Pass `&key` for Ed25519 or ECDSA and `(&key, encryption_public_key)` for ML-DSA.
+#[derive(Clone, Copy)]
+pub struct E2eeModelKeys<'a> {
+    signing: &'a E2eeModelKey,
+    encryption: Option<&'a str>,
+}
+
+impl<'a> From<&'a E2eeModelKey> for E2eeModelKeys<'a> {
+    fn from(signing: &'a E2eeModelKey) -> Self {
+        Self {
+            signing,
+            encryption: None,
+        }
+    }
+}
+
+impl<'a> From<(&'a E2eeModelKey, &'a str)> for E2eeModelKeys<'a> {
+    fn from((signing, encryption): (&'a E2eeModelKey, &'a str)) -> Self {
+        Self {
+            signing,
+            encryption: Some(encryption),
+        }
+    }
+}
+
+impl<'a> E2eeModelKeys<'a> {
+    fn classical(self) -> Result<&'a E2eeModelKey, VerificationError> {
+        if self.signing.signing_algo.pq_profile().is_some() || self.encryption.is_some() {
+            return Err(invalid());
+        }
+        Ok(self.signing)
+    }
+}
+
 // No Debug/Serialize implementation: response secrets must never enter logs.
 pub(crate) enum ResponseKey {
     Ed25519(x25519_dalek::StaticSecret),
     Ecdsa(k256::SecretKey),
 }
-pub(crate) struct ResponseContext {
-    pub(crate) key: ResponseKey,
-    pub(crate) v4: Option<v4::V4DecryptContext>,
+
+pub(crate) enum ResponseContext {
+    V3(ResponseKey),
+    V4(Box<dyn v4::ResponseCipher + Send + Sync>),
 }
+
+impl ResponseContext {
+    pub(crate) fn v4(&self) -> Option<&dyn v4::ResponseCipher> {
+        match self {
+            Self::V3(_) => None,
+            Self::V4(cipher) => Some(cipher.as_ref()),
+        }
+    }
+}
+
 pub(crate) fn invalid() -> VerificationError {
     protocol("e2ee.model_public_key_invalid", "invalid model public key")
 }
@@ -54,9 +101,9 @@ pub(crate) fn derive_hkdf_sha256(
 }
 
 /// Prepare a Chat request with an explicit model-key mode. Ephemeral keys require v4.
-pub fn prepare_e2ee_chat_request_with_key_mode(
+pub fn prepare_e2ee_chat_request_with_key_mode<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     version: E2eeVersion,
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
@@ -81,14 +128,20 @@ pub fn prepare_e2ee_chat_request_with_key_mode(
     prepare_e2ee_chat_request_with_version(request, model, version)
 }
 
-/// Prepare a v4 JSON request; ephemeral mode is limited to Gateway Chat Completions.
-pub fn prepare_e2ee_v4_request_with_key_mode(
+/// Prepare a v4 JSON request. ML-DSA always uses ephemeral keys.
+pub fn prepare_e2ee_v4_request_with_key_mode<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     endpoint_path: Option<&str>,
     key_mode: Option<crate::ModelKeyMode>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     let resolved = v4::resolve_endpoint_path(endpoint_path.unwrap_or(request.url().path()))?;
+    let keys = model.into();
+    if keys.signing.signing_algo.pq_profile().is_some() {
+        return prepare_e2ee_v4_request(request, keys, Some(resolved));
+    }
+
+    let model = keys.classical()?;
     let mut canonical_model = model.clone();
     if key_mode.is_some() {
         if resolved != "/v1/chat/completions" {
@@ -129,6 +182,7 @@ pub(crate) fn encrypt_symmetric(
     aad: &[u8],
 ) -> Result<(Vec<u8>, Vec<u8>), VerificationError> {
     let nonce_len = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => 12,
         SigningAlgo::Ed25519 => 24,
     };
@@ -146,6 +200,7 @@ pub(crate) fn encrypt_symmetric(
         }
     };
     let ct = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => XChaCha20Poly1305::new(key.into())
             .encrypt(
                 nonce_vec.as_slice().into(),
@@ -177,6 +232,7 @@ pub(crate) fn decrypt_symmetric(
 ) -> Result<Vec<u8>, VerificationError> {
     let failed = || protocol("e2ee.decryption_failed", "symmetric authentication failed");
     let expected_nonce_len = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => 12,
         SigningAlgo::Ed25519 => 24,
     };
@@ -184,6 +240,7 @@ pub(crate) fn decrypt_symmetric(
         return Err(failed());
     }
     match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => Err(invalid()),
         SigningAlgo::Ed25519 => XChaCha20Poly1305::new(key.into())
             .decrypt(
                 nonce.into(),
@@ -210,14 +267,16 @@ fn derive(shared: &[u8], algo: SigningAlgo) -> Result<[u8; 32], VerificationErro
         return Err(invalid());
     }
     let label: &[u8] = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => b"ed25519_encryption",
         SigningAlgo::Ecdsa => b"ecdsa_encryption",
     };
     derive_hkdf_sha256(shared, None, label)
 }
 impl ResponseKey {
-    pub(crate) fn generate(algo: SigningAlgo) -> (Self, String) {
-        match algo {
+    pub(crate) fn generate(algo: SigningAlgo) -> Result<(Self, String), VerificationError> {
+        Ok(match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
             SigningAlgo::Ed25519 => {
                 let mut seed = [0; 32];
                 OsRng.fill_bytes(&mut seed);
@@ -235,7 +294,7 @@ impl ResponseKey {
                 let public = hex::encode(&secret.public_key().to_sec1_point(false).as_bytes()[1..]);
                 (Self::Ecdsa(secret), public)
             }
-        }
+        })
     }
     fn decrypt(&self, value: &str) -> Result<String, VerificationError> {
         self.decrypt_with_aad(value, &[])
@@ -319,6 +378,7 @@ pub(crate) fn canonical_reply_key(
 ) -> Result<(u8, Vec<u8>), VerificationError> {
     let mut public = decode_hex(reply_public).map_err(|_| invalid())?;
     let suite = match algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ecdsa => {
             if public.len() == 64 {
                 public.insert(0, 4);
@@ -371,6 +431,7 @@ pub(crate) fn encrypt_bytes_with_aad_and_shared_secret(
 ) -> Result<(String, [u8; 32]), VerificationError> {
     let public = decode_hex(&model.public_key).map_err(|_| invalid())?;
     let (mut data, key, shared_bytes, size) = match model.signing_algo {
+        SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => return Err(invalid()),
         SigningAlgo::Ed25519 => {
             let encoded: [u8; 32] = public.try_into().map_err(|_| invalid())?;
             let point = curve25519_dalek::edwards::CompressedEdwardsY(encoded)
@@ -637,6 +698,11 @@ pub struct PreparedE2eeChatRequest {
     pub(crate) ctx: ResponseContext,
 }
 impl PreparedE2eeChatRequest {
+    /// Save the v4 endpoint and nonce for verify_model_response before consuming the request.
+    pub fn response_context(&self) -> Option<(&'static str, [u8; 16])> {
+        self.ctx.v4().map(v4::ResponseCipher::response_context)
+    }
+
     pub fn decrypt_json(&self, bytes: &[u8]) -> Result<Value, InferenceError> {
         let mut value: Value = serde_json::from_slice(bytes).map_err(|_| invalid_response())?;
         if !value.is_object() {
@@ -650,12 +716,17 @@ pub(crate) fn decrypt_response_ctx(
     value: &mut Value,
     ctx: &ResponseContext,
     stream: bool,
-) -> Result<(), VerificationError> {
-    if let Some(v4_ctx) = ctx.v4.as_ref() {
-        *value = v4::decrypt_response_json(value, v4_ctx)?;
-        Ok(())
-    } else {
-        decrypt_response(value, &ctx.key, stream)
+) -> Result<Option<bytes::Bytes>, VerificationError> {
+    match ctx {
+        ResponseContext::V3(key) => {
+            decrypt_response(value, key, stream)?;
+            Ok(None)
+        }
+        ResponseContext::V4(cipher) => {
+            let (inner, raw) = v4::decrypt_response_json(value, cipher.as_ref())?;
+            *value = inner;
+            Ok(Some(raw))
+        }
     }
 }
 pub(crate) fn invalid_response() -> ApiError {
@@ -716,21 +787,21 @@ pub(crate) fn remove_e2ee_headers(headers: &mut reqwest::header::HeaderMap) {
         headers.remove(name);
     }
 }
-pub fn prepare_e2ee_chat_request_with_version(
+pub fn prepare_e2ee_chat_request_with_version<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
     version: E2eeVersion,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     match version {
-        E2eeVersion::V3 => prepare_e2ee_v3_chat_request(request, model),
+        E2eeVersion::V3 => prepare_e2ee_v3_chat_request(request, model.into().classical()?),
         E2eeVersion::V4 => prepare_e2ee_v4_request(request, model, Some("/v1/chat/completions")),
     }
 }
 
 /// Prepare a Chat request using the default E2EE version.
-pub fn prepare_e2ee_chat_request(
+pub fn prepare_e2ee_chat_request<'a>(
     request: reqwest::Request,
-    model: &E2eeModelKey,
+    model: impl Into<E2eeModelKeys<'a>>,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     prepare_e2ee_chat_request_with_version(request, model, E2eeVersion::default())
 }
@@ -740,7 +811,7 @@ fn prepare_e2ee_v3_chat_request(
     model: &E2eeModelKey,
 ) -> Result<PreparedE2eeChatRequest, InferenceError> {
     let mut value = decode_request(&request)?;
-    let (key, public) = ResponseKey::generate(model.signing_algo);
+    let (key, public) = ResponseKey::generate(model.signing_algo)?;
     let aad = request_aad(model.signing_algo, &public)?;
     encrypt_request(&mut value, model, &aad)?;
     let headers = request.headers_mut();
@@ -766,7 +837,7 @@ fn prepare_e2ee_v3_chat_request(
     *request.body_mut() = Some(value.to_string().into());
     Ok(PreparedE2eeChatRequest {
         request,
-        ctx: ResponseContext { key, v4: None },
+        ctx: ResponseContext::V3(key),
     })
 }
 impl PreparedE2eeChatRequest {
@@ -790,7 +861,7 @@ impl PreparedE2eeChatRequest {
                     yield out;
                 }
             }
-            let is_v4 = self.ctx.v4.is_some();
+            let is_v4 = self.ctx.v4().is_some();
             events.finish_decrypt(is_v4)?;
             if is_v4 && events.is_terminal() {
                 yield bytes::Bytes::from_static(b"data: [DONE]\n\n");
@@ -806,6 +877,7 @@ mod tests {
     fn fixed_key(algo: SigningAlgo) -> (ResponseKey, E2eeModelKey) {
         let seed = [7; 32];
         match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ed25519 => {
                 let hash = Sha512::digest(seed);
                 let scalar: [u8; 32] = hash[..32].try_into().unwrap();
@@ -1096,7 +1168,7 @@ mod tests {
                     reqwest::Method::POST,
                     "https://example.com".parse().unwrap(),
                 ),
-                ctx: ResponseContext { key, v4: None },
+                ctx: ResponseContext::V3(key),
             };
             let source = Box::pin(futures_util::stream::iter([chunk]));
             let mut output = prepared.decrypt_sse(source);
@@ -1117,10 +1189,7 @@ mod tests {
                     reqwest::Method::POST,
                     "https://example.com".parse().unwrap(),
                 ),
-                ctx: ResponseContext {
-                    key: fixed_key(SigningAlgo::Ed25519).0,
-                    v4: None,
-                },
+                ctx: ResponseContext::V3(fixed_key(SigningAlgo::Ed25519).0),
             };
             let chunks: Vec<_> = raw
                 .chunks(chunk_size)
@@ -1153,6 +1222,7 @@ mod tests {
             };
             let seed = hex::decode(vector["model_secret"].as_str().unwrap()).unwrap();
             let key = match algo {
+                SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
                 SigningAlgo::Ecdsa => {
                     ResponseKey::Ecdsa(k256::SecretKey::from_slice(&seed).unwrap())
                 }
@@ -1274,7 +1344,7 @@ mod tests {
                         reqwest::Method::POST,
                         "https://example.test".parse().unwrap(),
                     ),
-                    ctx: ResponseContext { key, v4: None },
+                    ctx: ResponseContext::V3(key),
                 };
                 let body = json!({"id":"chat-containers","choices":[choice.clone()]});
                 assert!(

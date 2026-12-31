@@ -474,33 +474,15 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verifiers.cpu.intel = Some(&intel);
         verify_model_attestation(&model, &client_binding(), policy, verifiers).await
     };
-    let mut direct_verifiers = ModelAttestationVerifiers::default();
-    direct_verifiers.cpu.amd = Some(&amd);
-    direct_verifiers.cpu.intel = Some(&intel);
-    let direct = nearai_inference_sdk::DirectModelAttestation {
-        attestation: model.clone(),
-        model_name: "test".into(),
-        instance_id: None,
-        spki_fingerprint: None,
-    };
-    let direct = nearai_inference_sdk::verify_direct_model_attestation(
-        &direct,
-        &client_binding(),
-        None,
-        direct_verifiers,
-    )
-    .await
-    .unwrap();
-    for verified in [verify(&amd, None).await.unwrap(), direct.attestation] {
-        assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
-        let deployment = verified.evidence.deployment;
-        assert!(deployment.compose_manager.is_some());
-        assert_eq!(
-            deployment.runtime_measurements.snp_launch_measurement,
-            Some("42".repeat(48))
-        );
-    }
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    let verified = verify(&amd, None).await.unwrap();
+    assert_eq!(verified.evidence.tcb_status, TcbStatus::UpToDate);
+    let deployment = verified.evidence.deployment;
+    assert!(deployment.compose_manager.is_some());
+    assert_eq!(
+        deployment.runtime_measurements.snp_launch_measurement,
+        Some("42".repeat(48))
+    );
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     let policy = ModelAttestationPolicy {
         accepted_tcb_statuses: Some(vec![TcbStatus::OutOfDate]),
         ..Default::default()
@@ -509,7 +491,7 @@ async fn custom_amd_verifier_replaces_hardware_checks_and_preserves_sdk_bindings
         verify(&amd, Some(&policy)).await.unwrap_err().code(),
         "policy.tcb_status_not_allowed"
     );
-    assert_eq!(amd.calls.load(Ordering::SeqCst), 2);
+    assert_eq!(amd.calls.load(Ordering::SeqCst), 1);
     amd.claims.report_data[0] ^= 1;
     assert_eq!(
         verify(&amd, None).await.unwrap_err().code(),
@@ -981,6 +963,7 @@ async fn authenticates_runtime_metadata_by_recomputing_event_payload_hashes() {
 async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
     for algo in [SigningAlgo::Ed25519, SigningAlgo::Ecdsa] {
         let (address, public_key) = match algo {
+            SigningAlgo::MlDsa65 | SigningAlgo::MlDsa87 => unreachable!("classical fixture"),
             SigningAlgo::Ed25519 => {
                 let key = hex::encode(
                     ed25519_dalek::SigningKey::from_bytes(&[7; 32])
@@ -1047,5 +1030,85 @@ async fn binds_normalized_public_keys_to_both_attested_signing_algorithms() {
                 );
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn encrypted_model_keys_are_bound_to_custom_amd_evidence() {
+    use nearai_inference_sdk::{AmdCpuVerifier, SnpReportEvidence, SnpReportVerificationResult};
+
+    struct FixtureAmd([u8; 64]);
+
+    #[async_trait]
+    impl AmdCpuVerifier for FixtureAmd {
+        async fn verify(
+            &self,
+            evidence: &SnpReportEvidence,
+        ) -> Result<SnpReportVerificationResult, VerificationError> {
+            assert_eq!(evidence.report, [1, 2, 3]);
+
+            Ok(SnpReportVerificationResult {
+                report_data: self.0,
+                host_data: hex::decode(
+                    "6d00cf01d35d97b0f842f5332daa76e58b4ecb353b85be06935ed204db5d9ad6",
+                )
+                .unwrap()
+                .try_into()
+                .unwrap(),
+                measurement: [0x42; 48],
+            })
+        }
+    }
+
+    let vectors: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../test-fixtures/pq-v4.json")).unwrap();
+    for case in vectors.iter().filter(|value| value["tls"] == false) {
+        let algo = serde_json::from_value(case["algorithm"].clone()).unwrap();
+        let signing = vec![0x22; case["signing_size"].as_u64().unwrap() as usize];
+        let signer = nearai_inference_sdk::SigningIdentity {
+            signing_algo: algo,
+            signing_address: hex::encode(sha2::Sha512::digest(&signing)),
+        };
+        let binding = ModelClientBinding {
+            nonce: "33".repeat(32),
+            model_name: Some(case["model"].as_str().unwrap().into()),
+            key_mode: Some(nearai_inference_sdk::ModelKeyMode::Ephemeral),
+            signing_algo: Some(algo),
+        };
+        // Match the synthetic envelope to the authenticated report data.
+        let data = hex::decode(case["report_data"].as_str().unwrap()).unwrap();
+        let mut envelope = *include_bytes!("../../test-fixtures/custom-snp.scale");
+        let end = envelope.len() - 1;
+        envelope[end - 64..end].copy_from_slice(&data);
+
+        let mut report = ModelAttestation::from_dstack(
+            binding.nonce.clone(),
+            signer,
+            "{}".into(),
+            hex::encode(envelope),
+        );
+        report.model_name = binding.model_name.clone();
+        report.key_mode = Some("ephemeral".into());
+        report.signing_public_key = Some(hex::encode(signing));
+        report.encryption_public_key = Some("11".repeat(1216));
+
+        let amd = FixtureAmd(data.try_into().unwrap());
+        let verifiers = || {
+            let mut options = ModelAttestationVerifiers::default();
+            options.cpu.amd = Some(&amd);
+            options
+        };
+        let verified = verify_model_attestation(&report, &binding, None, verifiers())
+            .await
+            .unwrap();
+
+        assert_eq!(verified.model_key_id.as_deref(), case["pin"].as_str());
+
+        report.encryption_public_key = Some("00".repeat(1216));
+        let err = verify_model_attestation(&report, &binding, None, verifiers())
+            .await
+            .unwrap_err();
+
+        assert_eq!(err.code(), "binding.report_data_mismatch");
     }
 }

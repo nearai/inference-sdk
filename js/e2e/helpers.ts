@@ -2,25 +2,58 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isApiError as isGenericApiError } from '../dist/index.js';
-import type { SigningIdentity } from '../dist/node.js';
-import { isApiError } from '../dist/node.js';
+import type {
+  CompletionSignatureKind,
+  SigningAlgo,
+  SigningIdentity,
+} from '../dist/node.js';
+import { createDefaultAmdCpuVerifier, isApiError } from '../dist/node.js';
 
-type ReceiptMode = { id: string } & (
+type ReceiptMode = { id: string; amd?: boolean } & (
   | { signing_algo: 'ed25519'; ohttp: boolean }
   | { signing_algo: 'ecdsa'; ohttp: false }
 );
+type PostQuantumMode = {
+  id: string;
+  amd?: boolean;
+  signing_algo: 'ml-dsa-65' | 'ml-dsa-87';
+  ohttp: false;
+  version: 4;
+};
+
+type EmbeddingMode = {
+  id: string;
+  signing_algo: SigningAlgo;
+  e2ee: boolean;
+  signature_kind: CompletionSignatureKind;
+};
+
 export const cases: {
   golden_measurements: { base_url: string; model: string };
-  chat: (ReceiptMode & {
+  chat: ((ReceiptMode | PostQuantumMode) & {
     e2ee: boolean;
     version?: 3 | 4;
+    model_key_mode?: 'ephemeral';
     verify_first: boolean;
   })[];
+  amd_kds_url: string;
   receipts: ReceiptMode[];
+  embeddings: EmbeddingMode[];
+  pq_messages: Omit<PostQuantumMode, 'version'>[];
   systemone: ('ed25519' | 'ecdsa')[];
 } = JSON.parse(
   readFileSync(new URL('../../e2e/live-cases.json', import.meta.url), 'utf8'),
 );
+
+export function modelTestName(id: string, amd?: boolean) {
+  return amd ? `amd/${id}` : id;
+}
+
+export function modelVerification(amd?: boolean) {
+  if (!amd) return undefined;
+  const verifier = createDefaultAmdCpuVerifier({ kdsUrl: cases.amd_kds_url });
+  return { verifiers: { cpu: { amd: verifier } } };
+}
 
 export function sameSigner(
   left: SigningIdentity,
@@ -72,11 +105,26 @@ export async function retryReceipt<T>(
 }
 
 export function selectedModels(
-  endpoint: 'chat' | 'systemone' | 'responses' | 'messages',
+  endpoint:
+    | 'chat'
+    | 'systemone'
+    | 'responses'
+    | 'messages'
+    | 'embeddings'
+    | 'images',
 ): {
   id: string;
+  ephemeral?: boolean;
+  pq?: boolean;
   provider: 'near' | 'chutes' | 'tinfoil' | 'external';
-  endpoint: 'chat' | 'systemone' | 'responses' | 'messages';
+  amd?: boolean;
+  endpoint:
+    | 'chat'
+    | 'systemone'
+    | 'responses'
+    | 'messages'
+    | 'embeddings'
+    | 'images';
 }[] {
   const models = JSON.parse(requiredEnv('NEARAI_E2E_MODELS'));
   const selected = models.filter(

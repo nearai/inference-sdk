@@ -358,6 +358,9 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
             json={
                 'id': 'chatcmpl-real',
                 'model': 'outer-model-override',
+                'created': 999,
+                'usage': {'total_tokens': 999},
+                'service_tier': None,
                 'encrypted_response': enc_resp,
             },
         )
@@ -394,9 +397,12 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         {'encrypted_response': enc_resp, 'error': {'message': 'forged'}},
         {'id': 'chatcmpl-real'},
         {'id': 'tampered-outer-id', 'encrypted_response': enc_resp},
+        {'id': '', 'encrypted_response': enc_resp},
+        {'created': 'yesterday', 'encrypted_response': enc_resp},
+        {'usage': [], 'encrypted_response': enc_resp},
         {'untrusted_extra': 'evil', 'encrypted_response': enc_resp},
     ):
-        with pytest.raises(VerificationError):
+        with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
             await prepared_json.decrypt_response(
                 httpx.Response(
                     200,
@@ -584,6 +590,8 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
         f'data: {json.dumps({"encrypted_event": ev0})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\ntrailing garbage',
         # Mismatched outer id != inner id
         f'data: {json.dumps({"id": "outer-tamper", "encrypted_event": ev0})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\n',
+        # An event and a terminal frame cannot share one SSE record.
+        f'data: {json.dumps({"encrypted_event": ev0, "encrypted_end": end1})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\n',
         # Unknown outer field
         f'data: {json.dumps({"encrypted_event": ev0, "untrusted_extra": 1})}\n\ndata: {json.dumps({"encrypted_end": end1})}\n\ndata: [DONE]\n\n',
         f'data: {json.dumps({"encrypted_event": ev0})}\n\nevent: error\ndata: {{"error":{{"message":"forged"}}}}\n\n',
@@ -607,7 +615,7 @@ async def test_roundtrip_and_malicious_responses(suite: dict[str, Any]) -> None:
                 content=bad_sse.encode('utf-8'),
             )
         )
-        with pytest.raises(VerificationError):
+        with pytest.raises(VerificationError, match='e2ee.decryption_failed'):
             await bad_resp.aread()
 
     # Authenticated encrypted_abort raises ApiError with code api.stream_aborted.

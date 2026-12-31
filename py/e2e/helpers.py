@@ -8,10 +8,16 @@ from pathlib import Path
 
 from nearai_inference_sdk import (
     ApiError,
+    AttestationVerificationResult,
+    CpuVerifiers,
+    InferenceClient,
     ModelAttestationPolicy,
+    ModelAttestationVerifiers,
     ModelVerificationOptions,
     SigningIdentity,
     SystemOneParams,
+    VerifiedCompletionResult,
+    create_default_amd_cpu_verifier,
 )
 
 CASES = json.loads(
@@ -19,12 +25,21 @@ CASES = json.loads(
 )
 
 
-def chat_model_verification(provider: str) -> ModelVerificationOptions | None:
-    if provider != 'near':
+def model_test_name(entry: dict) -> str:
+    return f'amd/{entry["id"]}' if entry.get('amd') else entry['id']
+
+
+def model_verification(entry: dict) -> ModelVerificationOptions | None:
+    if entry['provider'] != 'near':
         return None
-    return ModelVerificationOptions(
-        policy=ModelAttestationPolicy(gpu_evidence='required')
-    )
+    verifiers = None
+    if entry.get('amd'):
+        amd = create_default_amd_cpu_verifier(kds_url=CASES['amd_kds_url'])
+        verifiers = ModelAttestationVerifiers(cpu=CpuVerifiers(amd=amd))
+    policy = None
+    if entry['endpoint'] == 'chat':
+        policy = ModelAttestationPolicy(gpu_evidence='required')
+    return ModelVerificationOptions(policy=policy, verifiers=verifiers)
 
 
 def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:
@@ -35,6 +50,44 @@ def same_signer(left: SigningIdentity, right: SigningIdentity) -> bool:
     )
 
 
+async def verify_chat_evidence(
+    client: InferenceClient,
+    model: str,
+    receipt: VerifiedCompletionResult,
+    preflight: AttestationVerificationResult | None,
+    key_mode: str | None,
+) -> AttestationVerificationResult:
+    # A retry can replace the cached evidence even when the signer stays the same.
+    if preflight is None or key_mode == 'ephemeral':
+        preflight = await client.verify(model)
+
+    if receipt.signature_kind == 'provider_tee':
+        eligible = (
+            report
+            for report in preflight.models
+            if report.signer.signing_algo == receipt.signature.signer.signing_algo
+            and report.signing_public_key is not None
+            and (
+                key_mode is None or same_signer(report.signer, receipt.signature.signer)
+            )
+        )
+        selected = next(eligible, None)
+        assert selected is not None, 'Expected a verified model key'
+        assert same_signer(receipt.signature.signer, selected.signer)
+
+        expected = tuple(
+            report
+            for report in preflight.models
+            if same_signer(report.signer, selected.signer)
+        )
+        assert receipt.attestations == expected
+    else:
+        assert receipt.attestation is preflight.gateway
+        assert not hasattr(receipt, 'attestations')
+
+    return preflight
+
+
 def required_env(name: str) -> str:
     value = os.environ.get(name)
     if not value:
@@ -42,15 +95,23 @@ def required_env(name: str) -> str:
     return value
 
 
-def endpoint_models(endpoint: str) -> list[tuple[str, str]]:
+def live_models(
+    endpoint: str, *, ephemeral: bool = False, pq: bool = False
+) -> list[dict]:
     selected = json.loads(required_env('NEARAI_E2E_MODELS'))
     models = [
-        (model['id'], model['provider'])
+        model
         for model in selected
         if model['endpoint'] == endpoint
+        and (not ephemeral or model.get('ephemeral'))
+        and (not pq or (model['provider'] == 'near' and model.get('pq')))
     ]
     assert models, f'Expected {endpoint} models from the catalog'
     return models
+
+
+def endpoint_models(endpoint: str) -> list[tuple[str, str]]:
+    return [(model['id'], model['provider']) for model in live_models(endpoint)]
 
 
 def selected_models(endpoint: str, provider: str) -> list[str]:

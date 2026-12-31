@@ -10,7 +10,14 @@ export class NodeInferenceClient extends InferenceClientBase {
   private readonly includeSpkiFingerprint: boolean;
 
   constructor(options: NodeInferenceClientOptions = {}) {
-    super(options);
+    super({
+      ...options,
+      gatewayVerification: {
+        ...options.gatewayVerification,
+        includeSpkiFingerprint:
+          options.gatewayVerification?.includeSpkiFingerprint ?? true,
+      },
+    });
     this.attestationClient = new AttestationClient(options);
     this.includeSpkiFingerprint =
       options.gatewayVerification?.includeSpkiFingerprint ?? true;

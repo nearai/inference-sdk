@@ -12,7 +12,7 @@ lint:
 	@uv run ruff check
 
 test:
-	@uv run pytest -q
+	@uv run --extra pq pytest -q
 
 check-e2e:
 	@uv run pytest e2e --collect-only -q

@@ -52,9 +52,7 @@ const client = new InferenceClient({
 
 ### Use OHTTP
 
-Set `ohttp: true` to encapsulate Chat requests and responses in OHTTP. Both
-`InferenceClient` supports this option for ordinary
-and streaming completions:
+Set `ohttp: true` for Gateway Chat, Embeddings, image generation, Responses, or Messages.
 
 ```ts
 const client = new InferenceClient({
@@ -66,7 +64,7 @@ const client = new InferenceClient({
 OHTTP requires Ed25519 and an endpoint serving `/ohttp`.
 
 OHTTP encrypts encapsulated requests and responses to the Gateway. `Authorization` and configured forwarded headers remain on the outer
-HTTP request. Chat E2EE encrypts data for the model and can be combined with OHTTP.
+HTTP request. Chat, Embeddings, and image generation can also use E2EE to encrypt the payload for the model.
 
 Chat calls and `verifyResponse(id)` use the same interfaces with OHTTP enabled.
 
@@ -362,8 +360,10 @@ and deployment bindings.
 
 ## E2EE scope and response handling
 
-Chat E2EE uses v4 to encrypt the full request and response payloads. The model name and stream flag remain visible for routing.
-Set `e2eeVersion: 3` to use v3 field encryption.
+E2EE v4 encrypts the request and response payloads for Chat,
+[Embeddings](./api-reference.md#embeddings), and [image generation](./api-reference.md#image-generation). The model name
+and Chat stream flag remain visible for routing. Embeddings and image generation use the
+default model key. For Chat, set `e2eeVersion: 3` to use v3 field encryption.
 [Wire protocol](https://github.com/nearai/inference-proxy/blob/main/docs/e2ee.md)
 
 | Chat feature | V3 behavior |
@@ -563,7 +563,7 @@ const request = new Request('https://cloud-api.near.ai/v1/chat/completions', {
 const prepared = await prepareE2eeChatRequest({
   request,
   modelKey: {
-    signingAlgo: selectedModelAttestation.signer.signingAlgo,
+    signingAlgo: 'ed25519',
     publicKey: selectedModelAttestation.signingPublicKey,
   },
 });
@@ -585,6 +585,52 @@ SSE `Response`; consume its body as events arrive while retaining the encrypted
 response clone for signature verification. HTTP error responses pass through
 unchanged. The [bare example](../../examples/example-js/gateway/chat-completions-bare.ts) demonstrates
 both response modes without handling protocol keys or encryption headers.
+
+### Standalone post-quantum requests
+
+Select `ml-dsa-65` or `ml-dsa-87` in `fetchModelAttestations`. The SDK
+requests ephemeral keys. Verify the returned report with its client binding
+and take both public keys from that same verified result.
+
+```ts
+import { prepareE2eeV4Request, verifyModelResponse } from '@nearai/inference-sdk/node';
+
+const { signer, signingPublicKey, report } = verifiedModel;
+const { signingAlgo } = signer;
+if (
+  (signingAlgo !== 'ml-dsa-65' && signingAlgo !== 'ml-dsa-87') ||
+  !signingPublicKey ||
+  !report.encryptionPublicKey
+) {
+  throw new Error('Expected a verified ML-DSA and X-Wing key pair');
+}
+const prepared = await prepareE2eeV4Request({
+  request,
+  modelKey: {
+    signingAlgo,
+    publicKey: signingPublicKey,
+    encryptionPublicKey: report.encryptionPublicKey,
+  },
+});
+```
+
+Send the prepared request and retain both encrypted bodies as above.
+After consuming the response, fetch the model signature using the response
+ID and the same signing algorithm. Verify it before trusting the result.
+
+```ts
+verifyModelResponse({
+  requestBody,
+  responseBody,
+  signature,
+  attestation: verifiedModel,
+  endpointPath: prepared.endpointPath,
+  requestNonce: prepared.requestNonce,
+});
+```
+
+The receipt uses the request nonce created during encryption. The attestation
+challenge is a separate value.
 
 ### Verify the response signature
 
@@ -644,15 +690,6 @@ console.log(plaintext);
 For model-signed `verifyResponse()` results (`signatureKind === 'provider_tee'`),
 read the matching model reports from `result.attestations`. For `'gateway'`,
 read the Gateway report from `result.attestation`.
-
-## Use a direct model endpoint
-
-The experimental Direct client sends Chat requests to the configured model
-endpoint. It verifies every supplied model report before inference. E2EE is off
-by default. Enable it to encrypt the prompt with a verified model key. A receipt
-must match the selected model signer and includes all matching reports.
-
-[Native Chat example](../../examples/example-js/direct/chat-completions.ts) · [Standalone verification example](../../examples/example-js/direct/chat-completions-bare.ts)
 
 ## Signature lookup access and retries
 

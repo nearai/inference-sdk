@@ -1,13 +1,26 @@
 [
   {
-    "id": "z-ai/glm-5.3-flash",
+    "id": "Qwen/Qwen3.8-27B",
+    "ephemeral": true,
+    "pq": true,
     "provider": "near",
+    "endpoints": ["chat", "responses", "messages"]
+  },
+  {
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "provider": "near",
+    "amd": true,
     "endpoints": ["chat", "responses"]
   },
   {
-    "id": "Qwen/Qwen3.8-27B",
+    "id": "Qwen/Qwen3-Embedding-0.6B",
     "provider": "near",
-    "endpoints": ["chat"]
+    "endpoints": ["embeddings"]
+  },
+  {
+    "id": "black-forest-labs/FLUX.2-klein-4B",
+    "provider": "near",
+    "endpoints": ["images"]
   },
   {
     "id": "openai/gpt-6.1-sol",

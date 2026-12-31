@@ -1,30 +1,21 @@
 import json
 from dataclasses import replace
 from unittest.mock import AsyncMock
-from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 from nearai_inference_sdk import (
     ComposeManagerAttestation,
     CpuVerifiers,
-    DirectAttestationClient,
-    DirectClientBinding,
-    DirectModelAttestation,
-    FetchedDirectModelAttestations,
     ModelAttestationVerifiers,
     VerificationError,
-    verify_direct_model_attestations,
     verify_model_attestation,
 )
-from nearai_inference_sdk.core import cloud_api
 from nearai_inference_sdk.schemas import ComposeManagerAttestationSchema
-from nearai_inference_sdk.utils.fetch import FetchResponse
 
 from .support.attestation import (
     MODEL_CLIENT_BINDING,
     NONCE,
-    cloud_attestation,
     create_model_attestation,
     create_model_quote,
 )
@@ -60,40 +51,20 @@ def quote_verifier(quote: str):
     return create_model_quote()
 
 
-@pytest.mark.parametrize('direct', [False, True])
-async def test_passes_authenticated_manager_evidence_to_deployment_verifier(direct):
+async def test_passes_authenticated_manager_evidence_to_deployment_verifier():
     async def deployment_policy(deployment):
         if deployment.compose_manager is None:
             raise ValueError('Missing Compose Manager evidence')
         assert deployment.compose_manager.actions == manager_report().actions
 
     attestation = create_model_attestation(compose_manager_attestation=manager_report())
-    if direct:
-        serving = DirectModelAttestation(**vars(attestation), model_name='glm-5.2')
-        fetched = FetchedDirectModelAttestations(
-            serving_attestation=serving,
-            attestations=(serving,),
-            client_binding=DirectClientBinding(nonce=NONCE),
-        )
-        verifiers = ModelAttestationVerifiers(
+    verified = await verify_model_attestation(
+        attestation,
+        MODEL_CLIENT_BINDING,
+        verifiers=ModelAttestationVerifiers(
             cpu=CpuVerifiers(intel=quote_verifier), deployment=deployment_policy
-        )
-        result = await verify_direct_model_attestations(fetched, verifiers=verifiers)
-        sibling = replace(serving, intel_quote='cc', compose_manager_attestation=None)
-        with pytest.raises(VerificationError) as error:
-            await verify_direct_model_attestations(
-                replace(fetched, attestations=(sibling, serving)), verifiers=verifiers
-            )
-        assert error.value.failure.code == 'provenance.verification_failed'
-        verified = result.serving_attestation
-    else:
-        verified = await verify_model_attestation(
-            attestation,
-            MODEL_CLIENT_BINDING,
-            verifiers=ModelAttestationVerifiers(
-                cpu=CpuVerifiers(intel=quote_verifier), deployment=deployment_policy
-            ),
-        )
+        ),
+    )
 
     assert verified.deployment_provenance == 'verified'
     assert verified.deployment.compose_manager.actions == manager_report().actions
@@ -124,33 +95,3 @@ async def test_rejects_tampered_or_replayed_manager_evidence_before_policy(
         )
     assert raised.value.failure.code == code
     policy.assert_not_awaited()
-
-
-async def test_nested_only_manager_is_not_serving_evidence(monkeypatch):
-    async def fetch(url, **kwargs):
-        nonce = parse_qs(urlsplit(url).query)['nonce'][0]
-        report = cloud_attestation(nonce, model_name='test', tls_cert_fingerprint=None)
-        manager = {
-            'actions': [],
-            'actions_hash': '00' * 32,
-            'nonce': nonce,
-            'quote': 'bb',
-            'event_log': [],
-        }
-        return FetchResponse(
-            status=200,
-            body=json.dumps(
-                {
-                    **report,
-                    'all_attestations': [
-                        {**report, 'compose_manager_attestation': manager}
-                    ],
-                }
-            ).encode(),
-        )
-
-    monkeypatch.setattr(cloud_api, 'default_fetch', fetch)
-    result = await DirectAttestationClient(
-        'https://model.example/v1'
-    ).fetch_model_attestations(signing_algo='ecdsa')
-    assert result.serving_attestation.compose_manager_attestation is None
