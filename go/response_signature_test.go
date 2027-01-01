@@ -136,3 +136,76 @@ func TestSignaturesBindExactBytesAndKind(t *testing.T) {
 		})
 	}
 }
+
+func TestPQReceiptAcceptsOnlyItsOwnSignature(t *testing.T) {
+	raw, err := os.ReadFile("../test-fixtures/pq-receipts.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors struct {
+		Model, Path, ResponseID, RequestNonce, Request, Response string
+
+		Edits []struct {
+			Name, Head, Tail string
+			Drop             int
+		}
+		Cases []struct {
+			Algorithm                      SigningAlgo
+			PublicKey, Address, ModelKeyID string
+			Receipts                       []struct {
+				Kind, SignedText, Signature string
+				Rejected                    map[string]string
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	nonce, err := hex.DecodeString(vectors.RequestNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, response := []byte(vectors.Request), []byte(vectors.Response)
+	for _, vector := range vectors.Cases {
+		signer := SigningIdentity{vector.Algorithm, vector.Address}
+		evidence := VerifiedAttestation{
+			Signer:           signer,
+			ModelName:        vectors.Model,
+			ModelKeyID:       vector.ModelKeyID,
+			SigningPublicKey: vector.PublicKey,
+		}
+		for _, receipt := range vector.Receipts {
+			verify := func(signature string) error {
+				sig := CompletionSignature{receipt.Kind, receipt.SignedText, signature, signer}
+				if receipt.Kind == "gateway" {
+					return VerifyGatewayResponse(request, response, sig, evidence, vectors.ResponseID)
+				}
+				return VerifyModelResponse(request, response, sig, evidence, ModelResponseContext{vectors.Path, nonce})
+			}
+			name := string(vector.Algorithm) + "/" + receipt.Kind
+			t.Run(name, func(t *testing.T) {
+				valid := receipt.Signature
+				if err := verify(valid); err != nil {
+					t.Fatal(err)
+				}
+
+				rejected := receipt.Rejected
+				for _, edit := range vectors.Edits {
+					rejected[edit.Name] = edit.Head + valid[len(edit.Head):len(valid)-edit.Drop] + edit.Tail
+				}
+				for _, other := range vectors.Cases {
+					for _, item := range other.Receipts {
+						if item.Signature != valid {
+							rejected[string(other.Algorithm)+" "+item.Kind+" signature"] = item.Signature
+						}
+					}
+				}
+				for name, signature := range rejected {
+					t.Run(name, func(t *testing.T) {
+						requireCode(t, verify(signature), "signature.invalid")
+					})
+				}
+			})
+		}
+	}
+}

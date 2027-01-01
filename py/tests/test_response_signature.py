@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,6 +34,7 @@ from .support.paths import SHARED_FIXTURES
 VECTORS = json.loads((SHARED_FIXTURES / 'response-signatures.json').read_text())
 REQUEST_BODY = VECTORS['request'].encode()
 RESPONSE_BODY = VECTORS['response'].encode()
+PQ_VECTORS = json.loads((SHARED_FIXTURES / 'pq-receipts.json').read_text())
 
 
 @pytest.fixture(
@@ -187,3 +189,64 @@ async def test_model_response_requires_a_canonical_request_model(request_body, r
         verify_model_response(request_body, RESPONSE_BODY, signature, attestation)
     assert raised.value.failure.code == 'signature.payload_mismatch'
     assert raised.value.failure.details == {'source': 'request_model', 'reason': reason}
+
+
+@pytest.mark.parametrize('vector', PQ_VECTORS['cases'], ids=lambda v: v['algorithm'])
+@pytest.mark.parametrize('kind', ['gateway', 'provider_tee'])
+def test_pq_receipt_accepts_only_its_own_signature(vector, kind):
+    receipt = next(r for r in vector['receipts'] if r['kind'] == kind)
+    signer = SigningIdentity(
+        signing_algo=vector['algorithm'], signing_address=vector['address']
+    )
+    # Only the fields that receipt verification reads.
+    attestation = SimpleNamespace(
+        signer=signer,
+        model_key_id=vector['modelKeyId'],
+        signing_public_key=vector['publicKey'],
+        report=SimpleNamespace(
+            signer=signer,
+            signing_public_key=vector['publicKey'],
+            reported_model_name=PQ_VECTORS['model'],
+        ),
+    )
+    if kind == 'gateway':
+        verifier = verify_gateway_response
+        context = {'response_id': PQ_VECTORS['responseId']}
+    else:
+        verifier = verify_model_response
+        context = {
+            'endpoint_path': PQ_VECTORS['path'],
+            'request_nonce': bytes.fromhex(PQ_VECTORS['requestNonce']),
+        }
+
+    def verify(signature):
+        verifier(
+            PQ_VECTORS['request'].encode(),
+            PQ_VECTORS['response'].encode(),
+            CompletionSignature(
+                kind=kind,
+                signed_text=receipt['signedText'],
+                signature=signature,
+                signer=signer,
+            ),
+            attestation,
+            **context,
+        )
+
+    valid = receipt['signature']
+    verify(valid)
+
+    rejected = dict(receipt['rejected'])
+    for edit in PQ_VECTORS['edits']:
+        head, end = edit['head'], len(valid) - edit['drop']
+        rejected[edit['name']] = head + valid[len(head) : end] + edit['tail']
+    for other in PQ_VECTORS['cases']:
+        for item in other['receipts']:
+            if item['signature'] != valid:
+                name = f'{other["algorithm"]} {item["kind"]} signature'
+                rejected[name] = item['signature']
+
+    for name, signature in rejected.items():
+        with pytest.raises(VerificationError) as raised:
+            verify(signature)
+        assert raised.value.failure.code == 'signature.invalid', name

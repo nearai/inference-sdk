@@ -1,9 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { ethers } from 'ethers';
+import pqVectors from '../../test-fixtures/pq-receipts.json';
 import vectors from '../../test-fixtures/response-signatures.json';
 import type { CompletionSignature } from '../src';
 import {
+  VerificationError,
   verifyGatewayAttestation,
   verifyGatewayResponse,
   verifyModelAttestation,
@@ -293,4 +295,89 @@ describe('response signature verification', () => {
       );
     },
   );
+});
+
+describe.each(pqVectors.cases)('$algorithm receipts', (vector) => {
+  const signer = {
+    signingAlgo: vector.algorithm as 'ml-dsa-65' | 'ml-dsa-87',
+    signingAddress: vector.address,
+  };
+  // Only the fields that receipt verification reads.
+  const attestation = {
+    signer,
+    modelKeyId: vector.modelKeyId,
+    signingPublicKey: vector.publicKey,
+    report: {
+      signer,
+      signingPublicKey: vector.publicKey,
+      modelName: pqVectors.model,
+    },
+  };
+
+  test.each(vector.receipts)('$kind accepts only its own', (receipt) => {
+    const verify = (signature: string) => {
+      const params = {
+        requestBody: Buffer.from(pqVectors.request),
+        responseBody: Buffer.from(pqVectors.response),
+        signature: {
+          signer,
+          kind: receipt.kind as CompletionSignature['kind'],
+          signedText: receipt.signedText,
+          signature,
+        },
+      };
+      if (receipt.kind === 'gateway') {
+        verifyGatewayResponse({
+          ...params,
+          responseId: pqVectors.responseId,
+          attestation: attestation as unknown as Parameters<
+            typeof verifyGatewayResponse
+          >[0]['attestation'],
+        });
+      } else {
+        verifyModelResponse({
+          ...params,
+          endpointPath: '/v1/chat/completions',
+          requestNonce: Buffer.from(pqVectors.requestNonce, 'hex'),
+          attestation: attestation as unknown as Parameters<
+            typeof verifyModelResponse
+          >[0]['attestation'],
+        });
+      }
+    };
+    verify(receipt.signature);
+
+    const rejected = new Map<string, string>(Object.entries(receipt.rejected));
+    for (const { name, head, drop, tail } of pqVectors.edits) {
+      const end = receipt.signature.length - drop;
+      rejected.set(
+        name,
+        head + receipt.signature.slice(head.length, end) + tail,
+      );
+    }
+    for (const other of pqVectors.cases) {
+      for (const { kind, signature } of other.receipts) {
+        if (signature !== receipt.signature)
+          rejected.set(`${other.algorithm} ${kind} signature`, signature);
+      }
+    }
+
+    const codes = new Map<string, string>();
+    for (const [name, signature] of rejected) {
+      try {
+        verify(signature);
+        codes.set(name, 'accepted');
+      } catch (error) {
+        codes.set(
+          name,
+          error instanceof VerificationError
+            ? error.failure.code
+            : String(error),
+        );
+      }
+    }
+    expect(codes).toEqual(
+      new Map([...rejected.keys()].map((name) => [name, 'signature.invalid'])),
+    );
+  });
 });

@@ -15,11 +15,17 @@ For billable requests, follow the [live E2E guide](e2e/README.md).
 | System One decisions and receipts | [Offline](js/test/systemone.spec.ts) · [Live](js/e2e/systemone.test.ts) | [Offline](py/tests/test_systemone.py) · [Live](py/e2e/test_systemone.py) | [Offline](go/systemone_test.go) · [Live](go/e2e/systemone_test.go) | [Offline](rs/tests/inference/systemone.rs) · [Live](rs/e2e/systemone.rs) |
 | System One compatibility | [Offline](js/test/legacy-systemone.spec.ts) | [Offline](py/tests/test_legacy_systemone.py) | [Offline](go/legacy_test.go) | [Offline](rs/tests/inference/legacy.rs) |
 | Receipt signer mismatch | [Offline](js/test/response-signature.spec.ts) | [Offline](py/tests/test_response_signature.py) | [Offline](go/response_signature_test.go) | [Offline](rs/tests/response_signature.rs) |
+| Invalid ML-DSA receipt signatures | [Offline](js/test/response-signature.spec.ts) | [Offline](py/tests/test_response_signature.py) | [Offline](go/response_signature_test.go) | [Offline](rs/tests/response_signature.rs) |
 | Inference retries | [Offline](js/test/inference-retry.spec.ts) | [Offline](py/tests/test_inference_retry.py) | [Offline](go/inference_retry_test.go) | [Offline](rs/tests/inference/retry.rs) |
 | Caller-supplied AMD SEV-SNP collateral | [Offline](js/test/snp-collateral.spec.ts) | [Offline](py/tests/test_snp_collateral.py) | [Offline](go/snp_collateral_test.go) | [Offline](rs/src/local_model.rs) |
 
 The [embedded-chain fixture](test-fixtures/turin-with-chain.scale) adds the Turin ASK and VCEK
 to the [original envelope](rs/src/dstack/fixtures/turin.scale). Both contain the same signed SNP report.
+
+The [ML-DSA receipt vectors](test-fixtures/pq-receipts.json) cover Gateway and model receipts for both profiles.
+They include signatures made with another key, a nonempty context and HashML-DSA, plus edits that
+change or resize a valid signature. Every SDK must return `signature.invalid` for each one.
+Regenerate them with `node js/test/generate-pq-receipts.mjs`.
 
 ## Chat verification
 
