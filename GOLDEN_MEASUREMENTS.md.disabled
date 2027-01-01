@@ -109,6 +109,14 @@ service declares both `build` and `image`, only `pull_policy: build` permits
 an image without a digest. For local builds, the Compose file hash covers the
 build instructions. It does not attest to the resulting image.
 
+When the catalog has the `apps` and `kms_roots` tables, the SDK looks the
+application ID up in `apps`. The entry must be active, have the role being
+checked (`cloud_api` or `inference`) and list the platform of the evidence
+(`tdx` or `snp`), and its `kms_root` must be an active entry of `kms_roots`.
+On TDX the `mr-kms` event must be in that root's `accepted_mr_kms`. Catalogs
+without the tables are checked against the single application ID per role in
+`keys`.
+
 - **Intel TDX** checks the measured OS image hash, MRTD, RTMR0–2 and the
   `mr-kms` event against the catalog.
 - **AMD SEV-SNP** uses the OS hash in `vm_config` to find the catalog entry.

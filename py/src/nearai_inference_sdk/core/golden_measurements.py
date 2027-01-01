@@ -155,23 +155,40 @@ def _parse(document, certificate_identity=_PRODUCTION_CERTIFICATE_IDENTITY):
             for k in ('keys', 'images', 'os_images', 'compose_files')
         ):
             raise _error('snapshot')
+        if data.get('apps') is not None and not (
+            isinstance(data['apps'], dict) and isinstance(data.get('kms_roots'), dict)
+        ):
+            raise _error('snapshot')
         return data
     except (ValueError, TypeError, KeyError) as exc:
         raise _error('snapshot') from exc
 
 
+def _check_keys(data, kind, runtime, decision):
+    tdx = runtime.snp_launch_measurement is None
+    apps = data.get('apps')
+    if apps is None:
+        # Catalogs published before the app table list one app ID per role.
+        keys = data['keys']
+        if not runtime.app_id or runtime.app_id != keys['app_ids'][kind]:
+            raise _error('keys')
+        accepted = keys['accepted_mr_kms']
+    else:
+        # An app counts only for its role, on its platforms and with its KMS root.
+        app = apps.get(runtime.app_id) if runtime.app_id else None
+        decision.check(app, 'keys')
+        root = data['kms_roots'].get(app['kms_root'])
+        decision.check(root, 'keys')
+        if app['kind'] != kind or ('tdx' if tdx else 'snp') not in app['platforms']:
+            raise _error('keys')
+        accepted = root['accepted_mr_kms']
+    if tdx and (not runtime.mr_kms or runtime.mr_kms not in accepted):
+        raise _error('keys')
+
+
 def _check(data, kind, boot_measurements, deployment, vm_config, decision):
     runtime = deployment.runtime_measurements
-    keys = data['keys']
-    if (
-        not runtime.app_id
-        or runtime.app_id != keys['app_ids'][kind]
-        or (
-            runtime.snp_launch_measurement is None
-            and (not runtime.mr_kms or runtime.mr_kms not in keys['accepted_mr_kms'])
-        )
-    ):
-        raise _error('keys')
+    _check_keys(data, kind, runtime, decision)
     snp = runtime.snp_launch_measurement
     try:
         vm = json.loads(vm_config)

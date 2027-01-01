@@ -345,6 +345,73 @@ func TestGoldenBootServices(t *testing.T) {
 	}
 }
 
+func goldenAppTableCatalog(t *testing.T, tables map[string]json.RawMessage) (*goldenMeasurementsCatalog, error) {
+	t.Helper()
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(goldenFixture(t, "boot.json"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"apps", "kms_roots"} {
+		if raw, ok := tables[name]; ok {
+			doc[name] = raw
+		}
+	}
+	return goldenMeasurementsCatalogFromVerified(fixtureJSON(t, doc), nil, productionGoldenCertificateIdentity)
+}
+
+func TestGoldenAppTable(t *testing.T) {
+	var tables map[string]json.RawMessage
+	if err := json.Unmarshal(goldenFixture(t, "apps.json"), &tables); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := goldenAppTableCatalog(t, tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Name, Kind, Platform string
+		AppID                string `json:"app_id"`
+		MRKMS                string `json:"mr_kms"`
+		At                   time.Time
+		Reason               string
+	}
+	if err := json.Unmarshal(tables["cases"], &cases); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			model := goldenSNPReport(t)
+			if tc.Platform == "tdx" {
+				model.Report.VMConfig = `{"cpu_count":4,"memory_size":8589934592,"qemu_version":"9","num_gpus":1}`
+				model.BootMeasurements = goldenBootMeasurements()
+				os := "55"
+				if tc.Kind == "cloud_api" {
+					os = "66"
+				}
+				model.Deployment.RuntimeMeasurements = RuntimeMeasurements{OSImageHash: strings.Repeat(os, 32)}
+			}
+			model.Deployment.RuntimeMeasurements.AppID = tc.AppID
+			model.Deployment.RuntimeMeasurements.MRKMS = tc.MRKMS
+			err := catalog.check(tc.Kind, model.BootMeasurements, model.Deployment, model.Report.VMConfig, &goldenDecision{now: tc.At})
+			if tc.Reason != "" {
+				requireGoldenReason(t, err, tc.Reason)
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	for name, invalid := range map[string]map[string]json.RawMessage{
+		"no KMS roots":                     {"apps": json.RawMessage(`{}`)},
+		"apps that are not an object":      {"apps": json.RawMessage(`[]`), "kms_roots": json.RawMessage(`{}`)},
+		"KMS roots that are not an object": {"apps": json.RawMessage(`{}`), "kms_roots": json.RawMessage(`[]`)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := goldenAppTableCatalog(t, invalid)
+			requireGoldenReason(t, err, "snapshot")
+		})
+	}
+}
+
 func TestGoldenSNPRejectsComposeManager(t *testing.T) {
 	model := goldenSNPReport(t)
 	model.Deployment.RuntimeMeasurements.InstanceID = strings.Repeat("44", 20)

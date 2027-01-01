@@ -77,6 +77,23 @@ const snapshot = v.object({
     v.object({ ...windowFields, kind: v.string(), shapes: v.array(shape) }),
   ),
   images: v.record(v.string(), v.record(v.string(), v.object(windowFields))),
+  apps: v.nullish(
+    v.record(
+      v.string(),
+      v.object({
+        ...windowFields,
+        kind: v.string(),
+        platforms: v.array(v.string()),
+        kms_root: v.string(),
+      }),
+    ),
+  ),
+  kms_roots: v.nullish(
+    v.record(
+      v.string(),
+      v.object({ ...windowFields, accepted_mr_kms: v.array(v.string()) }),
+    ),
+  ),
 });
 function fail(reason: string): never {
   throw new VerificationError({
@@ -277,7 +294,8 @@ export class GoldenMeasurementsCatalog {
     const parsed = v.safeParse(snapshot, value);
     if (
       !parsed.success ||
-      parsed.output.signing.certificate_identity !== certificateIdentity
+      parsed.output.signing.certificate_identity !== certificateIdentity ||
+      (parsed.output.apps && !parsed.output.kms_roots)
     )
       fail('snapshot');
     return new GoldenMeasurementsCatalog(
@@ -300,12 +318,30 @@ export class GoldenMeasurementsCatalog {
       mrKms,
       snpLaunchMeasurement: snp,
     } = deployment.runtimeMeasurements;
-    if (
-      !appId ||
-      appId !== this.data.keys.app_ids[kind] ||
-      (snp === undefined &&
-        (!mrKms || !this.data.keys.accepted_mr_kms.includes(mrKms)))
-    )
+    const { keys, apps, kms_roots: roots } = this.data;
+    let accepted = keys.accepted_mr_kms;
+    if (apps) {
+      // An app counts only for its role, on its platforms and with its KMS root.
+      const app =
+        (appId && Object.hasOwn(apps, appId) ? apps[appId] : undefined) ??
+        fail('keys');
+      decision.check(app, 'keys');
+      const root =
+        (roots && Object.hasOwn(roots, app.kms_root)
+          ? roots[app.kms_root]
+          : undefined) ?? fail('keys');
+      decision.check(root, 'keys');
+      if (
+        app.kind !== kind ||
+        !app.platforms.includes(snp === undefined ? 'tdx' : 'snp')
+      )
+        fail('keys');
+      accepted = root.accepted_mr_kms;
+    } else if (!appId || appId !== keys.app_ids[kind]) {
+      // Catalogs published before the app table list one app ID per role.
+      fail('keys');
+    }
+    if (snp === undefined && (!mrKms || !accepted.includes(mrKms)))
       fail('keys');
     const vm = parseObject(vmConfig) ?? fail('shape');
     if (snp !== undefined) {

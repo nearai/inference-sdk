@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { SigstoreVerifier } from '@freedomofpress/sigstore-browser';
+import appTable from '../../test-fixtures/golden-apps.json';
 import bootServiceCases from '../../test-fixtures/golden-boot-services.json';
 import composeCases from '../../test-fixtures/golden-compose.json';
 import composeRepos from '../../test-fixtures/golden-compose-repos.json';
@@ -344,6 +345,57 @@ describe('Golden Measurements TDX boot', () => {
         vm,
       ),
     ).toThrow(/keys/);
+  });
+});
+
+describe('Golden Measurements app table', () => {
+  const { cases, ...tables } = appTable;
+  const withTables = (extra: object) =>
+    Buffer.from(
+      JSON.stringify({ ...JSON.parse(snapshot.toString()), ...extra }),
+    );
+
+  function check(
+    catalog: GoldenMeasurementsCatalog,
+    c: (typeof cases)[number],
+  ) {
+    const snp = c.platform === 'snp';
+    catalog[checkGoldenBoot](
+      c.kind as 'cloud_api' | 'inference',
+      snp ? undefined : bootMeasurements,
+      {
+        appCompose: appCompose(),
+        runtimeMeasurements: {
+          ...(snp
+            ? { snpLaunchMeasurement: snpMeasurements.snpLaunchMeasurement }
+            : {
+                osImageHash: (c.kind === 'inference' ? '55' : '66').repeat(32),
+              }),
+          ...(c.app_id !== null && { appId: c.app_id }),
+          ...(c.mr_kms !== null && { mrKms: c.mr_kms }),
+        },
+      },
+      snp ? JSON.stringify(snpVm) : vm,
+    );
+  }
+
+  test.each(cases)('$name', async (c) => {
+    const catalog = await fixtureCatalog([], withTables(tables));
+    jest.mocked(Date.now).mockReturnValue(Date.parse(c.at));
+    if (c.reason === null) return check(catalog, c);
+    let error: unknown;
+    try {
+      check(catalog, c);
+    } catch (thrown) {
+      error = thrown;
+    }
+    expect(error).toMatchObject(goldenFailure(c.reason));
+  });
+
+  test('rejects an app table without KMS roots', async () => {
+    await expect(
+      fixtureCatalog([], withTables({ apps: {} })),
+    ).rejects.toMatchObject(goldenFailure('snapshot'));
   });
 });
 

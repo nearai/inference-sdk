@@ -1,0 +1,292 @@
+{
+  "apps": {
+    "1111111111111111111111111111111111111111": {
+      "kind": "inference",
+      "platforms": [
+        "tdx"
+      ],
+      "kms_root": "024444444444444444444444444444444444444444444444444444444444444444",
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "2222222222222222222222222222222222222222": {
+      "kind": "cloud_api",
+      "platforms": [
+        "tdx"
+      ],
+      "kms_root": "024444444444444444444444444444444444444444444444444444444444444444",
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "7777777777777777777777777777777777777777": {
+      "kind": "inference",
+      "platforms": [
+        "snp"
+      ],
+      "kms_root": "03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "8888888888888888888888888888888888888888": {
+      "kind": "inference",
+      "platforms": [
+        "tdx"
+      ],
+      "kms_root": "024444444444444444444444444444444444444444444444444444444444444444",
+      "valid_from": "2025-01-01T04:00:00Z",
+      "revoked_at": "2025-02-15T00:00:00Z"
+    },
+    "9999999999999999999999999999999999999999": {
+      "kind": "inference",
+      "platforms": [
+        "tdx"
+      ],
+      "kms_root": "024444444444444444444444444444444444444444444444444444444444444444",
+      "valid_from": "2025-03-01T00:00:00Z"
+    },
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+      "kind": "inference",
+      "platforms": [
+        "snp"
+      ],
+      "kms_root": "03cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+      "kind": "inference",
+      "platforms": [
+        "tdx"
+      ],
+      "kms_root": "02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "cccccccccccccccccccccccccccccccccccccccc": {
+      "kind": "inference",
+      "platforms": [
+        "tdx"
+      ],
+      "kms_root": "03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "dddddddddddddddddddddddddddddddddddddddd": {
+      "kind": "inference",
+      "platforms": [
+        "tdx",
+        "snp"
+      ],
+      "kms_root": "024444444444444444444444444444444444444444444444444444444444444444",
+      "valid_from": "2025-01-01T04:00:00Z"
+    }
+  },
+  "kms_roots": {
+    "024444444444444444444444444444444444444444444444444444444444444444": {
+      "id": "kms:test-a",
+      "ca_public_key": "3059aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "accepted_mr_kms": [
+        "3333333333333333333333333333333333333333333333333333333333333333"
+      ],
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "03aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+      "id": "kms:test-b",
+      "ca_public_key": "3059bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "accepted_mr_kms": [],
+      "valid_from": "2025-01-01T04:00:00Z"
+    },
+    "03cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc": {
+      "id": "kms:test-c",
+      "ca_public_key": "3059cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "accepted_mr_kms": [],
+      "valid_from": "2025-01-01T04:00:00Z",
+      "revoked_at": "2025-01-20T00:00:00Z"
+    }
+  },
+  "cases": [
+    {
+      "name": "tdx app with an accepted KMS measurement",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "1111111111111111111111111111111111111111",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": null
+    },
+    {
+      "name": "gateway app",
+      "kind": "cloud_api",
+      "platform": "tdx",
+      "app_id": "2222222222222222222222222222222222222222",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": null
+    },
+    {
+      "name": "snp app",
+      "kind": "inference",
+      "platform": "snp",
+      "app_id": "7777777777777777777777777777777777777777",
+      "mr_kms": null,
+      "at": "2025-02-01T00:00:00Z",
+      "reason": null
+    },
+    {
+      "name": "app listed for both platforms on tdx",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "dddddddddddddddddddddddddddddddddddddddd",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": null
+    },
+    {
+      "name": "app listed for both platforms on snp",
+      "kind": "inference",
+      "platform": "snp",
+      "app_id": "dddddddddddddddddddddddddddddddddddddddd",
+      "mr_kms": null,
+      "at": "2025-02-01T00:00:00Z",
+      "reason": null
+    },
+    {
+      "name": "unlisted app id",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "0000000000000000000000000000000000000000",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "missing app id",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": null,
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "missing app id on snp",
+      "kind": "inference",
+      "platform": "snp",
+      "app_id": null,
+      "mr_kms": null,
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "snp app on tdx evidence",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "7777777777777777777777777777777777777777",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "tdx app on snp evidence",
+      "kind": "inference",
+      "platform": "snp",
+      "app_id": "1111111111111111111111111111111111111111",
+      "mr_kms": null,
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "gateway app as a model",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "2222222222222222222222222222222222222222",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "model app as the gateway",
+      "kind": "cloud_api",
+      "platform": "tdx",
+      "app_id": "1111111111111111111111111111111111111111",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "KMS measurement outside the list of the app root",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "1111111111111111111111111111111111111111",
+      "mr_kms": "0000000000000000000000000000000000000000000000000000000000000000",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "missing KMS measurement on tdx",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "1111111111111111111111111111111111111111",
+      "mr_kms": null,
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "tdx app whose root lists no KMS measurement",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "cccccccccccccccccccccccccccccccccccccccc",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "app before valid_from",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "9999999999999999999999999999999999999999",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-28T23:59:59Z",
+      "reason": "keys"
+    },
+    {
+      "name": "app at valid_from",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "9999999999999999999999999999999999999999",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-03-01T00:00:00Z",
+      "reason": null
+    },
+    {
+      "name": "app before revocation",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "8888888888888888888888888888888888888888",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-14T23:59:59Z",
+      "reason": null
+    },
+    {
+      "name": "app at revocation",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "8888888888888888888888888888888888888888",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-15T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "app with a revoked root",
+      "kind": "inference",
+      "platform": "snp",
+      "app_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "mr_kms": null,
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    },
+    {
+      "name": "app with an unlisted root",
+      "kind": "inference",
+      "platform": "tdx",
+      "app_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "mr_kms": "3333333333333333333333333333333333333333333333333333333333333333",
+      "at": "2025-02-01T00:00:00Z",
+      "reason": "keys"
+    }
+  ]
+}

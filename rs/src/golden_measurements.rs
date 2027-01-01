@@ -126,6 +126,20 @@ struct Keys {
     accepted_mr_kms: Vec<String>,
 }
 #[derive(Debug, Deserialize)]
+struct App {
+    #[serde(flatten)]
+    window: Window,
+    kind: String,
+    platforms: Vec<String>,
+    kms_root: String,
+}
+#[derive(Debug, Deserialize)]
+struct KmsRoot {
+    #[serde(flatten)]
+    window: Window,
+    accepted_mr_kms: Vec<String>,
+}
+#[derive(Debug, Deserialize)]
 struct Signing {
     certificate_identity: String,
     oidc_issuer: String,
@@ -139,6 +153,8 @@ struct Snapshot {
     keys: Keys,
     os_images: HashMap<String, Os>,
     images: HashMap<String, HashMap<String, Window>>,
+    apps: Option<HashMap<String, App>>,
+    kms_roots: Option<HashMap<String, KmsRoot>>,
 }
 
 fn error(reason: &'static str) -> VerificationError {
@@ -216,6 +232,7 @@ impl GoldenMeasurementsCatalog {
         if s.environment != "prod"
             || s.signing.certificate_identity != certificate_identity
             || s.signing.oidc_issuer != ISSUER
+            || (s.apps.is_some() && s.kms_roots.is_none())
         {
             return Err(error("snapshot"));
         }
@@ -250,14 +267,35 @@ impl GoldenMeasurementsCatalog {
         let s = &self.snapshot;
         let m = &d.runtime_measurements;
         let now = decision.now;
-        if m.app_id.is_none()
-            || m.app_id.as_ref() != s.keys.app_ids.get(kind)
-            || (m.snp_launch_measurement.is_none()
-                && !m
-                    .mr_kms
+        let tdx = m.snp_launch_measurement.is_none();
+        let accepted = match &s.apps {
+            // Catalogs published before the app table list one app ID per role.
+            None => {
+                if m.app_id.is_none() || m.app_id.as_ref() != s.keys.app_ids.get(kind) {
+                    return Err(error("keys"));
+                }
+                &s.keys.accepted_mr_kms
+            }
+            // An app counts only for its role, on its platforms and with its KMS root.
+            Some(apps) => {
+                let platform = if tdx { "tdx" } else { "snp" };
+                let app = m
+                    .app_id
                     .as_ref()
-                    .is_some_and(|k| s.keys.accepted_mr_kms.contains(k)))
-        {
+                    .and_then(|id| apps.get(id))
+                    .filter(|app| decision.active(&app.window, "keys"))
+                    .filter(|app| app.kind == kind && app.platforms.iter().any(|p| p == platform))
+                    .ok_or_else(|| error("keys"))?;
+                let root = s
+                    .kms_roots
+                    .as_ref()
+                    .and_then(|roots| roots.get(&app.kms_root))
+                    .filter(|root| decision.active(&root.window, "keys"))
+                    .ok_or_else(|| error("keys"))?;
+                &root.accepted_mr_kms
+            }
+        };
+        if tdx && !m.mr_kms.as_ref().is_some_and(|k| accepted.contains(k)) {
             return Err(error("keys"));
         }
         let mut vm: Value =
@@ -1151,6 +1189,19 @@ pub(crate) mod tests {
             .map_err(reason)
     }
 
+    fn fixture_with_tables(tables: &Value) -> Result<GoldenMeasurementsCatalog, &'static str> {
+        let mut doc: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-boot.json")).unwrap();
+        for name in ["apps", "kms_roots"] {
+            if let Some(table) = tables.get(name) {
+                doc[name] = table.clone();
+            }
+        }
+        let bytes = doc.to_string().into_bytes();
+        GoldenMeasurementsCatalog::from_verified(&bytes, vec![], PRODUCTION_CERTIFICATE_IDENTITY)
+            .map_err(reason)
+    }
+
     fn local_compose_entry() -> ComposeFile {
         serde_json::from_value(json!({
             "valid_from":"2025-01-01T00:00:00Z", "repo":"", "path":"", "commit":""
@@ -1372,6 +1423,62 @@ pub(crate) mod tests {
         let mut model = model();
         model.evidence.boot_measurements.as_mut().unwrap().rt_mr0[0] = 0;
         assert_eq!(check_model(&model, &mut Decision::new()), Err("shape"));
+    }
+
+    #[test]
+    fn app_table_binds_app_ids_to_role_platform_and_kms_root() {
+        #[derive(Deserialize)]
+        struct Case {
+            name: String,
+            kind: String,
+            platform: String,
+            app_id: Option<String>,
+            mr_kms: Option<String>,
+            at: DateTime<Utc>,
+            reason: Option<String>,
+        }
+        let mut tables: Value =
+            serde_json::from_str(include_str!("../../test-fixtures/golden-apps.json")).unwrap();
+        let cases: Vec<Case> = serde_json::from_value(tables["cases"].take()).unwrap();
+        let catalog = fixture_with_tables(&tables).unwrap();
+        for case in cases {
+            let mut report = if case.platform == "snp" {
+                snp_model()
+            } else {
+                model()
+            };
+            let runtime = &mut report.evidence.deployment.runtime_measurements;
+            if case.kind == "cloud_api" {
+                runtime.os_image_hash = Some("66".repeat(32));
+            }
+            runtime.app_id = case.app_id;
+            runtime.mr_kms = case.mr_kms;
+            let mut decision = Decision {
+                now: case.at,
+                revoked: None,
+            };
+            let result = catalog
+                .check(
+                    &mut decision,
+                    &case.kind,
+                    report.evidence.boot_measurements.as_ref(),
+                    &report.evidence.deployment,
+                    report.report.evidence.vm_config.as_deref(),
+                )
+                .map_err(reason);
+            assert_eq!(result.err(), case.reason.as_deref(), "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn app_table_requires_kms_roots() {
+        for tables in [
+            json!({"apps": {}}),
+            json!({"apps": [], "kms_roots": {}}),
+            json!({"apps": {}, "kms_roots": []}),
+        ] {
+            assert_eq!(fixture_with_tables(&tables).err(), Some("snapshot"));
+        }
     }
 
     #[test]
