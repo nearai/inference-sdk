@@ -5,6 +5,7 @@ use nearai_inference_sdk::{
     SigningAlgo, SigningIdentity, VerificationError,
 };
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use support::{verified_gateway_attestation, verified_model_attestation};
 
 #[derive(Deserialize)]
@@ -240,6 +241,121 @@ fn encrypted_receipts_require_the_original_request_context() {
             (&signature, "/v1/embeddings", nonce),
         ] {
             assert!(verify_model_response(request, response, context, &attestation).is_err());
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PqVectors {
+    model: String,
+    path: String,
+    response_id: String,
+    request_nonce: String,
+    request: String,
+    response: String,
+    edits: Vec<Edit>,
+    cases: Vec<PqCase>,
+}
+
+#[derive(Deserialize)]
+struct Edit {
+    name: String,
+    head: String,
+    drop: usize,
+    tail: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PqCase {
+    algorithm: SigningAlgo,
+    public_key: String,
+    address: String,
+    model_key_id: String,
+    receipts: Vec<PqReceipt>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PqReceipt {
+    kind: CompletionSignatureKind,
+    signed_text: String,
+    signature: String,
+    rejected: BTreeMap<String, String>,
+}
+
+#[test]
+fn pq_receipts_accept_only_their_own_signature() {
+    let vectors: PqVectors =
+        serde_json::from_str(include_str!("../../test-fixtures/pq-receipts.json")).unwrap();
+    let (request, response) = (vectors.request.as_bytes(), vectors.response.as_bytes());
+    let nonce: [u8; 16] = hex::decode(&vectors.request_nonce)
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+    for case in &vectors.cases {
+        let signer = SigningIdentity {
+            signing_algo: case.algorithm,
+            signing_address: case.address.clone(),
+        };
+        let mut gateway = verified_gateway_attestation(signer.clone());
+        std::sync::Arc::make_mut(&mut gateway.report).signing_public_key =
+            Some(case.public_key.clone());
+        let mut model = verified_model_attestation(signer.clone());
+        model.model_key_id = Some(case.model_key_id.clone());
+        model.signing_public_key = Some(case.public_key.clone());
+        std::sync::Arc::make_mut(&mut model.report).model_name = Some(vectors.model.clone());
+
+        for receipt in &case.receipts {
+            let verify = |signature: &str| {
+                let signature = CompletionSignature {
+                    kind: receipt.kind,
+                    signer: signer.clone(),
+                    signed_text: receipt.signed_text.clone(),
+                    signature: signature.to_owned(),
+                };
+                match receipt.kind {
+                    CompletionSignatureKind::Gateway => verify_gateway_response(
+                        request,
+                        response,
+                        (&signature, vectors.response_id.as_str()),
+                        &gateway,
+                    ),
+                    CompletionSignatureKind::ProviderTee => verify_model_response(
+                        request,
+                        response,
+                        (&signature, vectors.path.as_str(), &nonce),
+                        &model,
+                    ),
+                }
+            };
+            let valid = &receipt.signature;
+            verify(valid).unwrap();
+
+            let mut rejected = receipt.rejected.clone();
+            for edit in &vectors.edits {
+                let kept = &valid[edit.head.len()..valid.len() - edit.drop];
+                rejected.insert(
+                    edit.name.clone(),
+                    format!("{}{kept}{}", edit.head, edit.tail),
+                );
+            }
+            for other in &vectors.cases {
+                for item in &other.receipts {
+                    if &item.signature != valid {
+                        rejected.insert(
+                            format!("{} {:?} signature", other.algorithm, item.kind),
+                            item.signature.clone(),
+                        );
+                    }
+                }
+            }
+            for (name, signature) in &rejected {
+                let error = verify(signature).unwrap_err();
+                assert_eq!(error.code(), "signature.invalid", "{name}");
+            }
         }
     }
 }
