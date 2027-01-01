@@ -74,6 +74,16 @@ type goldenFile struct {
 	goldenWindow
 	Repo, Commit, Path string
 }
+type goldenApp struct {
+	goldenWindow
+	Kind      string
+	Platforms []string
+	Root      string `json:"kms_root"`
+}
+type goldenRoot struct {
+	goldenWindow
+	Accepted []string `json:"accepted_mr_kms"`
+}
 type goldenSnapshot struct {
 	Published   time.Time             `json:"published_at"`
 	Files       map[string]goldenFile `json:"compose_files"`
@@ -88,6 +98,8 @@ type goldenSnapshot struct {
 	}
 	Images map[string]map[string]goldenWindow
 	OS     map[string]goldenOS `json:"os_images"`
+	Apps   map[string]goldenApp
+	Roots  map[string]goldenRoot `json:"kms_roots"`
 }
 
 // goldenMeasurementsCatalog holds a verified production snapshot shared by Gateway and model policies.
@@ -144,7 +156,7 @@ func goldenMeasurementsCatalogFromVerified(catalogJSON []byte, composeFiles [][]
 		}}
 	}
 	var s goldenSnapshot
-	if json.Unmarshal(catalogJSON, &s) != nil || s.Published.IsZero() || s.Environment != "prod" || s.Signing.CertificateIdentity != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil {
+	if json.Unmarshal(catalogJSON, &s) != nil || s.Published.IsZero() || s.Environment != "prod" || s.Signing.CertificateIdentity != certificateIdentity || s.Signing.Issuer != goldenIssuer || s.Files == nil || s.OS == nil || s.Images == nil || s.Keys.AppIDs == nil || (s.Apps != nil && s.Roots == nil) {
 		return nil, goldenError("snapshot")
 	}
 	return newGoldenMeasurementsCatalog(s, catalogJSON, composeFiles), nil
@@ -213,8 +225,29 @@ func (g *goldenMeasurementsCatalog) check(kind string, boot TDXBootMeasurements,
 	s := &g.snapshot
 	m := d.RuntimeMeasurements
 	snp := m.SNPLaunchMeasurement
-	if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] ||
-		(snp == "" && (m.MRKMS == "" || !slices.Contains(s.Keys.Accepted, m.MRKMS))) {
+	accepted := s.Keys.Accepted
+	if s.Apps == nil {
+		// Catalogs published before the app table list one app ID per role.
+		if m.AppID == "" || m.AppID != s.Keys.AppIDs[kind] {
+			return goldenError("keys")
+		}
+	} else {
+		// An app counts only for its role, on its platforms and with its KMS root.
+		platform := "tdx"
+		if snp != "" {
+			platform = "snp"
+		}
+		app, ok := s.Apps[m.AppID]
+		if m.AppID == "" || !ok || !decision.active(app.goldenWindow, "keys") || app.Kind != kind || !slices.Contains(app.Platforms, platform) {
+			return goldenError("keys")
+		}
+		root, ok := s.Roots[app.Root]
+		if !ok || !decision.active(root.goldenWindow, "keys") {
+			return goldenError("keys")
+		}
+		accepted = root.Accepted
+	}
+	if snp == "" && (m.MRKMS == "" || !slices.Contains(accepted, m.MRKMS)) {
 		return goldenError("keys")
 	}
 	var vm map[string]any

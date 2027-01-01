@@ -87,6 +87,14 @@ def check(
     )
 
 
+APPS = json.loads((SHARED_FIXTURES / 'golden-apps.json').read_bytes())
+APPS_SNAPSHOT = _parse(
+    json.dumps(
+        json.loads(DOCUMENT) | {k: APPS[k] for k in ('apps', 'kms_roots')}
+    ).encode()
+)
+
+
 def app_compose(digest='ab'):
     return json.dumps({'docker_compose_file': 'image: demo@sha256:' + digest * 32})
 
@@ -418,6 +426,56 @@ def test_rejects_unapproved_measurements(change, reason):
         check(**change)
     assert err.value.failure.code == 'policy.golden_measurements'
     assert err.value.failure.details['reason'] == reason
+
+
+@pytest.mark.parametrize('case', APPS['cases'], ids=lambda case: case['name'])
+def test_app_table_binds_app_ids_to_role_platform_and_kms_root(case):
+    snp = case['platform'] == 'snp'
+    measurements = replace(
+        SNP_MEASURED if snp else MEASURED,
+        app_id=case['app_id'],
+        mr_kms=case['mr_kms'],
+        **({} if snp or case['kind'] == 'inference' else {'os_image_hash': '66' * 32}),
+    )
+    deployment = MeasuredDeployment(
+        app_compose=app_compose(), runtime_measurements=measurements
+    )
+    args = (
+        APPS_SNAPSHOT,
+        case['kind'],
+        None if snp else BOOT_MEASUREMENTS,
+        deployment,
+        SNP_VM if snp else VM,
+        golden._Decision(datetime.fromisoformat(case['at'])),
+    )
+    if case['reason'] is None:
+        _check(*args)
+        return
+    with pytest.raises(VerificationError) as err:
+        _check(*args)
+    assert err.value.failure.details['reason'] == case['reason']
+
+
+@pytest.mark.parametrize(
+    'tables',
+    [{'apps': {}}, {'apps': [], 'kms_roots': {}}, {'apps': {}, 'kms_roots': []}],
+    ids=['no-roots', 'apps-not-an-object', 'roots-not-an-object'],
+)
+def test_rejects_an_app_table_without_valid_kms_roots(tables):
+    with pytest.raises(VerificationError, match='snapshot'):
+        _parse(json.dumps(json.loads(DOCUMENT) | tables).encode())
+
+
+def test_app_table_revocation_is_rechecked_after_the_match():
+    decision = golden._Decision(datetime.fromisoformat('2025-02-14T23:59:59Z'))
+    deployment = MeasuredDeployment(
+        app_compose=app_compose(),
+        runtime_measurements=replace(MEASURED, app_id='88' * 20),
+    )
+    _check(APPS_SNAPSHOT, 'inference', BOOT_MEASUREMENTS, deployment, VM, decision)
+    with pytest.raises(VerificationError) as err:
+        decision.finish()
+    assert err.value.failure.details['reason'] == 'keys'
 
 
 def test_snp_matches_one_active_launch_digest_and_vm_shape():
